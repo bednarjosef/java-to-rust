@@ -2721,6 +2721,8 @@ impl Gen<'_> {
             // One thread needs no lock, but the object has to be there.
             "lock" if crate::failures::absent(self.p, self.f, &args[0]) => self.insisted(&args[0]).code,
             "lock" => self.effect(&args[0]),
+            crate::guards::MARK => String::new(),
+            _ if name.starts_with("atomic.") => self.atomic(name, args, true),
             "out.println" | "out.print" | "err.println" | "err.print" => {
                 let print = match name {
                     "out.println" => "println!",
@@ -6381,6 +6383,53 @@ impl Gen<'_> {
             }
             "time.sleep" => {
                 out!("std::thread::sleep(std::time::Duration::from_millis({} as u64))", self.prim(&args[0]).0)
+            }
+            crate::guards::NEW => {
+                let value = self.own(&args[0], self.f.arg(ty, 0));
+                let several = self.d.has(&Repair::Several(self.f.root(ty.node)));
+                out!(
+                    "{}",
+                    if several {
+                        format!("Arc::new(Mutex::new({value}))")
+                    } else {
+                        format!("Mutex::new({value})")
+                    }
+                )
+            }
+            crate::guards::LOCK | crate::guards::OPEN => {
+                let at = self.container(&args[0], false);
+                let t = self.f.of(&args[0]);
+                let of = self.f.arg(t, 0);
+                let place = tight(&at.code, at.prec, ATOM);
+                let v = Val { null: self.f.null(of), ..self.own_val("", UNARY, of) };
+                if name == crate::guards::OPEN && !self.d.has(&Repair::Several(self.f.root(t.node))) {
+                    return Val { code: format!("{place}.into_inner().unwrap()"), prec: ATOM, ..v };
+                }
+                Val { code: format!("*{place}.lock().unwrap()"), mode: Mode::Place, ..v }
+            }
+            _ if name.starts_with("atomic.") => {
+                if name == "atomic.of" {
+                    let kind = self.ty_there(ty);
+                    let number = self.prim(&args[0]).0;
+                    return match kind.strip_prefix("Arc<").and_then(|k| k.strip_suffix('>')) {
+                        Some(kind) => out!("Arc::new({kind}::new({number}))"),
+                        None => out!("{kind}::new({number})"),
+                    };
+                }
+                let code = self.atomic(name, args, false);
+                let sum = matches!(name, "atomic.added" | "atomic.taken") && !code.starts_with('{');
+                let prec = if sum { 75 } else { ATOM };
+                self.own_val(code, prec, ty)
+            }
+            "task.spawn" => out!("{}", self.spawned(e, &args[0])),
+            "task.join" => {
+                let t = self.f.of(&args[0]);
+                out!("{}.join().unwrap()", self.own(&args[0], t))
+            }
+            "task.join_all" => {
+                let t = self.f.of(&args[0]);
+                let all = self.own(&args[0], t);
+                out!("{all}.into_iter().map(|task| task.join().unwrap()).collect::<Vec<_>>()")
             }
             "sys.exit" => out!("{}({})", self.exit(), self.prim(&args[0]).0),
             "sys.env" => Val { null: true, ..out!("std::env::var({}).ok()", self.text_of(&args[0])) },

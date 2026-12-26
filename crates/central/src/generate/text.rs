@@ -490,6 +490,9 @@ impl Gen<'_> {
                     _ => plain(format!("{}.display()", tight(&v.code, v.prec, ATOM))),
                 }
             }
+            Shape::Lib(name) if crate::kinds::is_atomic(name) => {
+                plain(format!("{}.load(Ordering::SeqCst)", tight(&v.code, v.prec, ATOM)))
+            }
             Shape::Lib(_) => plain(v.code),
             Shape::Class(c) => {
                 let c = c.clone();

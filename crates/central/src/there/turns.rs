@@ -199,7 +199,7 @@ impl<'a> Turns<'a, '_> {
             }
             StmtKind::Return(e) => e.as_ref().is_some_and(|e| self.value(e, false)),
             StmtKind::Throw(e) => {
-                let fails = self.demand.late && !throws(self.demand.p, s, &self.demand.effects.handled);
+                let fails = self.demand.late && !throws(self.demand.p, s, &self.demand.sees.classes);
                 self.value(e, fails)
             }
             StmtKind::Yield(e) => {

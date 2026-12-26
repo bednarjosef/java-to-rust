@@ -11,8 +11,8 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
-    holders, iterated, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter,
-    stacks, steady, syntax, tails, twins, unfolded, usual, whole,
+    holders, iterated, locks, looked, lookups, maker, maybe, methods, named, one_name, otherwise, outright,
+    parted, root, shorter, stacks, steady, syntax, tails, twins, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -237,6 +237,8 @@ pub fn settle(
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
     passed_step("objects found by their ids");
+    let taken: Step = &|main, support| Some((locks::taken(main)?, support));
+    let main = oracle.but_refused((main, support.clone()), taken)?.0.0;
     let main = oracle.where_fine(main, &support, &unfolded::unfolded)?;
     passed_step("statements of their own");
     let main = oracle.where_fine(main, &support, &arms::unpacked::unpacked)?;
@@ -271,11 +273,15 @@ pub fn settle(
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
     let flat: Step = &|main, support| Some((flat::flat(main)?, support));
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
+    let otherwise: Step = &|main, support| Some((otherwise::otherwise(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
     let changed: Step = &|main, support| Some((changed::changed(main)?, support));
     let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
+    let unlocked: Step = &|main, support| Some((unlocked::unlocked(main)?, support));
+    let released: Step = &|main, support| Some((locks::released(main)?, support));
+    let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
@@ -291,6 +297,7 @@ pub fn settle(
         usual,
         whole,
         steady,
+        unlocked,
         guards,
         elements,
         lent,
@@ -298,6 +305,7 @@ pub fn settle(
         changed,
         flat,
         direct,
+        otherwise,
         shorter,
         tails,
         lookups,
@@ -309,6 +317,8 @@ pub fn settle(
         cloned,
         kept,
         defaults,
+        released,
+        one_name,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);
@@ -356,7 +366,7 @@ impl Oracle<'_> {
         // What a repair needs of the other decisions is found again only where few have to be.
         // Where other objects are shared than before, what the methods need of them is another matter.
         let pools = |repairs: &HashSet<Repair>| {
-            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_));
+            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_) | Repair::Several(_));
             repairs.iter().filter(pools).cloned().collect::<HashSet<_>>()
         };
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
@@ -488,6 +498,7 @@ impl Oracle<'_> {
         let mut blamed: Vec<MethodKey> = Vec::new();
         // The fewest complaints so far, and the round that had them.
         let mut fewest = (usize::MAX, 0);
+        let mut last = usize::MAX;
         // How many of the last rounds found something wrong with each method.
         let mut wrong: HashMap<MethodKey, usize> = HashMap::new();
         for round in 0..rounds {
@@ -548,9 +559,10 @@ impl Oracle<'_> {
                 .map(|e| (e, remedy(&draft.written, &marks, &places, e, &draft.repairs, banned)))
                 .collect();
             // One cause can bring several complaints. Objects go to a pool only for those that are
-            // left once what is cheaper has been tried.
+            // left once what is cheaper has been tried, and no longer helps.
             let light = |r: &Option<Repair>| r.as_ref().is_some_and(|r| cost(r) < POOL);
-            if found.iter().any(|(_, r)| light(r)) {
+            let helped = checked.errors.len() < std::mem::replace(&mut last, checked.errors.len());
+            if helped && found.iter().any(|(_, r)| light(r)) {
                 found.retain(|(_, r)| r.is_none() || light(r));
             }
             let lines = |e: &Complaint| {
@@ -1535,6 +1547,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Reload(_) => 5,
         Repair::PoolNode(_) => 7,
+        Repair::Several(_) => 3,
         Repair::Pool(_) => 8,
     }
 }
@@ -1639,6 +1652,20 @@ fn remedy(
     // What a type says does not make a loan last.
     if e.borrows {
         found.retain(|r| !matches!(r, Repair::Typed(..)));
+    }
+    // `let row = name.and_then(|it| world.rows.get(it)).unwrap();`: the loan starts within what the
+    // local gets, which can be a copy of its own.
+    if found.is_empty() && e.borrows {
+        let gets = |start: usize| {
+            let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
+            let mark = marks.iter().find(|m| m.0 >= line && m.1 <= start)?;
+            let named = text[line..mark.0].trim().strip_prefix("let ")?.strip_suffix(" =")?;
+            let whole = !text[mark.1..start].contains(';');
+            new(mark.2).filter(|r| {
+                whole && matches!(r, Repair::Own(_, own) if own == named.trim_start_matches("mut "))
+            })
+        };
+        found = e.spans.iter().filter_map(|s| gets(s.0)).collect();
     }
     // A loan that what is called gives back can start at what the call is given.
     if found.is_empty() && e.borrows {
@@ -1751,7 +1778,8 @@ fn declared<'a>(
         let rest = &text[*to..];
         let head = rest.trim_start_matches("let ").trim_start_matches("mut ");
         let length = head.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(head.len());
-        let end = to + (rest.len() - head.len()) + length;
+        // Its name, or what makes its value.
+        let end = to + (rest.len() - head.len()) + head.find('\n').unwrap_or(length).max(length);
         if e.spans.iter().any(|(s, _)| (*to..=end).contains(s)) {
             return Some(r);
         }

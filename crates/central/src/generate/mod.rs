@@ -33,6 +33,7 @@ mod lasting;
 mod lent;
 mod library;
 mod literal;
+pub mod locks;
 pub mod looked;
 pub mod lookups;
 mod made;
@@ -44,9 +45,11 @@ mod moves;
 pub mod named;
 pub mod narrowed;
 mod numbers;
+pub mod one_name;
 mod opened;
 mod ops;
 mod orders;
+pub mod otherwise;
 pub mod outright;
 pub mod parted;
 pub mod parts;
@@ -69,6 +72,7 @@ pub mod syntax;
 mod tables;
 pub mod tails;
 mod text;
+mod threads;
 pub mod together;
 mod tries;
 pub mod twins;
@@ -76,6 +80,7 @@ pub mod typed;
 mod types;
 mod unchanged;
 pub mod unfolded;
+pub mod unlocked;
 pub mod usual;
 pub mod whole;
 
@@ -366,6 +371,8 @@ pub struct Gen<'a> {
     this_class: String,
     ret: body::Ret,
     around: Vec<Around>,
+    /// The locals of the scope of threads that is being written.
+    inside: HashSet<String>,
     /// The matches around that give a value: the label, whether it is used, the type, and how much
     /// is around the match.
     yields: Vec<(String, bool, Ty, usize)>,
@@ -644,6 +651,7 @@ impl<'a> Gen<'a> {
             this_class: String::new(),
             ret: body::Ret::Nothing,
             around: Vec::new(),
+            inside: HashSet::new(),
             yields: Vec::new(),
             chars: Vec::new(),
             limits: Vec::new(),
@@ -1080,6 +1088,9 @@ impl<'a> Gen<'a> {
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
             Shape::Builder => "String".to_string(),
             Shape::Lib(name) => match crate::kinds::kind(name) {
+                Some(kind) if self.d.has(&Repair::Several(self.f.root(t.node))) => {
+                    format!("Arc<{}>", kind.owned)
+                }
                 Some(kind) => kind.owned.to_string(),
                 None => self.error(format!("the type {name}")),
             },
@@ -1115,6 +1126,13 @@ impl<'a> Gen<'a> {
             Shape::Fn if self.f.is_pointer(t) => self.function_ty(t).replacen("dyn Fn(", "fn(", 1),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
             Shape::Iter => "usize".to_string(),
+            Shape::Guarded => {
+                let guarded = format!("Mutex<{}>", self.ty(n.args[0]));
+                let several = self.d.has(&Repair::Several(self.f.root(t.node)));
+                if several { format!("Arc<{guarded}>") } else { guarded }
+            }
+            // Only what is in a scope has one, and its type goes without saying.
+            Shape::Task => "_".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),
         }
     }

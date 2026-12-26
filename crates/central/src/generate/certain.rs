@@ -52,7 +52,13 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
                 free.then_some((from, way))
             })
             .collect();
-        if places.len() < OFTEN || text.contains(&format!("fn {name}(")) {
+        let of_it = |i: &syn::ItemImpl| matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(&of.ident));
+        let mut impls = file.items.iter().filter_map(|i| match i {
+            Item::Impl(i) if of_it(i) => Some(i),
+            _ => None,
+        });
+        let named = |i: &syn::ImplItem| matches!(i, syn::ImplItem::Fn(f) if f.sig.ident == name);
+        if places.len() < OFTEN || impls.clone().any(|i| i.items.iter().any(named)) {
             continue;
         }
         let held = inside(ty, "Rc").or_else(|| inside(ty, "Box"));
@@ -62,16 +68,8 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
             (None, ty) if copied.contains(ty) => (ty.to_string(), ""),
             (None, ty) => (format!("&{ty}"), "as_ref()."),
         };
-        let block = file.items.iter().find_map(|i| match i {
-            Item::Impl(i)
-                if i.trait_.is_none()
-                    && matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(&of.ident)) =>
-            {
-                Some(i.brace_token.span.open().byte_range().end)
-            }
-            _ => None,
-        });
-        let Some(block) = block else { continue };
+        let block = impls.find(|i| i.trait_.is_none());
+        let Some(block) = block.map(|i| i.brace_token.span.open().byte_range().end) else { continue };
         let method = format!("\nfn {name}(&self) -> {gives} {{\nself.{name}.{how}unwrap()\n}}\n");
         edits.put(block..block, method);
         for (from, way) in places {

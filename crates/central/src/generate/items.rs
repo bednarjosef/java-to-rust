@@ -1703,8 +1703,12 @@ impl Gen<'_> {
         } else {
             // Objects that change, or are told apart by where they are, are never copied: without
             // `Clone`, rustc makes sure of it.
-            let mut derives =
-                if family.storage == Storage::Value || family.copy { vec!["Clone"] } else { Vec::new() };
+            let counts = family.classes.iter().any(|c| {
+                let mut fields = self.p.classes[c].fields.iter();
+                fields.any(|x| self.f.takes_turns(self.f.fields[&(c.clone(), x.name.clone())]))
+            });
+            let copied = family.storage == Storage::Value && !(counts && family.shared) || family.copy;
+            let mut derives = if copied { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -2203,6 +2207,14 @@ impl Gen<'_> {
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
+        if code.contains("thread::scope") {
+            // Several threads can have it at once.
+            code = super::ops::replace_word(&code, "Rc", "Arc");
+        }
+        if code.contains(ATOMIC_ORDER) && mentions(&code.replace(ATOMIC_ORDER, ""), "Ordering") {
+            // The one of comparisons goes by that name.
+            code = code.replace(ATOMIC_ORDER, &format!("atomic::{ATOMIC_ORDER}"));
+        }
         let uses = self.uses(&code);
         let code = super::hidden::by_whole_names(code, &crate::support::names(&self.helpers));
         format!("{uses}{code}")
@@ -2237,8 +2249,10 @@ impl Gen<'_> {
         if mentions(code, "ControlFlow") {
             out.push_str("use std::ops::ControlFlow;\n");
         }
-        if mentions(code, "Ordering") || mentions(code, "Reverse") {
-            let v: Vec<&str> = ["Ordering", "Reverse"].into_iter().filter(|w| mentions(code, w)).collect();
+        let compared = code.replace(ATOMIC_ORDER, "");
+        if mentions(&compared, "Ordering") || mentions(code, "Reverse") {
+            let v: Vec<&str> =
+                ["Ordering", "Reverse"].into_iter().filter(|w| mentions(&compared, w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));
         }
         if mentions(code, "Infallible") {
@@ -2279,6 +2293,22 @@ impl Gen<'_> {
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
         }
+        let own = code.contains(&format!("atomic::{ATOMIC_ORDER}"));
+        let order = code.contains(ATOMIC_ORDER).then_some(if own { "self" } else { "Ordering" });
+        let atomics = ["AtomicBool", "AtomicI32", "AtomicI64"].into_iter().filter(|c| mentions(code, c));
+        let mut atomics: Vec<&str> = atomics.chain(order).collect();
+        atomics.sort_by_key(|n| *n != "self");
+        if !atomics.is_empty() {
+            out.push_str(&format!("use std::sync::atomic::{};\n", list(&atomics)));
+        }
+        let shared: Vec<&str> =
+            ["Arc", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
+        if !shared.is_empty() {
+            out.push_str(&format!("use std::sync::{};\n", list(&shared)));
+        }
+        if code.contains("thread::scope") {
+            out.push_str("use std::thread;\n");
+        }
         if code.contains("fs::") {
             out.push_str("use std::fs;\n");
         }
@@ -2300,9 +2330,6 @@ impl Gen<'_> {
             ["Captures", "Match", "Regex"].into_iter().filter(|w| mentions(code, w)).collect();
         if self.f.uses_library("Pattern") && !patterns.is_empty() {
             out = format!("use regex::{};\n{out}", list(&patterns));
-        }
-        if mentions(code, "LazyLock") {
-            out.push_str("use std::sync::LazyLock;\n");
         }
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");
@@ -2336,6 +2363,9 @@ impl Gen<'_> {
         out
     }
 }
+
+/// In which order threads see what happens to a number that they share: in one.
+pub const ATOMIC_ORDER: &str = "Ordering::SeqCst";
 
 /// The code without the mark in front of it.
 pub fn bare(code: &str) -> &str {

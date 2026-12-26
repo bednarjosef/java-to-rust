@@ -80,6 +80,20 @@ public class CertainToFailWithout {
         log.add("at " + node.name);
     }
 
+    // Ends the program in some cases before it needs the node, and nothing catches that.
+    int hit(Node node, int damage, String weapon) {
+        if (weapon == null) {
+            throw new Missing("no weapon");
+        }
+        if (damage < 0) {
+            throw new IllegalArgumentException(weapon + " heals");
+        }
+        if (damage > 3 && node.weight < 2) {
+            return 0;
+        }
+        return node.weight * damage;
+    }
+
     // The failure is caught: it can be called without one.
     int weightOf(Node node) {
         if (node == null) {
@@ -128,6 +142,8 @@ public class CertainToFailWithout {
                 System.out.println(name + ": " + e.getMessage());
             }
         }
+        System.out.println(all.hit(all.find("Bat"), 4, "axe") + " " + all.hit(all.find("Knight"), 4, "bow") + " "
+            + all.hit(all.find("Bat"), 2, "axe"));
         Node none = all.find("Witch");
         System.out.println("found " + none);
         try {

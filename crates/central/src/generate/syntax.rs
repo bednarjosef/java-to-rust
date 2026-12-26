@@ -152,7 +152,7 @@ pub fn renamed(code: TokenStream, from: &str, to: &str, edits: &mut Edits) {
         match t {
             TokenTree::Group(g) => renamed(g.stream(), from, to, edits),
             TokenTree::Ident(i) if !before && i == from => edits.instead(at(&i), to),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
             TokenTree::Literal(l) => {
                 let text = l.to_string();
                 let new = text
@@ -176,7 +176,7 @@ pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
         match t {
             TokenTree::Group(g) => names_in(g.stream(), out),
             TokenTree::Ident(i) if !before => _ = out.insert(i.to_string()),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
             TokenTree::Literal(l) => {
                 // `{name}` in a text that is filled in.
                 for inside in l.to_string().split('{').skip(1) {
@@ -194,11 +194,21 @@ pub fn times_alone(code: TokenStream, name: &syn::Ident) -> usize {
     let mut part = false;
     let mut found = 0;
     for t in code {
-        let before = std::mem::replace(&mut part, matches!(&t, TokenTree::Punct(p) if p.as_char() == '.'));
+        let before = part;
+        // Not in `0..n`.
+        part = !before && matches!(&t, TokenTree::Punct(p) if p.as_char() == '.');
         found += match t {
             TokenTree::Ident(i) => usize::from(!before && i == *name),
             TokenTree::Group(g) => times_alone(g.stream(), name),
-            TokenTree::Literal(l) => usize::from(l.to_string().contains(&format!("{{{name}"))),
+            TokenTree::Literal(l) => {
+                let text = l.to_string();
+                let begun = format!("{{{name}");
+                usize::from(
+                    text.split(&begun)
+                        .skip(1)
+                        .any(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
+                )
+            }
             TokenTree::Punct(_) => 0,
         };
     }

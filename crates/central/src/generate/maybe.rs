@@ -112,6 +112,18 @@ pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
         Expr::Binary(b) => match b.op {
             syn::BinOp::Eq(_) => Some((format!("{} != {}", of(&b.left), of(&b.right)), false)),
             syn::BinOp::Ne(_) => Some((format!("{} == {}", of(&b.left), of(&b.right)), false)),
+            syn::BinOp::Lt(_) if is_whole(&b.right) => {
+                Some((format!("{} >= {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Le(_) if is_whole(&b.right) => {
+                Some((format!("{} > {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Gt(_) if is_whole(&b.right) => {
+                Some((format!("{} <= {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Ge(_) if is_whole(&b.right) => {
+                Some((format!("{} < {}", of(&b.left), of(&b.right)), false))
+            }
             // Of a number that is none, both can be wrong; for all others there is a shorter word.
             syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_) => {
                 let whole = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_)));
@@ -144,6 +156,11 @@ pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
         e if alone(e) => Some((format!("!{}", of(e)), false)),
         _ => None,
     }
+}
+
+/// Whether it is a whole number, so that what it is compared with is one as well.
+fn is_whole(e: &Expr) -> bool {
+    matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_)))
 }
 
 /// What `Some` holds.

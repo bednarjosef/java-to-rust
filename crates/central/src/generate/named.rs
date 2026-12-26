@@ -187,7 +187,7 @@ impl Locals {
                     self.0.extend(named.map(str::to_string));
                 }
                 TokenTree::Punct(p) => {
-                    *field = p.as_char() == '.';
+                    *field = p.as_char() == '.' && !*field;
                     continue;
                 }
                 _ => {}

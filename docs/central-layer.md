@@ -228,14 +228,32 @@ that the program uses. Most programs have none.
 ## What has no counterpart
 
 A construct that Core cannot say, or that the central layer cannot write, stands in the output as
-`todo!("java.lang.Thread.start")`, and the end of the run lists each with its file and line. The rest
+`todo!("java.lang.Runtime.exec")`, and the end of the run lists each with its file and line. The rest
 of the program is ported, so that what is left is a list of things to do by hand. `--strict` refuses
 such a program instead.
 
-Threads, reflection, and programs that need the inside of large libraries are left open that way. How
+Reflection and programs that need the inside of large libraries are left open that way. How
 far a program comes depends on how its objects are tied together: programs of a few thousand lines
 mostly come out whole; in one of tens of thousands, where most objects know each other, the
 borrow checker can have more complaints than the repairs above settle, and a few functions stay open.
+
+### Threads
+
+Threads, the tasks of an executor and `CompletableFuture`s become one `thread::scope` where the method
+that starts them also waits for them: it reaches from the first start to the first wait. What a task
+gives is the value of the scope. Such a thread borrows what is around it, so that nothing needs an
+`Arc` for its sake; what several objects hold is in one. The atomic numbers of a program with threads
+are Rust's, and each change of one is one operation.
+
+What several threads have and one of them changes is behind a `Mutex`, whichever locks the program
+takes for it: a local, an object, a static, or a single field where the threads share the object that
+starts them. Everything takes the lock for a statement, and a `synchronized` block, a `synchronized`
+method or what stands between `lock()` and `unlock()` takes all the locks that it needs for the whole of
+it, always in the same order. Before the threads start and after they have ended there are no locks, and
+where each thread of a loop writes to a place of its own in an array, there is none at all.
+
+Threads that run on where their method ends, those that wait for one another, and those that could come
+to because of the order in which they take their locks, stay open.
 
 ## An example
 
@@ -305,8 +323,8 @@ and as Rust. A program passes if both print the same, or if what differs means t
 a hash map, the last digit of a number. `cargo test -p central` runs it on the programs of `corpus/`
 and `targets/`: all of some sets have to pass but those in
 [`not-yet.txt`](../crates/central/tests/programs/not-yet.txt), which says what stands in their way, and
-of `corpus/features` and `corpus/whole-program`, which test the exact translator's whole reach, those in
-[`passing.txt`](../crates/central/tests/programs/passing.txt). `CENTRAL_LISTS=write` runs every program
+of `corpus/features`, `corpus/whole-program` and `corpus/threads`, which test the exact translator's
+whole reach, those in [`passing.txt`](../crates/central/tests/programs/passing.txt). `CENTRAL_LISTS=write` runs every program
 and writes both lists anew.
 
 [`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the

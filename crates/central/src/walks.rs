@@ -17,7 +17,7 @@ pub fn walks(p: &mut Closed) {
 }
 
 /// `scores.forEach((name, score) -> ..);` is a loop over what is in the collection.
-fn loops(body: &mut [Stmt]) {
+pub fn loops(body: &mut [Stmt]) {
     for s in body {
         if let StmtKind::Expr(e) = &mut s.kind
             && let Some(kind) = as_loop(e)

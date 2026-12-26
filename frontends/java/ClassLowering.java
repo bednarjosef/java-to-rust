@@ -214,6 +214,8 @@ final class ClassLowering {
                     Json.tuple(core, args.isEmpty() ? "\"Any\"" : type(args.get(0)));
             case "Map", "Entry" -> args.size() < 2 ? Json.tuple(core, "\"Any\"", "\"Any\"")
                     : Json.tuple(core, type(args.get(0)), type(args.get(1)));
+            // Nobody asks for what gives nothing.
+            case "Task" -> Json.tuple(core, args.isEmpty() || args.get(0).isUnbound() || type(args.get(0)).equals(NOTHING) ? "\"Void\"" : type(args.get(0)));
             case "Collector" -> args.size() < 3 ? "\"Any\"" : Json.tuple(core, type(args.get(0)), type(args.get(2)));
             case "OptInt" -> Json.tuple("Opt", "\"I32\"");
             case "OptLong" -> Json.tuple("Opt", "\"I64\"");
@@ -225,6 +227,7 @@ final class ClassLowering {
         };
     }
 
+    private static final String NOTHING = Json.tuple("Boxed", "\"Void\"");
     private static final String DOCUMENT = Json.tuple("Lib", "\"Json\"");
 
     /** A chain of operations, as {@code JavaOps} has it: {@code iter<map.keys<json.object}. */
@@ -370,6 +373,9 @@ final class ClassLowering {
         }
         if (asText(from, to)) {
             return text(e, from, at);
+        }
+        if (isThread(to) && all.ours(from.tsym)) {
+            return op(type(to), at, "thread.of", List.of(e, running(from, at)));
         }
         ClassSymbol elements = all.elements(from, to);
         if (elements != null) {
@@ -620,6 +626,35 @@ final class ClassLowering {
         Type result = descriptor(to).getReturnType();
         return function(at, to, params, List.of(stmt(at, result.hasTag(TypeTag.VOID) ? Json.tuple("Expr", body)
                 : Json.tuple("Return", convert(body, produced, result, at)))));
+    }
+
+    static boolean isThread(Type t) {
+        return t.tsym != null && t.tsym.getQualifiedName().contentEquals("java.lang.Thread");
+    }
+
+    /** What a thread is given to do: a function, though others keep it as an object of the program's own. */
+    private String work(JCExpression e, Type to) {
+        JCExpression bare = TreeInfo.skipParens(e);
+        given = bare;
+        String work = bare instanceof JCLambda || bare instanceof JCMemberReference ? value(bare) : asFunction(value(bare), bare.type, to, bare);
+        given = null;
+        return work;
+    }
+
+    /** The function that is only run, whoever has it. */
+    private JCTree given;
+
+    /** What a thread of the class, which is one of the program's own, does when it runs. */
+    private String running(Type of, JCTree at) {
+        Type runnable = JavaFrontend.elements.getTypeElement("java.lang.Runnable") instanceof ClassSymbol c ? c.type : null;
+        MethodSymbol run = ((MethodSymbol) JavaFrontend.types.findDescriptorSymbol(runnable.tsym)).implementation(of.tsym, JavaFrontend.types, true);
+        String name = fresh("worker");
+        String worker = expr(type(of), at, Json.tuple("Local", Json.string(name)));
+        String body = run == null || !all.ours(run.owner) ? unsupported(at, "a thread that has nothing to do")
+                : invoke(at, run, JavaFrontend.types.erasure(run.type), worker, of, null, List.of(), null, run.type.getReturnType(), false);
+        return expr(Json.tuple("Fn", Json.list(List.of(type(of))), "\"Void\""), at, Json.node("Lambda", "params",
+                Json.list(List.of(Json.object("name", Json.string(name), "ty", type(of)))), "body",
+                Json.list(List.of(stmt(at, Json.tuple("Expr", body))))));
     }
 
     /** A call of the method of a library's function type that a class or an interface of the program leaves to those below it. */
@@ -1307,6 +1342,10 @@ final class ClassLowering {
         int fixed = varargs == null ? params.size() : params.size() - 1;
         for (int i = 0; i < fixed && i < args.size(); i++) {
             JCExpression a = args.get(i);
+            if (!own && called != null && all.ours(params.get(i).tsym) && JavaOps.runs((ClassSymbol) called.owner)) {
+                out.add(work(a, params.get(i)));
+                continue;
+            }
             if (asList(a.type, params.get(i))) {
                 Set<String> special = special(a.type);
                 if (own ? onlyAsks((MethodSymbol) called, i, special) : Collections.disjoint(special, ASKS)) {
@@ -1413,6 +1452,15 @@ final class ClassLowering {
             }
             m.args.forEach(a -> args.add(isChars(a.type) ? op("\"Str\"", m, "text", List.of(value(a))) : value(a)));
             return op("\"Void\"", m, stream + "." + name, args);
+        }
+        if (sym.name.contentEquals("interrupt") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("currentThread")) {
+            // It asks itself to stop where it stops already.
+            return op("\"Void\"", m, "thread.go_on", List.of());
+        }
+        if (site != null && !m.args.isEmpty() && JavaOps.operation(sym) instanceof String waits && Set.of("pool.wait", "thread.join").contains(waits)) {
+            // All of them end some time.
+            return op(m.type, m, waits, List.of(value(site)));
         }
         String owner = sym.owner.getQualifiedName().toString();
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("walk")
@@ -1684,6 +1732,10 @@ final class ClassLowering {
                 && siteType != null && !frozen(siteType)) {
             return unsupported(at, result, "a part of a list of the program's own, which can be changed through it");
         }
+        if (receiver != null && siteType != null && all.ours(siteType.tsym) && isThread(owner.type) && args.isEmpty()
+                && (name.equals("start") || name.equals("join"))) {
+            return op(result, at, "thread." + name, name.equals("join") ? List.of(receiver) : List.of(receiver, running(siteType, at)));
+        }
         if (receiver != null && siteType != null && all.ours(siteType.tsym) && !all.ours(owner) && JavaOps.functional(owner.type) != null) {
             Type function = JavaFrontend.types.asSuper(siteType, owner);
             if (sym == JavaFrontend.types.findDescriptorSymbol(owner)) {
@@ -1952,7 +2004,8 @@ final class ClassLowering {
         }
         if (operation.endsWith("+1")) {
             operation = operation.substring(0, operation.length() - 2);
-            with.add(literal(1, sym.type.getParameterTypes().head, at));
+            var like = sym.type.getParameterTypes();
+            with.add(literal(1, like.isEmpty() ? result : like.head, at));
         }
         return chain(result, at, operation, with);
     }
@@ -2250,12 +2303,24 @@ final class ClassLowering {
             case "java.util.Random" -> first == null ? "rand.new" : "rand.seeded";
             case "java.util.AbstractMap.SimpleEntry", "java.util.AbstractMap.SimpleImmutableEntry" ->
                     args.size() == 2 ? "entry.new" : null;
+            case "java.lang.Thread" -> first != null && !sized && !isString(first) && args.size() < 3 ? "thread.with" : null;
+            case "java.util.concurrent.ForkJoinPool" -> "pool.new";
+            case "java.util.concurrent.atomic.AtomicInteger", "java.util.concurrent.atomic.AtomicLong",
+                    "java.util.concurrent.atomic.AtomicBoolean" -> "atomic.of";
             case "java.lang.Object" -> null;
             default -> null;
         };
         if (operation == null) {
             return unsupported(n, "new " + name + "/" + n.args.size()
                     + (name.equals("java.util.IdentityHashMap") ? " with keys that have an equals of their own" : ""));
+        }
+        if (operation.equals("atomic.of") && args.isEmpty()) {
+            args.add(name.endsWith("Boolean") ? expr("\"Bool\"", n, Json.tuple("Bool", "false"))
+                    : literal(0, name.endsWith("Long") ? JavaFrontend.symbols.longType : JavaFrontend.symbols.intType, n));
+        }
+        if (operation.equals("thread.with") && args.size() == 2 && LibraryCalls.steady(n.args.get(1)) || operation.equals("thread.with") && args.size() == 1) {
+            // Nothing asks for its name.
+            args = args.subList(0, 1);
         }
         if (operation.equals("str.from_bytes") && args.size() == 2 && utf8(n.args.get(1))
                 || operation.equals("same_value") || operation.equals("lines.of")) {
@@ -2356,6 +2421,9 @@ final class ClassLowering {
     String function(JCTree at, Type type, List<String> params, List<String> body) {
         if (!all.ours(type.tsym)) {
             return expr(type(type), at, Json.node("Lambda", "params", Json.list(params), "body", Json.list(body)));
+        }
+        if (at == given) {
+            return expr(Json.tuple("Fn", "[]", "\"Void\""), at, Json.node("Lambda", "params", Json.list(params), "body", Json.list(body)));
         }
         MethodSymbol m = (MethodSymbol) JavaFrontend.types.findDescriptorSymbol(type.tsym);
         return expr(type(type), at, Json.node("Lambda", "params", Json.list(params), "body", Json.list(body), "method",
@@ -2477,7 +2545,24 @@ final class ClassLowering {
 
     List<String> statements(List<? extends JCStatement> body) {
         List<String> out = new ArrayList<>();
-        for (JCStatement s : body) {
+        for (int at = 0; at < body.size(); at++) {
+            JCStatement s = body.get(at);
+            int end = Library.threads && !Library.asksLocks ? held(body, at) : 0;
+            if (end > 0) {
+                // What a lock keeps together is a block of its own, as with `synchronized`.
+                List<String> inside = new ArrayList<>(List.of(mark(s)));
+                inside.addAll(statements(body.subList(at + 1, end - 1)));
+                if (body.get(end - 1) instanceof JCTry t) {
+                    com.sun.tools.javac.util.List<JCStatement> last = t.finalizer.stats;
+                    t.finalizer.stats = com.sun.tools.javac.util.List.from(last.subList(0, last.size() - 1));
+                    boolean plain = t.finalizer.stats.isEmpty() && t.catchers.isEmpty() && t.resources.isEmpty();
+                    inside.addAll(statements(plain ? t.body.stats : List.of(t)));
+                    t.finalizer.stats = last;
+                }
+                out.add(stmt(s, Json.tuple("Block", Json.list(inside))));
+                at = end - 1;
+                continue;
+            }
             if (s instanceof JCIf i && i.elsepart == null && Boolean.TRUE.equals(certain(i.cond)) && ends(i.thenpart)) {
                 // Nothing comes to what follows.
                 out.addAll(statements(i.thenpart instanceof JCBlock b ? b.stats : List.of(i.thenpart)));
@@ -2494,6 +2579,42 @@ final class ClassLowering {
             }
         }
         return out;
+    }
+
+    /** What says that a block is one for all threads that lock the same object. */
+    private String mark(JCTree at) {
+        return stmt(at, Json.tuple("Expr", op("\"Void\"", at, "lock.known", List.of())));
+    }
+
+    /**
+     * Where the statements end that begin with {@code lock.lock();} at {@code from} and end with {@code
+     * lock.unlock();} or with a {@code try} whose {@code finally} does that; 0 if they are no such ones.
+     */
+    private static int held(List<? extends JCStatement> body, int from) {
+        JCExpression lock = onLock(body.get(from), "lock");
+        if (lock == null) {
+            return 0;
+        }
+        String name = lock.toString();
+        for (int i = from + 1; i < body.size(); i++) {
+            JCStatement s = body.get(i);
+            JCStatement last = s instanceof JCTry t && t.finalizer != null ? t.finalizer.stats.last() : s;
+            JCExpression open = last == null ? null : onLock(last, "unlock");
+            if (open != null && open.toString().equals(name)) {
+                return i + 1;
+            }
+            if (s instanceof JCVariableDecl) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    /** What the statement calls the method of a lock on. */
+    private static JCExpression onLock(JCStatement s, String method) {
+        return s instanceof JCExpressionStatement x && x.expr instanceof JCMethodInvocation c
+                && c.meth instanceof JCFieldAccess a && a.name.contentEquals(method) && c.args.isEmpty()
+                && a.selected.type != null && a.selected.type.tsym.name.toString().endsWith("Lock") ? a.selected : null;
     }
 
     /** The statement, or a marker for all of it where only a part of it has no counterpart. */
@@ -2639,8 +2760,12 @@ final class ClassLowering {
             case JCClassDecl c:
                 return null;
             case JCSynchronized y: {
-                // One thread needs no lock, but the object has to be there.
+                // One thread needs no lock, but the object has to be there. Which statements go
+                // together says the first of them.
                 List<String> body = new ArrayList<>();
+                if (Library.threads) {
+                    body.add(mark(y));
+                }
                 JCExpression lock = TreeInfo.skipParens(y.lock);
                 boolean there = lock instanceof JCFieldAccess a && a.name.contentEquals("class")
                         || TreeInfo.name(lock) != null && TreeInfo.name(lock).contentEquals("this")
@@ -3420,6 +3545,11 @@ final class ClassLowering {
             } else if (m.body != null) {
                 // A version of the method that no object has is only its declaration.
                 body = all.reached.runs(m.sym) ? statements(m.body.stats) : null;
+                boolean one = m.body.stats.size() == 1
+                        && (m.body.stats.head instanceof JCReturn || m.body.stats.head instanceof JCExpressionStatement);
+                if (body != null && Library.threads && !one && (m.sym.flags() & Flags.SYNCHRONIZED) != 0) {
+                    body.add(0, mark(m));
+                }
                 if (m.sym.isStatic() && all.statics.late(self)) {
                     body.add(0, stmt(m, Json.tuple("Expr", added(self, "<start>", "\"Void\"", List.of(), m))));
                 }
@@ -3500,7 +3630,7 @@ final class ClassLowering {
             Type s = JavaFrontend.types.supertype(self.type);
             if (all.ours(s.tsym) || Lowering.isException(s)) {
                 supers.add(type(s));
-            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !self.isAnonymous()
+            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !isThread(s) && !self.isAnonymous()
                     && all.reached.created.contains(self)) {
                 leftOut(tree, "a class that extends " + s.tsym.getQualifiedName());
             }

@@ -423,6 +423,7 @@ impl Gen<'_> {
                     }
                 }
             }
+            StmtKind::Labeled { label, body } if label == crate::threads::SCOPE => self.scoped(body, &[]),
             StmtKind::Labeled { label, body } => {
                 let rust = self.label_name(label);
                 self.around.push(Around::Labeled { label: label.clone(), rust: rust.clone(), used: false });
@@ -1102,6 +1103,11 @@ impl Gen<'_> {
             self.locals.insert(core.to_string(), l);
             return (String::new(), 0);
         }
+        if init.is_none()
+            && let Some(done) = self.scoped_values(core, rest)
+        {
+            return done;
+        }
         let later = matches!(init.map(|e| &e.kind), Some(ExprKind::Null)) && self.assigned(core);
         if (init.is_none() || later)
             && let Some(next) = rest.first()
@@ -1126,6 +1132,16 @@ impl Gen<'_> {
             // rustc says where `mut` is not needed.
             return (format!("{mark}let mut {name}: {t};"), 0);
         };
+        if let ExprKind::Op(op, _) = &e.kind
+            && op == crate::guards::LOCK
+            && (null || self.is_copy(ty) || self.assigned(core))
+        {
+            // The name is that of the guard, and the value what it leads to.
+            let lock = self.val(e, false).code;
+            let name = self.declare(core, Local { null, declared: true, ..Local::new("", Mode::Place, ty) });
+            self.locals.get_mut(core).expect("just declared").rust = format!("*{name}");
+            return (format!("let {}{name} = {};", self.mut_word(core), lock.trim_start_matches('*')), 0);
+        }
         if let ExprKind::Op(op, args) = &e.kind
             && (op == "iter" || op == "deque.iter_back")
             && *self.f.shape(ty) == Shape::Iter
@@ -1252,8 +1268,11 @@ impl Gen<'_> {
         }
         let code = self.to_own(v, Some(e), null, dynamic).0;
         let typed = Repair::Typed(self.method.clone(), core.to_string());
-        if self.tells(&code, &annotate) && !self.d.has(&typed) {
-            (mark, annotate) = (self.mark(typed), String::new());
+        if self.tells(&code, &annotate) {
+            (mark, annotate) = match self.d.has(&typed) {
+                true => (String::new(), format!(": {}", self.ty_with(ty, null))),
+                false => (self.mark(typed), String::new()),
+            };
         } else if (mark.is_empty() && annotate.is_empty())
             && matches!(e.kind, ExprKind::Cond { .. })
             && code.contains("::new()")
@@ -1410,6 +1429,14 @@ impl Gen<'_> {
 
     /// `: T` where Rust could not tell, or a reader would wonder.
     fn annotated(&mut self, e: &Expr, ty: Ty, null: bool, v: &Val) -> String {
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == crate::guards::NEW
+        {
+            let of = self.f.arg(ty, 0);
+            let inner = Val { code: unguarded(&v.code).to_string(), ty: of, ..v.clone() };
+            let kind = self.annotated(&args[0], of, self.f.null(of), &inner);
+            return if kind.is_empty() { kind } else { format!(": {}", self.ty_with(ty, null)) };
+        }
         let needed = match &e.kind {
             ExprKind::Null => true,
             ExprKind::Int(_) => !matches!(self.f.shape(ty), Shape::Prim(Type::I32)) || null,
@@ -1456,6 +1483,7 @@ impl Gen<'_> {
     /// for the one that it is with nothing said: an `i32` or an `f64`.
     fn tells(&self, code: &str, kind: &str) -> bool {
         let numbers = ["i8", "i16", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "dyn", "fn"];
+        let code = unguarded(code);
         (code == "None" || code.ends_with("::new()"))
             && !kind.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| numbers.contains(&w))
     }
@@ -4521,4 +4549,10 @@ pub fn taken_out(place: &str) -> (String, String) {
         return (format!("std::mem::take({place})"), format!("*{place}"));
     }
     (format!("std::mem::take(&mut {place})"), place.to_string())
+}
+
+/// The value that the code puts behind a lock, if it does that.
+fn unguarded(code: &str) -> &str {
+    let inner = code.strip_prefix("Arc::new(").and_then(|c| c.strip_suffix(')')).unwrap_or(code);
+    inner.strip_prefix("Mutex::new(").and_then(|c| c.strip_suffix(')')).unwrap_or(code)
 }

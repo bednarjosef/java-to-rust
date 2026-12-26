@@ -322,6 +322,7 @@ fn close_with(
 
 /// What can be said of the program as a whole once it is closed.
 fn made_simple(p: &mut Closed) {
+    pass("threads", p, crate::threads::improve);
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
     pass("merged", p, crate::merged::merge);

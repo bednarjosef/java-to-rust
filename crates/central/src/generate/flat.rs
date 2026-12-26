@@ -128,7 +128,8 @@ fn goes_first(s: &Stmt, b: &Block) -> bool {
 }
 
 fn can_move(s: &Stmt, b: &Block) -> bool {
-    (goes_first(s, b) || before(s, b).is_some()) && !one_of_many(s, b)
+    let holds = b.stmts.iter().any(super::locks::holds);
+    !holds && (goes_first(s, b) || before(s, b).is_some()) && !one_of_many(s, b)
 }
 
 /// Whether the block is an element of a list, and another element has statements that change the same:
@@ -344,7 +345,7 @@ impl Outside {
             match t {
                 TokenTree::Group(g) if g.span().byte_range() == self.of => {}
                 TokenTree::Group(g) => self.tokens(g.stream()),
-                TokenTree::Punct(p) => part = p.as_char() == '.',
+                TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
                 TokenTree::Ident(_) if before => {}
                 t => names_in(t.into(), &mut self.names),
             }
