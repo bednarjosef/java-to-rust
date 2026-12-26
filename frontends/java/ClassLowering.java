@@ -1479,7 +1479,7 @@ final class ClassLowering {
         return out;
     }
 
-    /** The type arguments of a call of a generic method, found by matching its declared type with the call's. */
+    /** The type arguments of a call of a generic method, found by matching its declared type with the call's: `Null` for a `?`. */
     List<String> typeArguments(MethodSymbol m, Type instance) {
         Map<Symbol, Type> found = new HashMap<>();
         List<Type> declared = m.type.getParameterTypes();
@@ -1496,7 +1496,8 @@ final class ClassLowering {
                 // Only the method's own code names it: it can be whatever it extends.
                 t = above;
             }
-            out.add(t == null ? "\"Any\"" : type(t));
+            // What a `?` stands for is known better where the call is specialized.
+            out.add(t == null ? "\"Any\"" : t instanceof CapturedType c && c.wildcard.isUnbound() && above.tsym == JavaFrontend.symbols.objectType.tsym ? "\"Null\"" : type(t));
         }
         return out;
     }
