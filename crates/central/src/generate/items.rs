@@ -1486,7 +1486,10 @@ impl Gen<'_> {
         let value = there(self);
         let value = value.strip_prefix("&*").map_or(value.clone(), str::to_string);
         let patterns: Vec<String> = members.iter().map(|m| self.one_field(m, &self.head(m), &rust)).collect();
-        let what = self.p.classes[class].source.clone();
+        let what = self.p.classes[class].source.as_deref().map(|of| match of.split_once('<') {
+            Some((of, _)) => crate::simplify::simple(of).to_string(),
+            None => of.to_string(),
+        });
         let rest = match what {
             _ if members.len() == family.members.len() => String::new(),
             Some(what) => {
