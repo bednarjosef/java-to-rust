@@ -32,6 +32,7 @@ impl Function<'_> {
             .or_else(|| self.in_place(item))
             .or_else(|| self.uncopied(item))
             .or_else(|| self.one_failure(item))
+            .or_else(|| self.known_there(item))
             .or_else(|| self.unnamed(item))
             .or_else(|| self.lent_items(item))
             .or_else(|| self.shadowed(item))
@@ -339,6 +340,89 @@ impl Function<'_> {
             }
         }
         None
+    }
+
+    /// `if let Some(row) = if at < 0 { None } else { Some(at) } { .. } else { .. }`: the inner test
+    /// says which of the two it is.
+    fn known_there(&self, item: Item) -> Option<String> {
+        let only = |b: &'static syn::Block| match &b.stmts[..] {
+            [Stmt::Expr(e, None)] => Some(e),
+            _ => None,
+        };
+        let some = |e: &'static Expr| match e {
+            Expr::Call(c) if is_name(&c.func, "Some") && c.args.len() == 1 => Some(&c.args[0]),
+            _ => None,
+        };
+        for e in all(item) {
+            let Expr::If(i) = e else { continue };
+            let Expr::Let(l) = &*i.cond else { continue };
+            let Pat::TupleStruct(p) = &*l.pat else { continue };
+            let Expr::If(test) = bare(&l.expr) else { continue };
+            let Some((_, other)) = &test.else_branch else { continue };
+            let Expr::Block(other) = &**other else { continue };
+            let (Some(a), Some(b)) = (only(&test.then_branch), only(&other.block)) else { continue };
+            let (value, there) = match (some(a), some(b)) {
+                (Some(value), None) if is_name(b, "None") => (value, true),
+                (None, Some(value)) if is_name(a, "None") => (value, false),
+                _ => continue,
+            };
+            if !p.path.is_ident("Some") || p.elems.len() != 1 || matches!(&*test.cond, Expr::Let(_)) {
+                continue;
+            }
+            let (name, value) = (self.at(&p.elems[0]), self.at(value));
+            let mut names = HashSet::new();
+            names_in(i.then_branch.to_token_stream(), &mut names);
+            let then = if syn::parse_str::<syn::Ident>(value).is_ok() && !names.contains(value) {
+                // The value has a name, which does as well.
+                let mut edits = Edits::new(&self.text);
+                renamed(i.then_branch.to_token_stream(), name, value, &mut edits);
+                edits.rendered(&at(&i.then_branch))
+            } else {
+                format!("{{\nlet {name} = {value};\n{}\n}}", self.inside(&i.then_branch).trim())
+            };
+            let missing = i.else_branch.as_ref().map(|(_, e)| match &**e {
+                Expr::Block(_) => self.at(&**e).to_string(),
+                e => format!("{{\n{}\n}}", self.at(e)),
+            });
+            let new = match (there, missing) {
+                (true, Some(other)) => format!("if {} {then} else {other}", self.at(&*test.cond)),
+                (true, None) => format!("if {} {then}", self.at(&*test.cond)),
+                (false, Some(other)) => format!("if {} {other} else {then}", self.at(&*test.cond)),
+                (false, None) => format!("if {} {then}", self.against(&test.cond)),
+            };
+            let mut edits = Edits::new(&self.text);
+            edits.instead(at(e), new);
+            return self.edited(&edits);
+        }
+        None
+    }
+
+    /// The test for the opposite.
+    fn against(&self, test: &Expr) -> String {
+        let whole = |e: &Expr| matches!(bare(e), Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(_), .. }));
+        if let Expr::Binary(b) = bare(test) {
+            // Neither holds for what is no number.
+            let ordered = whole(&b.left) || whole(&b.right);
+            let other = match b.op {
+                syn::BinOp::Eq(_) => Some("!="),
+                syn::BinOp::Ne(_) => Some("=="),
+                syn::BinOp::Lt(_) if ordered => Some(">="),
+                syn::BinOp::Le(_) if ordered => Some(">"),
+                syn::BinOp::Gt(_) if ordered => Some("<="),
+                syn::BinOp::Ge(_) if ordered => Some("<"),
+                _ => None,
+            };
+            if let Some(op) = other {
+                return format!("{} {op} {}", self.at(&*b.left), self.at(&*b.right));
+            }
+        }
+        match bare(test) {
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => self.at(bare(&u.expr)).to_string(),
+            e @ (Expr::Path(_) | Expr::MethodCall(_) | Expr::Call(_) | Expr::Field(_) | Expr::Macro(_)) => {
+                format!("!{}", self.at(e))
+            }
+            e => format!("!({})", self.at(e)),
+        }
     }
 
     /// `if let Some(_x) = &place`, where nothing uses the name.

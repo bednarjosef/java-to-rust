@@ -403,6 +403,7 @@ features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/TextsOfOneCharacter
+features/ThenGoesOn
 features/ThreeLevelConstructors
 features/ThrowAndCatch
 features/ThrowMaybeNull

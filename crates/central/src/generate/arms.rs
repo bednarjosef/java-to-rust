@@ -563,6 +563,7 @@ impl Function<'_> {
         self.copied(item)
             .or_else(|| self.chain(item))
             .or_else(|| self.else_chain(item))
+            .or_else(|| self.goes_on(item))
             .or_else(|| self.taken_apart(item))
             .or_else(|| self.tested(item))
             .or_else(|| self.guarded(item))
@@ -801,28 +802,78 @@ impl Function<'_> {
         None
     }
 
+    /// The tests of an `if` and of those in its `else`, where each of them leaves if it holds.
+    fn leaving(&self, i: &'static syn::ExprIf) -> Option<Vec<(Test<'static>, &'static syn::Block)>> {
+        let test = self.test(&i.cond).filter(|_| leaves(&i.then_branch))?;
+        let Some((_, other)) = &i.else_branch else { return Some(vec![(test, &i.then_branch)]) };
+        let Expr::If(other) = &**other else { return None };
+        let mut all = vec![(test, &i.then_branch)];
+        all.extend(self.leaving(other)?);
+        (!all.iter().any(|(t, _)| t.negative)).then_some(all)
+    }
+
+    /// `match kind { A => return 1, _ => {} } 0`: what comes after the match belongs to the one arm
+    /// that goes on.
+    fn goes_on(&self, item: Item) -> Option<String> {
+        for (block, tail) in self.blocks(item) {
+            if !tail {
+                continue;
+            }
+            for (i, s) in block.stmts.iter().enumerate() {
+                let (Stmt::Expr(Expr::Match(m), _), Some(next)) = (s, block.stmts.get(i + 1)) else {
+                    continue;
+                };
+                let nothing = |e: &Expr| matches!(e, Expr::Block(b) if b.block.stmts.is_empty());
+                let (on, left): (Vec<_>, Vec<_>) = m.arms.iter().partition(|a| nothing(&a.body));
+                let [on] = &on[..] else { continue };
+                let end = at(block.stmts.last()?).end;
+                let rest = &self.text[at(next).start..end];
+                if left.is_empty()
+                    || !left.iter().all(|a| leaves_expr(&a.body))
+                    || rest.lines().count() > REST
+                {
+                    continue;
+                }
+                let mut edits = Edits::new(&self.text);
+                for a in left {
+                    if let Expr::Return(r) = &*a.body {
+                        let value = r.expr.as_ref().map_or("{}", |e| self.at(&**e));
+                        edits.instead(at(&*a.body), value);
+                    }
+                }
+                let returned = match block.stmts.last() {
+                    Some(last @ Stmt::Expr(Expr::Return(r), _)) => {
+                        let value = r.expr.as_ref().map_or("", |e| self.at(&**e));
+                        format!("{}{value}", &self.text[at(next).start..at(last).start])
+                    }
+                    _ => rest.to_string(),
+                };
+                edits.instead(at(&*on.body), format!("{{\n{returned}\n}}"));
+                edits.instead(at(s).end..end, "");
+                return Some(edits.rendered(&(0..self.text.len())));
+            }
+        }
+        None
+    }
+
     fn chain_at(&self, block: &'static syn::Block, from: usize, tail: bool) -> Option<String> {
         let mut tests: Vec<(Test, &syn::Block)> = Vec::new();
         let mut rest = from;
         let mut last = None;
         for s in &block.stmts[from..] {
             let Stmt::Expr(Expr::If(i), _) = s else { break };
-            if i.else_branch.is_some() || !leaves(&i.then_branch) {
-                break;
-            }
-            let Some(test) = self.test(&i.cond) else { break };
-            if tests
-                .first()
-                .is_some_and(|(t, _)| t.subject != test.subject || t.pattern.of != test.pattern.of)
-            {
+            let Some(mut found) = self.leaving(i) else { break };
+            let first = tests.first().map_or(&found[0].0, |t| &t.0);
+            let same = |t: &Test| t.subject == first.subject && t.pattern.of == first.pattern.of;
+            if !found.iter().all(|(t, _)| same(t)) {
                 break;
             }
             rest += 1;
-            if test.negative {
-                last = Some((test, &i.then_branch));
+            if found[0].0.negative {
+                last = found.pop();
                 break;
             }
-            tests.push((test, &i.then_branch));
+            tests.append(&mut found);
         }
         if tests.is_empty() || tests.len() + usize::from(last.is_some()) < 2 {
             return None;
@@ -1151,14 +1202,16 @@ impl Function<'_> {
     fn name_for(&self, of: &str, alt: &str, field: &str, words: &HashSet<String>) -> Option<String> {
         let (name, ty, _) = self.kinds.field(of, alt, field)?;
         let base = if name == "0" {
-            super::snake(ty.rsplit("::").next()?.trim_end_matches("Id"))
+            let plain = ty.starts_with(|c: char| !c.is_uppercase()) || ty.contains('<') || ty == "String";
+            let of = if plain { "value" } else { ty.rsplit("::").next()?.trim_end_matches("Id") };
+            super::snake(of)
         } else {
             name.clone()
         };
         if !words.contains(&base) {
             return Some(base);
         }
-        let short = base.chars().next()?.to_string();
+        let short = if base == "value" { "it".to_string() } else { base.chars().next()?.to_string() };
         (!words.contains(&short)).then_some(short)
     }
 
@@ -1234,8 +1287,20 @@ impl Function<'_> {
             let bind = match &known {
                 Some(b) => b.clone(),
                 None => {
-                    let Some(name) = self.name_for(&of, &pattern.alts[0].name, &accessor.field, &words)
-                    else {
+                    // Where the names of the whole function leave none, only those that see it count.
+                    let mut near = HashSet::new();
+                    for part in &site.parts {
+                        match part {
+                            Part::Stmts(all) => {
+                                all.iter().for_each(|s| names_in(s.to_token_stream(), &mut near))
+                            }
+                            Part::Expr(e) => names_in(e.to_token_stream(), &mut near),
+                        }
+                    }
+                    let own = &pattern.alts[0];
+                    near.extend(own.binds.iter().map(|b| b.name.clone()));
+                    let named = |words| self.name_for(&of, &own.name, &accessor.field, words);
+                    let Some(name) = named(&words).or_else(|| named(&near)) else {
                         continue;
                     };
                     let by_ref = !lends && !(accessor.copies && self.steady(item, site.head));
