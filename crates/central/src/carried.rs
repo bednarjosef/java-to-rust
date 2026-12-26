@@ -384,11 +384,7 @@ impl Queue {
         walk(
             body,
             &mut |e| {
-                if place_of(k, e).is_some_and(|p| p == self.place) {
-                    all += 1;
-                    // What the order looks at is what the same object has.
-                    fine &= !matches!(&e.kind, ExprKind::Field { obj, .. } if !matches!(obj.kind, ExprKind::This));
-                }
+                all += usize::from(place_of(k, e).is_some_and(|p| p == self.place));
                 match &e.kind {
                     ExprKind::Op(op, args) if args.first().is_some_and(|q| self.is(k, q)) => {
                         let fits = match op.as_str() {
@@ -400,6 +396,12 @@ impl Queue {
                             "add_all" | "deque.remove" => args.len() == 2,
                             _ => false,
                         };
+                        // What the order looks at for a new element is what the same object has.
+                        let named = |e: &Expr| matches!(e.kind, ExprKind::This | ExprKind::Local(_));
+                        fine &= !matches!(
+                            op.as_str(),
+                            "deque.offer" | "deque.push_back" | "list.push" | "add_all"
+                        ) || !matches!(&unwrapped(&args[0]).kind, ExprKind::Field { obj, .. } if !named(obj));
                         fitting += usize::from(fits);
                     }
                     // Whether one is there is asked of the queue.
@@ -520,10 +522,22 @@ impl Queue {
         fine
     }
 
-    /// The pair for an element.
-    fn pair(&self, x: &Expr, numbers: &mut Numbers) -> Expr {
+    /// The pair for an element that `queue` gets.
+    fn pair(&self, queue: &Expr, x: &Expr, numbers: &mut Numbers) -> Expr {
         let line = x.line;
         let mut parts: Vec<Expr> = self.keys.iter().map(|key| unboxed(put(&key.of, &key.param, x))).collect();
+        if let ExprKind::Field { obj, .. } = &unwrapped(queue).kind
+            && !matches!(obj.kind, ExprKind::This)
+        {
+            // Another object's queue goes by what that has.
+            for part in &mut parts {
+                rewrite(part, &mut |e| {
+                    if matches!(e.kind, ExprKind::This) {
+                        *e = (**obj).clone();
+                    }
+                });
+            }
+        }
         match parts.get_mut(self.at) {
             Some(part) => *part = x.clone(),
             None => parts.push(x.clone()),
@@ -606,7 +620,9 @@ impl Queue {
             return;
         }
         match op.as_str() {
-            "deque.offer" | "deque.push_back" | "list.push" => args[1] = self.pair(&args[1], numbers),
+            "deque.offer" | "deque.push_back" | "list.push" => {
+                args[1] = self.pair(&args[0], &args[1], numbers);
+            }
             "deque.remove" => {
                 let at = Expr {
                     id: numbers.id(),
@@ -626,7 +642,8 @@ impl Queue {
                     line,
                     kind: ExprKind::Local(name.clone()),
                 };
-                let body = vec![Stmt { line, kind: StmtKind::Return(Some(self.pair(&x, numbers))) }];
+                let body =
+                    vec![Stmt { line, kind: StmtKind::Return(Some(self.pair(&args[0], &x, numbers))) }];
                 let params = vec![Param { name, ty: self.elem.clone() }];
                 let mut make = |ty: Type, kind: ExprKind| Expr { id: numbers.id(), ty, line, kind };
                 let function = Type::Fn(vec![self.elem.clone()], Box::new(self.pair.clone()));
