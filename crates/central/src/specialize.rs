@@ -342,6 +342,7 @@ fn close_with(
     if pass("common", p, crate::common::common) {
         pass("dissolved", p, dissolved);
     }
+    pass("later", p, crate::later::begin_empty);
     Ok(s.out)
 }
 
@@ -368,6 +369,9 @@ fn dissolved_once(p: &mut Closed) -> Option<()> {
         crate::passed_step(&format!("    dissolved, round {round}"));
         simplify(p)?;
         crate::passed_step("    simplified");
+        if round == 1 {
+            step("outset", p, crate::outset::give)?;
+        }
     }
     Some(())
 }

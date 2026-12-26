@@ -10,7 +10,7 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
+    added, alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
     holders, iterated, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter,
     stacks, steady, syntax, tails, twins, unfolded, usual, whole,
 };
@@ -278,10 +278,12 @@ pub fn settle(
     let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
+    let added: Step = &|main, support| Some((added::added(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let steps = [
+        added,
         certain,
         made,
         made_by_steps,
@@ -985,7 +987,9 @@ impl Oracle<'_> {
     /// The program with the one object that all the others belong to among what it shares, if it has
     /// one and rustc accepts that, and the object's class.
     fn rooted(&self, draft: &Draft) -> Option<(Draft, Checked, String)> {
-        if !draft.written.main.contains("struct World {") {
+        // Where the objects that there is one of share what they have, they are the root already.
+        let has_root = self.large && !self.closed.lone.is_empty();
+        if has_root || !draft.written.main.contains("struct World {") {
             return None;
         }
         let class = root::class_of(self.closed)?;

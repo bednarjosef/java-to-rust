@@ -1,0 +1,411 @@
+//! What an object is given right after it was made, it has from the outset.
+//!
+//! ```text
+//! View view = new View();              let view = View::new(name, side);
+//! view.setName(name);
+//! view.setSide(side);
+//! ```
+//!
+//! Languages with classes often make an object empty and fill it by one call after the other. Where
+//! each place that makes an object of a class goes on to give it a field before it does anything else
+//! with it, the value is one that the constructor takes. The field is never without it then.
+
+use crate::dissolve::{Numbers, each_list, made_empty, takes_fields};
+use crate::infer::pure;
+use crate::ir::*;
+use crate::specialize::{Closed, MethodKey, assigns};
+use hashbrown::{HashMap, HashSet};
+
+type Field = (String, String);
+
+/// How many statements that have nothing to do with the object can stand before the last thing that
+/// it is given.
+const BETWEEN: usize = 12;
+
+/// How many values a constructor takes at the most, with those that it took before.
+const MOST: usize = 24;
+
+pub fn give(p: &mut Closed) {
+    let mut refused = HashSet::new();
+    while let Some(k) = given(p, &refused) {
+        refused.insert(k);
+    }
+}
+
+/// The program with such constructors, or the first one that cannot be one of them.
+fn given(p: &mut Closed, refused: &HashSet<MethodKey>) -> Option<MethodKey> {
+    // What the objects of each constructor are given by those that make them.
+    let mut sites: HashMap<MethodKey, Vec<Vec<(Field, Kind)>>> = HashMap::new();
+    let mut made: HashMap<MethodKey, usize> = HashMap::new();
+    let mut taken: HashSet<MethodKey> = HashSet::new();
+    let quiet = Quiet::new(p);
+    let mut bodies: Vec<Vec<Stmt>> = p.methods.values().filter_map(|m| m.body.clone()).collect();
+    for body in &mut bodies {
+        let mut see = |e: &Expr| maker(e).into_iter().for_each(|k| *made.entry(k).or_default() += 1);
+        walk(body, &mut see, &mut |s| {
+            if let StmtKind::Construct { on: Type::Class(c, _), ctor, .. } = &s.kind {
+                taken.insert((c.clone(), ctor.clone()));
+            }
+        });
+        each_list(body, &mut |list| {
+            for i in 0..list.len() {
+                let Some(g) = Given::after(&list[i..], &quiet) else { continue };
+                let values = g.values.into_iter().map(|v| (v.field, v.kind)).collect();
+                sites.entry(g.maker).or_default().push(values);
+            }
+        });
+    }
+    let elsewhere = p.statics.iter().filter_map(|s| s.init.as_ref());
+    let constants = p.classes.values().flat_map(|c| &c.constants).flat_map(|k| &k.args);
+    elsewhere.chain(constants).for_each(|e| {
+        walk_expr(e, &mut |e| taken.extend(maker(e)), &mut |_| {});
+    });
+    let mut common: HashMap<MethodKey, Vec<Field>> = HashMap::new();
+    for (k, all) in sites {
+        let fine = !taken.contains(&k)
+            && !refused.contains(&k)
+            && made.get(&k) == Some(&all.len())
+            && p.classes[&k.0].kind == ClassKind::Class
+            && p.methods.get(&k).is_some_and(|m| !leaves(m));
+        // One that takes all fields has a place for each already.
+        let there: Option<Vec<Field>> = takes_fields(&k.1).then(|| {
+            p.methods
+                .get(&k)
+                .into_iter()
+                .flat_map(|m| &m.params)
+                .map(|q| (k.0.clone(), q.name.clone()))
+                .collect()
+        });
+        let fields = if fine { by_all(&all, there.as_deref()) } else { Vec::new() };
+        let more = if there.is_some() { 0 } else { fields.len() };
+        if !fields.is_empty() && p.methods[&k].params.len() + more <= MOST {
+            common.insert(k, fields);
+        }
+    }
+    if common.is_empty() {
+        return None;
+    }
+    let mut numbers = Numbers::take(p);
+    let types: HashMap<Field, Type> = p
+        .classes
+        .iter()
+        .flat_map(|(c, class)| class.fields.iter().map(|f| ((c.clone(), f.name.clone()), f.ty.clone())))
+        .collect();
+    let before = p.methods.clone();
+    let mut methods = std::mem::take(&mut p.methods);
+    let mut makers: Vec<(&MethodKey, &Vec<Field>)> = common.iter().collect();
+    makers.sort();
+    for (key, fields) in makers {
+        if takes_fields(&key.1) {
+            continue;
+        }
+        let m = methods.get_mut(key).expect("a constructor");
+        for f in fields {
+            let ty = types[f].clone();
+            let param = Param { name: numbers.name(&f.1), ty: ty.clone() };
+            let mut make = |ty: &Type, kind| Expr { id: numbers.id(), ty: ty.clone(), line: m.line, kind };
+            let this = Box::new(make(&Type::Class(key.0.clone(), Vec::new()), ExprKind::This));
+            let target =
+                Box::new(make(&ty, ExprKind::Field { obj: this, class: f.0.clone(), name: f.1.clone() }));
+            let value = Box::new(make(&ty, ExprKind::Local(param.name.clone())));
+            let gives = make(&ty, ExprKind::Assign { target, value });
+            m.params.push(param);
+            m.body.get_or_insert_default().push(Stmt { line: m.line, kind: StmtKind::Expr(gives) });
+        }
+    }
+    let mut wrong: Option<MethodKey> = None;
+    let places: HashMap<&MethodKey, Vec<String>> = common
+        .keys()
+        .filter(|k| takes_fields(&k.1))
+        .map(|k| (k, before[k].params.iter().map(|q| q.name.clone()).collect()))
+        .collect();
+    for m in methods.values_mut() {
+        let Some(body) = &mut m.body else { continue };
+        each_list(body, &mut |list| {
+            let mut done: HashSet<ExprId> = HashSet::new();
+            let mut i = 0;
+            while i < list.len() {
+                let new = made_in(&list[i]).map(|(_, e)| e.id);
+                let given =
+                    Given::after(&list[i..], &quiet).filter(|_| new.is_some_and(|id| done.insert(id)));
+                match given.and_then(|g| Some((common.get(&g.maker)?, g))) {
+                    Some((fields, g)) => {
+                        if !g.taken(fields, places.get(&g.maker), list, i) {
+                            wrong.get_or_insert(g.maker);
+                        }
+                    }
+                    None => i += 1,
+                }
+            }
+        });
+    }
+    p.methods = if wrong.is_some() { before } else { methods };
+    numbers.give_back(p);
+    wrong
+}
+
+/// The fields that each place gives a value before anything else can tell, in one order. The
+/// constructor is given all of them first, and what else there is comes after it. `there` are those
+/// that it takes already, if it takes all.
+fn by_all(sites: &[Vec<(Field, Kind)>], there: Option<&[Field]>) -> Vec<Field> {
+    let mut fields: Vec<Field> =
+        there.map_or_else(|| sites[0].iter().map(|(f, _)| f.clone()).collect(), <[_]>::to_vec);
+    fields.retain(|f| sites.iter().all(|s| s.iter().any(|(own, _)| own == f)));
+    loop {
+        let place = |f: &Field| fields.iter().position(|own| own == f);
+        // One that has to wait for another that comes after it now.
+        let late = sites.iter().find_map(|site| {
+            site.iter().enumerate().find_map(|(i, (field, kind))| {
+                let at = place(field)?;
+                let before = |(other, k): &(Field, Kind)| {
+                    place(other).is_none_or(|other| other > at) && !kind.commutes(*k)
+                };
+                site[..i].iter().any(before).then_some(at)
+            })
+        });
+        match late {
+            Some(at) => _ = fields.remove(at),
+            None => return fields,
+        }
+    }
+}
+
+/// What a value is worked out from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// It is the same whenever it is asked for.
+    Fixed,
+    /// It looks at something that can change.
+    Pure,
+    /// Working it out can change something.
+    Loud,
+}
+
+impl Kind {
+    fn of(e: &Expr) -> Kind {
+        match () {
+            () if fixed(e) => Kind::Fixed,
+            () if pure(e) => Kind::Pure,
+            () => Kind::Loud,
+        }
+    }
+
+    fn commutes(self, other: Kind) -> bool {
+        self == Kind::Fixed || other == Kind::Fixed || self == Kind::Pure && other == Kind::Pure
+    }
+}
+
+fn maker(e: &Expr) -> Option<MethodKey> {
+    match (&e.kind, &e.ty) {
+        (ExprKind::New { ctor, .. }, Type::Class(c, _)) => Some((c.clone(), ctor.clone())),
+        _ => None,
+    }
+}
+
+/// The local that a statement gives a new object, and the object.
+fn made_in(s: &Stmt) -> Option<(&String, &Expr)> {
+    match &s.kind {
+        StmtKind::Let { name, init: Some(e), .. } if matches!(e.kind, ExprKind::New { .. }) => {
+            Some((name, e))
+        }
+        _ => None,
+    }
+}
+
+fn leaves(m: &Method) -> bool {
+    let mut found = false;
+    walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+        found |= matches!(s.kind, StmtKind::Return(_));
+    });
+    found
+}
+
+/// The constructors that do nothing but fill their object.
+struct Quiet(HashSet<MethodKey>);
+
+impl Quiet {
+    fn new(p: &Closed) -> Quiet {
+        let mut all: HashSet<MethodKey> =
+            p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Ctor).map(|(k, _)| k.clone()).collect();
+        loop {
+            let loud: Vec<MethodKey> = all
+                .iter()
+                .filter(|k| {
+                    let mut loud = false;
+                    let body = p.methods[*k].body.as_deref().unwrap_or_default();
+                    let mut see = |e: &Expr| {
+                        loud |= match &e.kind {
+                            ExprKind::Call { .. } | ExprKind::Static { .. } => true,
+                            ExprKind::New { .. } => maker(e).is_none_or(|k| !all.contains(&k)),
+                            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                                !matches!(&target.kind, ExprKind::Local(_))
+                                    && !matches!(&target.kind, ExprKind::Field { obj, .. }
+                                        if matches!(obj.kind, ExprKind::This))
+                            }
+                            ExprKind::Op(op, _) => {
+                                ["out.", "err.", "input.", "sys.", "random."]
+                                    .iter()
+                                    .any(|k| op.starts_with(k))
+                                    || op == "call"
+                            }
+                            _ => false,
+                        }
+                    };
+                    let mut thrown = false;
+                    walk(body, &mut see, &mut |s| {
+                        thrown |= match &s.kind {
+                            StmtKind::Construct { on: Type::Class(c, _), ctor, .. } => {
+                                !all.contains(&(c.clone(), ctor.clone()))
+                            }
+                            StmtKind::Construct { .. } | StmtKind::Throw(_) => true,
+                            _ => false,
+                        };
+                    });
+                    loud || thrown
+                })
+                .cloned()
+                .collect();
+            if loud.is_empty() {
+                return Quiet(all);
+            }
+            loud.iter().for_each(|k| _ = all.remove(k));
+        }
+    }
+}
+
+/// What an object is given after it was made.
+struct Given {
+    maker: MethodKey,
+    values: Vec<Value>,
+}
+
+struct Value {
+    field: Field,
+    kind: Kind,
+    /// Which of the next statements gives it.
+    at: usize,
+}
+
+impl Given {
+    fn after(list: &[Stmt], quiet: &Quiet) -> Option<Given> {
+        let (name, new) = made_in(list.first()?)?;
+        let ExprKind::New { args, .. } = &new.kind else { return None };
+        let maker = maker(new)?;
+        let mut out = Given { maker, values: Vec::new() };
+        let is_quiet = quiet.0.contains(&out.maker);
+        let named = |s: &Stmt| {
+            let mut found = false;
+            walk_stmt(s, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
+            found
+        };
+        // Whether all that is worked out for the object so far does as well later.
+        let stays = args.iter().all(fixed);
+        let mut waits = is_quiet && stays;
+        let mut locals: Vec<&String> = args.iter().filter_map(local).collect();
+        for (at, s) in list.iter().enumerate().skip(1) {
+            let Some((field, value)) = gives(s, name) else {
+                let one = std::slice::from_ref(s);
+                if !waits || at > BETWEEN || named(s) || locals.iter().any(|l| assigns(one, l)) {
+                    break;
+                }
+                continue;
+            };
+            let kind = Kind::of(value);
+            let own = std::slice::from_ref(s);
+            let mut names = 0;
+            walk(
+                own,
+                &mut |e| names += u32::from(matches!(&e.kind, ExprKind::Local(m) if m == name)),
+                &mut |_| {},
+            );
+            // The object is named where it is given the value, and nowhere in that.
+            let early = !is_quiet || !stays && takes_fields(&out.maker.1);
+            if names > 1 || early && kind != Kind::Fixed || out.values.iter().any(|v| v.field == field) {
+                break;
+            }
+            waits &= kind == Kind::Fixed;
+            locals.extend(local(value));
+            out.values.push(Value { field, kind, at });
+        }
+        Some(out)
+    }
+
+    /// Has the constructor take the values of these fields, for the object that is made at `i`:
+    /// after what it takes already, or in the `places` of those.
+    fn taken(&self, fields: &[Field], places: Option<&Vec<String>>, list: &mut Vec<Stmt>, i: usize) -> bool {
+        let place = |f: &Field| self.values.iter().find(|v| v.field == *f).map(|v| v.at);
+        let Some(gone) = fields.iter().map(place).collect::<Option<Vec<usize>>>() else { return false };
+        let last = gone.iter().copied().max().unwrap_or(0);
+        let mut given: HashMap<usize, Expr> = HashMap::new();
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let mut old = list.splice(i..=i + last, []).enumerate();
+        let (_, mut made) = old.next().expect("there is one that makes the object");
+        for (n, s) in old {
+            match s.kind {
+                StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) if gone.contains(&n) => {
+                    given.insert(n, *value);
+                }
+                _ if self.values.iter().any(|v| v.at == n) => after.push(s),
+                _ => before.push(s),
+            }
+        }
+        if let StmtKind::Let { init: Some(Expr { kind: ExprKind::New { args, .. }, .. }), .. } =
+            &mut made.kind
+        {
+            for (f, n) in fields.iter().zip(&gone) {
+                let Some(value) = given.remove(n) else { return false };
+                match places {
+                    None => args.push(value),
+                    Some(places) => match places.iter().position(|name| *name == f.1) {
+                        Some(at) if is_empty(&args[at]) => args[at] = value,
+                        _ => return false,
+                    },
+                }
+            }
+        }
+        before.push(made);
+        before.extend(after);
+        list.splice(i..i, before);
+        true
+    }
+}
+
+/// Whether nothing is lost with the value.
+fn is_empty(e: &Expr) -> bool {
+    fixed(e) || matches!(&e.kind, ExprKind::Op(op, args) if made_empty(op) && args.iter().all(fixed))
+}
+
+fn local(e: &Expr) -> Option<&String> {
+    match &e.kind {
+        ExprKind::Local(n) => Some(n),
+        ExprKind::Cast(e) => local(e),
+        _ => None,
+    }
+}
+
+/// Whether the value is the same whenever it is asked for, unless a local gets another one.
+fn fixed(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Null
+        | ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_)
+        | ExprKind::Local(_)
+        | ExprKind::Enum { .. } => true,
+        ExprKind::Cast(e) => e.ty.is_prim() && fixed(e),
+        _ => false,
+    }
+}
+
+/// `view.name = value`, for the object of this name.
+fn gives<'a>(s: &'a Stmt, object: &str) -> Option<(Field, &'a Expr)> {
+    let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind else { return None };
+    let ExprKind::Field { obj, class, name } = &target.kind else { return None };
+    let on = match &obj.kind {
+        ExprKind::Op(op, inner) if op == "needed" => &inner[0],
+        _ => obj,
+    };
+    matches!(&on.kind, ExprKind::Local(n) if n == object).then(|| ((class.clone(), name.clone()), &**value))
+}
