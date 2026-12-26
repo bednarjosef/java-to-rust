@@ -546,6 +546,33 @@ pub fn encoded(op: &str, args: &[Expr], value: impl Fn(&Expr) -> Option<Rc<Expr>
         && matches!(args, [_, encoding] if value(encoding).map_or_else(|| plain(encoding), |v| plain(&v)))
 }
 
+/// The fields that get values nowhere but where the class writes one down.
+fn said_by_the_class(p: &Closed) -> HashSet<(String, String)> {
+    let written = |e: &Expr| {
+        matches!(e.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Str(_))
+            || matches!(e.kind, ExprKind::Static { .. })
+    };
+    let (mut own, mut other) = (HashSet::new(), HashSet::new());
+    for (name, c) in &p.classes {
+        for f in c.fields.iter().filter(|f| f.init.as_ref().is_some_and(written)) {
+            own.insert((name.clone(), f.name.clone()));
+        }
+    }
+    each_expr(p, &mut |e| {
+        let (target, value) = match &e.kind {
+            ExprKind::Assign { target, value } => (target, Some(value)),
+            ExprKind::Update { target, .. } => (target, None),
+            _ => return,
+        };
+        if let ExprKind::Field { obj, class, name } = &target.kind {
+            let here = matches!(obj.kind, ExprKind::This) && value.is_some_and(|v| written(v));
+            if here { &mut own } else { &mut other }.insert((class.clone(), name.clone()));
+        }
+    });
+    own.retain(|k| !other.contains(k));
+    own
+}
+
 fn put(p: &mut Closed, known: &Known) -> bool {
     let one = |holds: Option<&Holds>| match holds {
         Some(Holds::One(e)) => Some(e.clone()),
@@ -555,7 +582,9 @@ fn put(p: &mut Closed, known: &Known) -> bool {
     let missing = crate::simplify::caught(p, "Null");
     let mut changed = false;
     // Where the program makes several objects of a class, what is the same in all of them is no part
-    // of them; what a single one is made with is what the program has it for.
+    // of them; what a single one is made with is what the program has it for. What the class says by
+    // itself is the same in all that there could be.
+    let own = said_by_the_class(p);
     let mut made: HashMap<String, usize> = HashMap::new();
     each_expr(p, &mut |e| {
         if let (ExprKind::New { .. }, Type::Class(c, _)) = (&e.kind, &e.ty) {
@@ -604,7 +633,18 @@ fn put(p: &mut Closed, known: &Known) -> bool {
             changed = true;
             (e.ty, e.kind) = (v.ty.clone(), v.kind.clone());
         };
-        // One that is never there stays where the program asks it for something.
+        // Where the program asks one that is never there for something, it fails.
+        let mut nothing: HashSet<ExprId> = HashSet::new();
+        let mut look = |e: &Expr| {
+            if p.needed.contains(&e.id)
+                && !written.contains(&e.id)
+                && known(e).is_some_and(|v| matches!(v.kind, ExprKind::Null))
+            {
+                nothing.insert(e.id);
+            }
+        };
+        walk(body, &mut look, &mut |_| {});
+        let stops = !nothing.is_empty() && crate::always::stop(body, &nothing);
         let mut gone = |e: &mut Expr| {
             if let Some(v) = known(e).filter(|v| !missing && matches!(v.kind, ExprKind::Null)) {
                 set(e, &v);
@@ -644,12 +684,15 @@ fn put(p: &mut Closed, known: &Known) -> bool {
         });
         rewrite_stmts(body, &mut |e| {
             let ExprKind::Field { class, name, .. } = &e.kind else { return };
-            if known(e).is_some_and(|v| !speaks(&v)) && made.get(class).is_some_and(|n| *n > 1) {
-                let key = (class.clone(), name.clone());
+            let key = (class.clone(), name.clone());
+            if known(e).is_some_and(|v| !speaks(&v))
+                && (made.get(class).is_some_and(|n| *n > 1) || own.contains(&key))
+            {
                 e.kind = ExprKind::Static { class: class.clone(), name: name.clone() };
                 named.insert(key);
             }
         });
+        changed |= stops;
     }
     changed |= !named.is_empty();
     let value = |(class, name): &(String, String)| (*one(field(class, name)).expect("a constant")).clone();

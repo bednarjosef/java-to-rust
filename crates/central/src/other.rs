@@ -3,7 +3,7 @@
 
 use crate::infer::{Facts, infer};
 use crate::specialize::{Closed, MethodKey};
-use crate::{elements, handed, keyed, only};
+use crate::{elements, handed, its_own, keyed, only};
 use hashbrown::{HashMap, HashSet};
 
 /// What was tried so far.
@@ -33,7 +33,7 @@ pub struct Tries {
 /// A program written another way than the one before it.
 struct Way {
     program: Closed,
-    /// The family that it is for.
+    /// The family that it is for, if it is for one.
     family: String,
     /// The one before and the method in which it follows a name to where the object went, which it does
     /// for objects that are not in a pool.
@@ -79,6 +79,9 @@ impl Tries {
                 let follows = Box::new((p.clone(), (*m).clone()));
                 return Some(self.way(next, "", Some(follows), true));
             }
+        }
+        if let Some(next) = methods.iter().find_map(|m| its_own::read(p, m)) {
+            return Some(self.way(next, "", None, true));
         }
         let family = family.filter(|x| !self.pooled.contains(*x))?;
         let classes = elements::relatives(p, family);

@@ -1,5 +1,8 @@
 import com.sun.tools.javac.code.Symbol.ClassSymbol;
 import com.sun.tools.javac.code.Flags;
+import com.sun.tools.javac.code.Symbol;
+import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.Types;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import java.io.File;
@@ -30,7 +33,7 @@ final class Library {
     private static final String WALK = "java.util.ListWalk";
     private static final Pattern ITERATES = Pattern.compile("(implements\\s[^{]*|new\\s+(java\\.util\\.)?)\\bIterator\\s*<"
             // One that is given back or handed on.
-            + "|\\bIterator\\s*<[^;(){}=]*>\\s+(?!iterator\\b)\\w+\\s*[(,)]");
+            + "|\\bIterator\\s*<[^;(){}=]*>\\s+(?!iterator\\s*\\()\\w+\\s*[(,)]");
     /** What stands for lists and sets beside things of the program's own that one can go over. Nothing names them either. */
     private static final List<String> ELEMENTS = List.of("java.util.ListElements", "java.util.SetElements");
     private static final Pattern GOES_OVER = Pattern.compile("implements\\s[^{]*\\bIterable\\s*<|new\\s+(java\\.lang\\.)?Iterable\\s*<");
@@ -65,15 +68,21 @@ final class Library {
     /** What a program calls that a method of a class here does: that class. */
     private static final Map<String, Pattern> CALLED = Map.of(
             "Texts", Pattern.compile("\\.(stripIndent|translateEscapes)\\(\\)"),
-            "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\("),
+            "Gathering", Pattern.compile("\\bCollector\\.(<[^>()]*>)?of\\(|\\bimplements\\s[^{]*\\bCollector\\s*<"),
             "FileInputStream", Pattern.compile("\\bFiles\\.newInputStream\\("),
             "FileReader", Pattern.compile("\\bFiles\\.newBufferedReader\\("),
             "CharsetDecoder", Pattern.compile("\\.newDecoder\\(\\)"),
             "CharsetEncoder", Pattern.compile("\\.newEncoder\\(\\)"),
             "StackTraceElement", Pattern.compile("\\b(getStackTrace|fillInStackTrace)\\(\\)"));
+    /** Classes with methods that give or take what can be of a class here. */
+    private static final List<String> SIGNED =
+            List.of("java.io.File", "java.nio.file.Files", "java.nio.file.Path", "java.nio.file.Paths");
     private static final Pattern CHARACTERISTIC = Pattern.compile("(.*\\.)?(IDENTITY_FINISH|UNORDERED|CONCURRENT)");
     /** What makes a summary of numbers without naming its class. */
     private static final Pattern SUMMARY = Pattern.compile("\\bsummar(yStatistics|izing(Int|Long|Double))\\s*\\(");
+    private static final Set<String> COLLECTOR = Set.of("Collector", "java.util.stream.Collector");
+    /** The classes of the program that collect what a stream has. */
+    private final Set<String> collectors = new HashSet<>();
     /** Whether the program can have the classes of {@code java.io} here. */
     boolean streams = true;
     /** Which of them it has. */
@@ -133,6 +142,26 @@ final class Library {
         return name.substring(0, name.lastIndexOf('.'));
     }
 
+    /** Adds the files, and those that they name. */
+    private void reach(Deque<Path> work, Set<Path> needed, Set<String> found) throws IOException {
+        while (!work.isEmpty()) {
+            Path file = work.pop();
+            if (needed.add(file)) {
+                Matcher m = IMPORT.matcher(Files.readString(file));
+                while (m.find()) {
+                    work.add(files.get(m.group(1)));
+                }
+                // The classes of the same package need no import.
+                files.forEach((name, other) -> {
+                    boolean shared = NUMBERS.contains(simple(name)) && !found.contains(simple(name));
+                    if (other.getParent().equals(file.getParent()) && !needed.contains(other) && !shared) {
+                        work.add(other);
+                    }
+                });
+            }
+        }
+    }
+
     /** The files that the program needs: those whose class its text names, and those that these name. */
     List<File> needed(List<File> program) throws IOException {
         threads = false;
@@ -190,28 +219,33 @@ final class Library {
                 needed.addAll(elements);
             }
         }
-        while (!work.isEmpty()) {
-            Path file = work.pop();
-            if (needed.add(file)) {
-                Matcher m = IMPORT.matcher(Files.readString(file));
-                while (m.find()) {
-                    work.add(files.get(m.group(1)));
-                }
-                // The classes of the same package need no import.
-                files.forEach((name, other) -> {
-                    boolean shared = NUMBERS.contains(simple(name)) && !found.contains(simple(name));
-                    if (other.getParent().equals(file.getParent()) && !needed.contains(other) && !shared) {
-                        work.add(other);
-                    }
-                });
-            }
-        }
-        List<File> all = new ArrayList<>(needed.stream().map(Path::toFile).toList());
         List<String> texts = new ArrayList<>();
         for (File f : program) {
             texts.add(Files.readString(f.toPath()));
         }
-        all.addAll(methods.needed(texts));
+        reach(work, needed, found);
+        // What is here calls such methods, too.
+        List<File> called = List.of();
+        for (int known = -1; known != needed.size() + called.size(); ) {
+            known = needed.size() + called.size();
+            for (Path file : needed) {
+                texts.add(Files.readString(file));
+            }
+            called = methods.needed(texts);
+            for (File file : called) {
+                String text = Files.readString(file.toPath());
+                texts.add(text);
+                IMPORT.matcher(text).results().forEach(m -> work.add(files.get(m.group(1))));
+                files.forEach((name, other) -> {
+                    if (other.getParent().equals(file.toPath().getParent()) && text.matches("(?s).*\\b" + simple(name) + "\\b.*")) {
+                        work.add(other);
+                    }
+                });
+            }
+            reach(work, needed, found);
+        }
+        List<File> all = new ArrayList<>(called);
+        needed.forEach(file -> all.add(file.toFile()));
         return all;
     }
 
@@ -238,15 +272,68 @@ final class Library {
                 }
             }
         }
+        collectors.clear();
+        if (here.contains("java.util.stream.Gathering")) {
+            for (JCCompilationUnit unit : units) {
+                new com.sun.tools.javac.tree.TreeScanner() {
+                    @Override
+                    public void visitClassDef(JCClassDecl c) {
+                        if (c.implementing.stream().anyMatch(i -> COLLECTOR.contains(raw(i)))) {
+                            collectors.add(c.name.toString());
+                        }
+                        super.visitClassDef(c);
+                    }
+                }.scan((JCTree) unit);
+            }
+        }
+        // What the program is given has lines of its own.
+        boolean given = units.stream().anyMatch(u -> !(u.getPackageName() + "").startsWith(PREFIX) && u.toString().contains("System.in"));
         for (JCCompilationUnit unit : units) {
             String own = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             if (!own.startsWith(PREFIX)) {
-                use(unit, own, here, bases, declared);
+                Lines lines = new Lines();
+                if (!given && here.contains(IO + "BufferedReader")) {
+                    lines.scan((JCTree) unit);
+                }
+                use(unit, own, here, bases, declared, lines.kept);
             }
         }
     }
 
-    private void use(JCCompilationUnit unit, String own, Set<String> here, Set<String> bases, Set<String> declared) {
+    /** The name of the class in the type, without what it is made for. */
+    private static String raw(JCTree type) {
+        return (type instanceof JCTypeApply a ? a.clazz : type).toString();
+    }
+
+    /**
+     * Has the methods of the library that give or take objects of classes that are here do so with those
+     * from here: {@code path.toUri()} gives a {@code library.java.net.URI}. It is for before the
+     * program's code gets its types.
+     */
+    void sign(com.sun.tools.javac.model.JavacElements elements, Types types) {
+        var ours = new Type.StructuralTypeMapping<Void>() {
+            @Override
+            public Type visitClassType(Type.ClassType t, Void none) {
+                String name = t.tsym.getQualifiedName().toString();
+                ClassSymbol own = files.containsKey(name) ? elements.getTypeElement(PREFIX + name) : null;
+                return own == null ? super.visitClassType(t, none) : own.type.getTypeArguments().isEmpty() ? types.erasure(own.type)
+                        : new Type.ClassType(own.type.getEnclosingType(), t.getTypeArguments().map(a -> a.map(this)), own);
+            }
+        };
+        for (String name : SIGNED) {
+            ClassSymbol c = elements.getTypeElement(name);
+            for (Symbol s : c == null ? List.<Symbol>of() : c.getEnclosedElements()) {
+                if (s instanceof Symbol.MethodSymbol && s.type instanceof Type.ForAll f) {
+                    f.tvars.forEach(v -> ((Type.TypeVar) v).setUpperBound(v.getUpperBound().map(ours)));
+                    s.type = new Type.ForAll(f.tvars, f.qtype.map(ours));
+                } else if (s instanceof Symbol.MethodSymbol) {
+                    s.type = s.type.map(ours);
+                }
+            }
+        }
+    }
+
+    private void use(JCCompilationUnit unit, String own, Set<String> here, Set<String> bases, Set<String> declared, Set<JCTree> kept) {
         var tree = JavaFrontend.maker;
         Set<String> packages = new HashSet<>(Set.of("java.lang"));
         Set<String> imported = new HashSet<>();
@@ -287,6 +374,16 @@ final class Library {
                 if (c.extending != null) {
                     c.extending = base(c.extending);
                 }
+                if (collectors.contains(c.name.toString())) {
+                    // What it says of itself is for streams that several threads go through.
+                    c.defs = com.sun.tools.javac.util.List.from(c.defs.stream()
+                            .filter(d -> !(d instanceof JCMethodDecl m && m.name.contentEquals("characteristics") && m.params.isEmpty())).toList());
+                    for (JCExpression i : c.implementing) {
+                        if (i instanceof JCTypeApply a && COLLECTOR.contains(raw(i))) {
+                            a.clazz = qualified(tree, PREFIX + "java.util.stream.OwnCollector", a.pos);
+                        }
+                    }
+                }
                 super.visitClassDef(c);
                 if (traces) {
                     c.defs = com.sun.tools.javac.util.List.from(c.defs.stream().filter(d -> !traced(d)).toList());
@@ -315,6 +412,10 @@ final class Library {
 
             @Override
             public void visitSelect(JCFieldAccess s) {
+                if (kept.contains(s)) {
+                    result = s;
+                    return;
+                }
                 if (standard(s.selected) != null) {
                     // `System.out.println`: what the program prints needs no object.
                     result = s;
@@ -336,6 +437,9 @@ final class Library {
             @Override
             public void visitApply(JCMethodInvocation m) {
                 super.visitApply(m);
+                if (kept.contains(m)) {
+                    return;
+                }
                 String name = called(m);
                 if (traces && name.equals("getStackTrace") && m.args.isEmpty()) {
                     result = apply(m.pos, qualified(tree, PREFIX + TRACE + ".none", m.pos));
@@ -431,12 +535,24 @@ final class Library {
                 if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
                     n.clazz = qualified(tree, PREFIX + PLAIN, n.clazz.pos);
                 }
+                if (n.def == null && collectors.contains(raw(n.clazz))) {
+                    result = apply(n.pos, qualified(tree, PREFIX + "java.util.stream.Gathering.gathered", n.pos), n);
+                }
             }
 
             @Override
             public void visitIdent(JCIdent id) {
+                if (kept.contains(id)) {
+                    result = qualified(tree, IO + id.name, id.pos);
+                    return;
+                }
                 named.add(id.name.toString());
                 super.visitIdent(id);
+                if (!collectors.isEmpty() && id.name.contentEquals("Characteristics") && !imported.contains("Characteristics")
+                        && !declared.contains(own + ".Characteristics")) {
+                    // A class that implements `Collector` has the name from there.
+                    result = qualified(tree, "java.util.stream.Collector.Characteristics", id.pos);
+                }
             }
         }.translate((JCTree) unit);
         com.sun.tools.javac.util.ListBuffer<JCTree> more = new com.sun.tools.javac.util.ListBuffer<>();
@@ -451,6 +567,108 @@ final class Library {
             com.sun.tools.javac.util.List<JCTree> defs = unit.defs;
             int at = defs.head instanceof JCPackageDecl ? 1 : 0;
             unit.defs = at == 1 ? defs.tail.prependList(more.toList()).prepend(defs.head) : defs.prependList(more.toList());
+        }
+    }
+
+    /**
+     * The readers that a method makes itself and asks for lines alone: {@code new BufferedReader(new
+     * InputStreamReader(Main.class.getResourceAsStream("words.txt")))}. The operations on the lines of a
+     * text do for these, whatever the rest of the program reads character by character.
+     */
+    private static final class Lines extends com.sun.tools.javac.tree.TreeScanner {
+        private static final Set<String> ASKED = Set.of("readLine", "lines", "close");
+        /** The names of the classes in such readers, and the calls that open what they read. */
+        final Set<JCTree> kept = Collections.newSetFromMap(new IdentityHashMap<>());
+
+        @Override
+        public void visitMethodDef(JCMethodDecl m) {
+            super.visitMethodDef(m);
+            Map<String, JCVariableDecl> locals = new HashMap<>();
+            Set<String> twice = new HashSet<>();
+            Map<String, Integer> uses = new HashMap<>();
+            Map<String, Integer> fine = new HashMap<>();
+            Map<String, Integer> read = new HashMap<>();
+            m.params.forEach(p -> twice.add(p.name.toString()));
+            new com.sun.tools.javac.tree.TreeScanner() {
+                private void count(Map<String, Integer> all, JCTree e) {
+                    if (e instanceof JCIdent id) {
+                        all.merge(id.name.toString(), 1, Integer::sum);
+                    }
+                }
+
+                @Override
+                public void visitVarDef(JCVariableDecl v) {
+                    if (locals.put(v.name.toString(), v) != null) {
+                        twice.add(v.name.toString());
+                    }
+                    super.visitVarDef(v);
+                }
+
+                @Override
+                public void visitIdent(JCIdent id) {
+                    count(uses, id);
+                }
+
+                @Override
+                public void visitApply(JCMethodInvocation call) {
+                    if (call.meth instanceof JCFieldAccess of && call.args.isEmpty() && ASKED.contains(of.name.toString())) {
+                        count(fine, of.selected);
+                    }
+                    super.visitApply(call);
+                }
+
+                @Override
+                public void visitBinary(JCBinary b) {
+                    if (b.rhs.toString().equals("null")) {
+                        count(fine, b.lhs);
+                    }
+                    super.visitBinary(b);
+                }
+
+                @Override
+                public void visitNewClass(JCNewClass n) {
+                    if (simple("." + n.clazz).equals("InputStreamReader")) {
+                        count(fine, n.args.head);
+                        count(read, n.args.head);
+                    }
+                    super.visitNewClass(n);
+                }
+            }.scan(m.body);
+            for (JCVariableDecl v : locals.values()) {
+                String name = v.name.toString();
+                if (!is(v, "BufferedReader") || twice.contains(name) || !Objects.equals(uses.get(name), fine.get(name))
+                        || !(v.init instanceof JCNewClass whole && makes(whole, "BufferedReader") && whole.args.head instanceof JCNewClass from)) {
+                    continue;
+                }
+                List<JCTree> found = new ArrayList<>(Arrays.asList(v.vartype, whole.clazz, from.clazz));
+                if (makes(from, "InputStreamReader")) {
+                    JCExpression opened = from.args.head;
+                    if (opened instanceof JCIdent id && locals.get(id.name.toString()) instanceof JCVariableDecl in && is(in, "InputStream")
+                            && !twice.contains(id.name.toString()) && uses.get(id.name.toString()).equals(fine.get(id.name.toString()))
+                            && read.get(id.name.toString()) == 1) {
+                        found.add(in.vartype);
+                        opened = in.init;
+                    }
+                    if (opened instanceof JCMethodInvocation call && called(call).equals("getResourceAsStream") && call.args.size() == 1) {
+                        found.add(call);
+                    } else if (opened instanceof JCNewClass file && makes(file, "FileInputStream")) {
+                        found.add(file.clazz);
+                    } else {
+                        continue;
+                    }
+                } else if (!makes(from, "FileReader") && !makes(from, "StringReader")) {
+                    continue;
+                }
+                kept.addAll(found);
+            }
+        }
+
+        private static boolean is(JCVariableDecl v, String type) {
+            return v.vartype != null && simple("." + v.vartype).equals(type);
+        }
+
+        private static boolean makes(JCNewClass n, String type) {
+            return n.def == null && !n.args.isEmpty() && simple("." + n.clazz).equals(type);
         }
     }
 
@@ -511,6 +729,11 @@ final class Library {
             }
         }.scan(com.sun.tools.javac.util.List.from(code));
         return only[0];
+    }
+
+    /** Whether the class is one of the library's. */
+    static boolean has(JCClassDecl c) {
+        return c.sym.getQualifiedName().toString().startsWith(PREFIX);
     }
 
     /** What stands for one of the three streams that every program has. */

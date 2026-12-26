@@ -78,6 +78,11 @@ fn expr(e: &mut Expr, known: &Values) {
             settle(r, known);
         }
         ExprKind::Lambda { body, .. } => list(body, known),
+        ExprKind::Cast(inner) => {
+            if let Some(rest) = kept_anyway(&e.ty, inner, known) {
+                **inner = rest;
+            }
+        }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
                 arm.guard.iter_mut().for_each(|c| settle(c, known));
@@ -86,6 +91,29 @@ fn expr(e: &mut Expr, known: &Values) {
         }
         _ => {}
     }
+}
+
+/// `x >> 8` for `x >> 8 & 0xff`, where the cast around it keeps no more bits than that.
+fn kept_anyway(to: &Type, e: &Expr, known: &Values) -> Option<Expr> {
+    let bits = match to {
+        Type::I8 | Type::U8 => 0xff,
+        Type::I16 => 0xffff,
+        Type::I32 if e.ty == Type::I64 => 0xffff_ffff,
+        _ => return None,
+    };
+    let ExprKind::Binary { op: BinOp::And, l, r } = &e.kind else { return None };
+    let keeps = |mask: &Expr| {
+        let mask = if let ExprKind::Cast(mask) = &mask.kind { mask } else { mask };
+        mask.ty.is_int() && number(mask, known).is_some_and(|n| n & bits == bits)
+    };
+    let rest = if keeps(r) {
+        l
+    } else if keeps(l) {
+        r
+    } else {
+        return None;
+    };
+    matches!(rest.ty, Type::I32 | Type::I64).then(|| (**rest).clone())
 }
 
 fn list(body: &mut [Stmt], known: &Values) {

@@ -1,13 +1,14 @@
 //! What a value is called first is what it is called: `for id in 0..n { .. }` for
 //! `for i in 0..n { let id = i; .. }`, and `let Some(next) = queue.pop() else { break };` for one that
-//! gives `next` the value after it. And a name begins where it has its value. A name with a number,
-//! which tells it from another one, loses the number where the other one is not needed any more, or
-//! gets the name of the field that it is.
+//! gives `next` the value after it. Where both names are used, the first is enough. And a name begins
+//! where it has its value. A name with a number, which tells it from another one, loses the number
+//! where the other one is not needed any more, or gets the name of the field that it is.
 
 use super::edits::{At, Edits, at};
 use super::rounds::{Function, each_function};
 use super::same::same;
 use super::syntax::{all_fields, arguments, is_name, parsed, renamed, times_alone};
+use super::this::this;
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -15,6 +16,8 @@ use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.
 pub fn one_name(text: &str) -> Option<String> {
+    let named = this(text);
+    let text = named.as_deref().unwrap_or(text);
     let file = parsed(text)?;
     let mut fields = HashSet::new();
     for (_, all) in all_fields(&file) {
@@ -33,6 +36,7 @@ pub fn one_name(text: &str) -> Option<String> {
         Round::Same => same(f),
         Round::Numbers => without_numbers(f, &fields),
     })
+    .or_else(|| named.clone())
 }
 
 /// What is looked for in a function.
@@ -88,7 +92,13 @@ impl Numbers<'_, '_> {
                 continue;
             }
             let more = part_names(init, base);
-            let base = (self.bound.contains(base) || more.first().is_some_and(|m| m == base)).then_some(base);
+            // It says which of several it is only where there are several.
+            let alone = (2..=9).all(|n| {
+                let other = format!("{base}{n}");
+                other == of || !self.bound.contains(&other)
+            });
+            let known = self.bound.contains(base) || more.first().is_some_and(|m| m == base);
+            let base = (known || alone).then_some(base);
             let to = base.map(ToString::to_string).into_iter().chain(more).find(|to| {
                 let to = syn::Ident::new(to, p.ident.span());
                 !self.touched.contains(&to.to_string()) && is_free(&p.ident, &to, then)
@@ -327,8 +337,8 @@ impl Names<'_> {
         false
     }
 
-    /// Gives what `pat` binds the name that the first statement gives it, if nothing else uses the
-    /// first name.
+    /// Gives what `pat` binds the name that the first statement gives it, or takes that name away if
+    /// something else uses the first one.
     fn renamed(&mut self, pat: &Pat, then: &[Stmt]) {
         if self.moves {
             return;
@@ -339,12 +349,7 @@ impl Names<'_> {
         let Expr::Path(from) = &*init.expr else { return };
         let Some(from) = from.path.get_ident() else { return };
         let used: usize = then.iter().map(|s| times_alone(s.to_token_stream(), from)).sum();
-        if used != 1
-            || init.diverge.is_some()
-            || to.by_ref.is_some()
-            || to.subpat.is_some()
-            || !l.attrs.is_empty()
-        {
+        if init.diverge.is_some() || to.by_ref.is_some() || to.subpat.is_some() || !l.attrs.is_empty() {
             return;
         }
         let mut bound = Bound(Vec::new());
@@ -354,6 +359,20 @@ impl Names<'_> {
             return;
         }
         let Some(p) = bound.0.into_iter().find(|p| p.ident == *from) else { return };
+        if used > 1 {
+            let mut inside = Bound(Vec::new());
+            then[1..].iter().for_each(|s| inside.visit_stmt(s));
+            let again = inside.0.iter().any(|p| p.ident == *from || p.ident == to.ident);
+            let stays = p.mutability.is_none() && p.by_ref.is_none() && to.mutability.is_none();
+            if stays && !again && !then.iter().any(|s| Field::finds(s, &to.ident)) {
+                for s in &then[1..] {
+                    renamed(s.to_token_stream(), &to.ident.to_string(), &from.to_string(), &mut self.edits);
+                }
+                self.edits.without(at(l));
+                self.found = true;
+            }
+            return;
+        }
         if p.by_ref.is_none() && p.mutability.is_none() && p.subpat.is_none() {
             // `Point { x }` gives the field its own name.
             let text = self.edits.text(&at(to));
@@ -386,6 +405,10 @@ impl<'a> Visit<'a> for Bound<'a> {
     fn visit_pat_ident(&mut self, p: &'a PatIdent) {
         self.0.push(p);
         visit::visit_pat_ident(self, p);
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
     }
 }
 
@@ -528,11 +551,26 @@ mod tests {
                  }
                  let target2 = self.next(target);
                  self.hit(target2, target as i32);
-                 for unit2 in 0..3 { self.ends[unit2].push(target); }
+                 for unit in 0..3 { self.ends[unit].push(target); }
              }",
         );
         let text = "fn length(x1: i32, line: &Line) -> i32 { let x2 = line.x; (x2 - x1).abs() }";
         check(text, text);
+    }
+
+    #[test]
+    fn a_value_that_stays_has_one_name() {
+        let before = "fn f(all: &[i32]) {\n    for i in 0..9 {\n        let at = i;\n        g(i, || all[at]);\n        println!(\"{at}\");\n    }\n}\n";
+        let after = "fn f(all: &[i32]) {\n    for i in 0..9 {\n                g(i, || all[i]);\n        println!(\"{i}\");\n    }\n}\n";
+        assert_eq!(one_name(before).as_deref(), Some(after));
+        let other = |inner: &str| {
+            one_name(&format!(
+                "fn f() {{\n    for i in 0..9 {{\n        let at = i;\n        {inner}\n    }}\n}}\n"
+            ))
+        };
+        let first = other("let i = g(i); h(i, at);").unwrap();
+        assert!(first.contains("for at in 0..9 {") && first.contains("let i = g(at); h(i, at);"));
+        assert!(other("h(i, P { at });").unwrap().contains("h(i, P { at: i });"));
     }
 
     #[test]

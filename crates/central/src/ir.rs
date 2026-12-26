@@ -15,7 +15,7 @@ pub struct Program {
     /// operation can have one of its own, under the operation's name.
     #[serde(default)]
     pub failures: std::collections::BTreeMap<String, String>,
-    /// What those failures say, under the same names; `{}` stands for the value they are about.
+    /// What those failures say, under the same names; `{}` stands for the value they are about, `{text}` for its text.
     #[serde(default)]
     pub messages: std::collections::BTreeMap<String, String>,
     /// What the program can call the classes of plain values: `I32` is a `java.lang.Integer`.
@@ -25,7 +25,8 @@ pub struct Program {
     #[serde(default)]
     pub resources: std::collections::BTreeMap<String, String>,
     /// Interfaces of the program's language that containers have too, and what the calls of their methods
-    /// are for a container: `iterator/0` of an `Iterable` is `iter`.
+    /// are for a container: `iterator/0` of an `Iterable` is `iter`. A function that takes one, by its
+    /// class and name, is another function for a container.
     #[serde(default)]
     pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub classes: Vec<Class>,
@@ -165,6 +166,9 @@ pub enum Type {
     I16,
     I32,
     I64,
+    /// A byte without a sign: this crate finds where a program means one.
+    #[serde(skip)]
+    U8,
     /// A position or a count, as Rust has them: the program itself says `I32`.
     #[serde(skip)]
     Size,
@@ -219,7 +223,7 @@ impl Type {
     }
 
     pub fn is_int(&self) -> bool {
-        matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Size)
+        matches!(self, Type::I8 | Type::U8 | Type::I16 | Type::I32 | Type::I64 | Type::Size)
     }
 
     pub fn is_float(&self) -> bool {
@@ -483,6 +487,7 @@ pub enum ExprKind {
     /// | `matcher.group`, `matcher.named`, `matcher.start`, `matcher.end` | a part of what was found, by its number or name, and where it is |
     /// | `matcher.append`, `matcher.append_rest` | puts the text since the last place into a builder, and what comes in the place; the text after the last |
     /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
+    /// | `str.distance`, `str.distance_ignore_case` | how far apart the first characters are that differ, or else the lengths |
     /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
     /// | `int.text_radix`, `int.octal` | the digits of a number in a base |
     /// | `int.compare_unsigned`, `int.div_unsigned`, `int.rem_unsigned`, `int.text_unsigned`, `int.widen_unsigned` | the same bits taken as a number without a sign |

@@ -46,7 +46,7 @@ pub trait Numbers {
             ExprKind::Cast(inner) => {
                 let wide = matches!(plain(&e.ty), Type::I32 | Type::I64);
                 let from = plain(&inner.ty);
-                wide && *from == Type::Char
+                wide && matches!(from, Type::Char | Type::U8)
                     || (from == plain(&e.ty) || wide && *from == Type::I32) && self.natural(inner)
             }
             ExprKind::Cond { t, e, .. } => self.natural(t) && self.natural(e),
@@ -78,7 +78,7 @@ pub trait Numbers {
             ExprKind::Cast(inner) => {
                 let wide = matches!(plain(&e.ty), Type::I32 | Type::I64);
                 let from = plain(&inner.ty);
-                wide && *from == Type::Char
+                wide && matches!(from, Type::Char | Type::U8)
                     || (from == plain(&e.ty) || wide && *from == Type::I32) && self.short(inner)
             }
             ExprKind::Cond { t, e, .. } => self.short(t) && self.short(e),
@@ -153,7 +153,7 @@ pub trait Numbers {
     /// `e` as `plus - minus + by`, if all of its terms are short.
     fn sum<'e>(&self, e: &'e Expr) -> Option<Sum<'e>> {
         match &e.kind {
-            ExprKind::Int(n) if n.abs() <= 1 << 24 => Some(Sum { by: *n, ..Sum::default() }),
+            ExprKind::Int(n) if n.unsigned_abs() <= 1 << 24 => Some(Sum { by: *n, ..Sum::default() }),
             ExprKind::Binary { op: op @ (BinOp::Add | BinOp::Sub), l, r } => {
                 let mut a = self.sum(l)?;
                 let b = self.sum(r)?;
@@ -1055,7 +1055,7 @@ impl<'a> Find<'a> {
                 }
                 let by = match (op, &value.kind) {
                     (BinOp::Add, ExprKind::Int(n)) => Some(*n),
-                    (BinOp::Sub, ExprKind::Int(n)) => Some(-n),
+                    (BinOp::Sub, ExprKind::Int(n)) => n.checked_neg(),
                     _ => None,
                 };
                 return match by.and_then(|by| Some((by, key(target)?))) {
@@ -1367,7 +1367,8 @@ impl<'a> Find<'a> {
             ExprKind::Cast(inner) => {
                 // Whether it is in a box or not, it is the same number.
                 let same = plain(&inner.ty) == plain(&e.ty);
-                inner.ty == Type::Char || of(inner) && (same || self.most(m, inner, env) <= limit(&e.ty))
+                matches!(inner.ty, Type::Char | Type::U8)
+                    || of(inner) && (same || self.most(m, inner, env) <= limit(&e.ty))
             }
             ExprKind::Cond { t, e, .. } => of(t) && of(e),
             ExprKind::Assign { value, .. } => return of(value),
@@ -1505,6 +1506,7 @@ impl<'a> Find<'a> {
             ExprKind::Int(n) => return i128::from(*n).max(0),
             ExprKind::Cast(inner) => match plain(&inner.ty) {
                 Type::Char => 0xffff,
+                Type::U8 => 0xff,
                 Type::I32 | Type::I64 => of(inner),
                 _ => ANY,
             },
@@ -2441,8 +2443,39 @@ pub fn counted(body: &[Stmt]) -> Option<Counted<'_>> {
     Some(Counted { name, start, bound: r, test: *test, by, up, step: step.id, label: label.as_deref(), body })
 }
 
-/// Whether the character is one of a text that nothing in the loop can change: `to.charAt(0)`.
+/// `{ let i = a; loop { .. } then i += n }`: a loop that counts, and that only its body ends.
+pub struct Endless<'a> {
+    pub name: &'a str,
+    pub start: &'a Expr,
+    pub by: i64,
+    pub label: Option<&'a str>,
+    pub body: &'a [Stmt],
+}
+
+pub fn endless(body: &[Stmt]) -> Option<Endless<'_>> {
+    let [
+        Stmt { kind: StmtKind::Let { name, init: Some(start), .. }, .. },
+        Stmt { kind: StmtKind::Loop { label, cond: None, update, body, after: false }, .. },
+    ] = body
+    else {
+        return None;
+    };
+    let [Stmt { kind: StmtKind::Expr(step), .. }] = &update[..] else { return None };
+    let ExprKind::Update { target, op: BinOp::Add, value, .. } = &step.kind else { return None };
+    let ExprKind::Int(by @ 1..) = value.kind else { return None };
+    let is_i = matches!(&target.kind, ExprKind::Local(n) if n == name);
+    let fits = is_i && start.ty.is_int() && !crate::specialize::assigns(body, name);
+    // What is behind the loop runs only where something leaves it. If nothing does but a `return`, the
+    // loop can be the last of a function that gives a value, and then it stays a `loop`.
+    let left = crate::infer::breaks(body) && crate::counts::breaks(body, label.as_deref(), false);
+    (fits && left).then(|| Endless { name, start, by, label: label.as_deref(), body })
+}
+
+/// Whether nothing in the loop can change the character: it has a name, or is one of a text, `to.charAt(0)`.
 fn stays(e: &Expr, body: &[Stmt]) -> bool {
+    if let ExprKind::Local(n) = &e.kind {
+        return !crate::specialize::assigns(body, n);
+    }
     let ExprKind::Op(name, args) = &e.kind else { return false };
     let [text, Expr { kind: ExprKind::Int(_), .. }] = &args[..] else { return false };
     if name != "str.char_at" {
