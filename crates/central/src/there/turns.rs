@@ -36,7 +36,7 @@ pub fn read_at_once<'a>(demand: &Demand<'a>, m: &'a Method) -> (Vec<&'a Expr>, V
         let mut turns = Turns {
             demand: Demand { name, ..*demand },
             around: Vec::new(),
-            given: Some(&mut given).filter(|_| !tests(body, name)),
+            given: (!tests(body, name)).then_some(&mut given),
             read: false,
             yields: Vec::new(),
         };

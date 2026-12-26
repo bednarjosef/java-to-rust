@@ -793,7 +793,7 @@ impl<'a> Program<'a> {
             match i {
                 Item::Struct(s) => {
                     show(&s.vis, at(&s.struct_token).start, "", here);
-                    let all = filled.iter().any(|(of, place)| *of == s.ident.to_string() && *place != here);
+                    let all = filled.iter().any(|(of, place)| s.ident == *of && *place != here);
                     for f in &s.fields {
                         match &f.ident {
                             Some(field) if all => show(&f.vis, at(field).start, "", here),

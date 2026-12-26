@@ -564,6 +564,9 @@ impl First {
     }
 }
 
+/// A repair of all that is of one kind, and where such values are.
+type OfKind = (fn(u32) -> Repair, Vec<infer::Spot>);
+
 /// The program in the first way to keep its objects that Rust accepts.
 fn accepted(
     program: &ir::Program,
@@ -588,7 +591,7 @@ fn accepted(
     let (mut known, mut wanted) = (HashSet::new(), Vec::new());
     let mut followed = false;
     // What is known of kinds of values, which have other numbers each time.
-    let mut of_kinds: Vec<(fn(u32) -> Repair, Vec<infer::Spot>)> = Vec::new();
+    let mut of_kinds: Vec<OfKind> = Vec::new();
     loop {
         let mut facts = infer::infer(&closed);
         // What has a new name may be what a method finds by itself then.
