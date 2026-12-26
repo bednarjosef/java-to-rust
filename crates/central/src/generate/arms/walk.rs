@@ -2,7 +2,7 @@
 //! itself is another one there.
 
 use crate::generate::edits::{At, at};
-use crate::generate::syntax::arguments;
+use crate::generate::syntax::{arguments, kept};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use syn::{Expr, Pat, Stmt};
@@ -87,7 +87,7 @@ impl<'a> Walk<'_, 'a> {
     }
 }
 
-/// `matches!(e, pattern if guard)`, taken apart. It stays in memory, as the program does.
+/// `matches!(e, pattern if guard)`, taken apart. The parts are [`kept`].
 pub fn tested(m: &syn::Macro) -> Option<(&'static Expr, &'static Pat, Option<&'static Expr>)> {
     if !m.path.is_ident("matches") {
         return None;
@@ -106,7 +106,7 @@ pub fn tested(m: &syn::Macro) -> Option<(&'static Expr, &'static Pat, Option<&'s
         Ok((e, p, guard))
     };
     let (e, p, guard) = m.parse_body_with(parts).ok()?;
-    Some((Box::leak(Box::new(e)), Box::leak(Box::new(p)), guard.map(|g| &*Box::leak(Box::new(g)))))
+    Some((kept(e), kept(p), guard.map(kept)))
 }
 
 impl<'a> Visit<'a> for Walk<'_, 'a> {

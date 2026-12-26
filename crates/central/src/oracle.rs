@@ -1453,6 +1453,8 @@ impl Checker {
     fn check(&self, drafts: &[&Draft], of: Of) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
+        // What was read for the last steps is of no use for the next text.
+        syntax::forget();
         passed_step("  a text for rustc");
         let mut runs = Vec::new();
         let if_built = [if of == Of::Build { "--emit=mir" } else { "--emit=metadata" }];

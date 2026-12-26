@@ -504,10 +504,9 @@ impl Kinds {
         let mut f = Function { kinds: self, text: text.to_string(), of: of.to_string(), more };
         let mut any = false;
         for _ in 0..60 {
-            let item: syn::ImplItemFn = syn::parse_str(&f.text).ok()?;
-            let item: &'static syn::ImplItemFn = Box::leak(Box::new(item));
-            let Some(new) = f.step(item) else { break };
-            if syn::parse_str::<syn::ImplItemFn>(&new).is_err() {
+            let item = super::syntax::function(&f.text).ok()?;
+            let Some(new) = f.step(&item) else { break };
+            if super::syntax::function(&new).is_err() {
                 break;
             }
             f.text = new;
@@ -561,12 +560,12 @@ struct Site<'a> {
 }
 
 /// Finds the first of the expressions, from the outside in, for which `f` gives something.
-struct First<'f, T> {
-    f: &'f mut dyn FnMut(&Expr) -> Option<T>,
+struct First<'f, 'a, T> {
+    f: &'f mut dyn FnMut(&'a Expr) -> Option<T>,
     found: Option<T>,
 }
 
-impl<'a, T> Visit<'a> for First<'_, T> {
+impl<'a, T> Visit<'a> for First<'_, 'a, T> {
     fn visit_expr(&mut self, e: &'a Expr) {
         if self.found.is_none() {
             self.found = (self.f)(e);
@@ -585,7 +584,7 @@ impl<'a, T> Visit<'a> for First<'_, T> {
     }
 }
 
-type Item = &'static syn::ImplItemFn;
+type Item<'t> = &'t syn::ImplItemFn;
 
 impl Function<'_> {
     fn step(&self, item: Item) -> Option<String> {
@@ -612,7 +611,7 @@ impl Function<'_> {
         &self.text[all.start + 1..all.end - 1]
     }
 
-    fn blocks(&self, item: Item) -> Vec<(&'static syn::Block, bool)> {
+    fn blocks<'t>(&self, item: Item<'t>) -> Vec<(&'t syn::Block, bool)> {
         let mut blocks = Blocks { tails: HashSet::new(), found: Vec::new() };
         tails(&item.block, &mut blocks.tails);
         blocks.visit_block(&item.block);
@@ -711,7 +710,7 @@ impl Function<'_> {
         Some(Subject { base: plain(e), by_kind: false })
     }
 
-    fn matches(&self, e: &'static Expr) -> Option<Test<'static>> {
+    fn matches<'t>(&self, e: &'t Expr) -> Option<Test<'t>> {
         let Expr::Macro(m) = bare(e) else { return None };
         let (head, pat, guard) = tested(&m.mac)?;
         let pattern = self.kinds.pattern(pat, &self.own())?;
@@ -731,7 +730,7 @@ impl Function<'_> {
         self.of.clone()
     }
 
-    fn one(&self, e: &'static Expr) -> Option<Test<'static>> {
+    fn one<'t>(&self, e: &'t Expr) -> Option<Test<'t>> {
         match bare(e) {
             Expr::Let(l) => {
                 let pattern = self.kinds.pattern(&l.pat, &self.own())?;
@@ -767,7 +766,7 @@ impl Function<'_> {
     }
 
     /// The test that a condition starts with, and what it asks besides that.
-    fn test(&self, cond: &'static Expr) -> Option<Test<'static>> {
+    fn test<'t>(&self, cond: &'t Expr) -> Option<Test<'t>> {
         let mut all = Vec::new();
         conditions(cond, &mut all);
         let mut test = self.one(all[0])?;
@@ -798,7 +797,7 @@ impl Function<'_> {
 
     /// What is done where a test holds that is an arm of `match head`. A test of a loan of what the
     /// others take over has given names to loans.
-    fn body_of(&self, t: &Test, head: &str, b: &'static syn::Block, tail: bool) -> String {
+    fn body_of(&self, t: &Test, head: &str, b: &syn::Block, tail: bool) -> String {
         if !t.lets || self.at(t.head).strip_prefix('&') != Some(head) {
             return self.body(b, tail);
         }
@@ -860,7 +859,7 @@ impl Function<'_> {
     }
 
     /// The tests of an `if` and of those in its `else`, where each of them leaves if it holds.
-    fn leaving(&self, i: &'static syn::ExprIf) -> Option<Vec<(Test<'static>, &'static syn::Block)>> {
+    fn leaving<'t>(&self, i: &'t syn::ExprIf) -> Option<Vec<(Test<'t>, &'t syn::Block)>> {
         let test = self.test(&i.cond).filter(|_| leaves(&i.then_branch))?;
         let Some((_, other)) = &i.else_branch else { return Some(vec![(test, &i.then_branch)]) };
         let Expr::If(other) = &**other else { return None };
@@ -913,8 +912,8 @@ impl Function<'_> {
         None
     }
 
-    fn chain_at(&self, block: &'static syn::Block, from: usize, tail: bool) -> Option<String> {
-        let mut tests: Vec<(Test, &'static syn::Block)> = Vec::new();
+    fn chain_at(&self, block: &syn::Block, from: usize, tail: bool) -> Option<String> {
+        let mut tests: Vec<(Test, &syn::Block)> = Vec::new();
         let mut rest = from;
         let mut last = None;
         for s in &block.stmts[from..] {
@@ -969,7 +968,7 @@ impl Function<'_> {
     }
 
     /// What all of the tests are held against: what one of them takes over all do.
-    fn head<'t>(&self, tests: impl Iterator<Item = &'t Test<'static>>) -> Option<String> {
+    fn head<'t>(&self, tests: impl Iterator<Item = &'t Test<'t>>) -> Option<String> {
         let mut found: Option<(bool, String)> = None;
         for t in tests {
             let text = self.at(t.head).to_string();
@@ -990,7 +989,7 @@ impl Function<'_> {
     }
 
     /// Whether the tests leave no kind out.
-    fn covers<'t>(&self, tests: impl Iterator<Item = &'t Test<'static>>) -> bool {
+    fn covers<'t>(&self, tests: impl Iterator<Item = &'t Test<'t>>) -> bool {
         let mut of = "";
         let mut names: HashSet<&str> = HashSet::new();
         for t in tests {
@@ -1007,9 +1006,7 @@ impl Function<'_> {
         let mut tails = HashSet::new();
         self::tails(&item.block, &mut tails);
         let mut f = |e: &Expr| -> Option<(At, String)> {
-            // SAFETY: the function stays in memory: it is leaked where it is parsed.
-            let e: &'static Expr = unsafe { &*std::ptr::from_ref(e) };
-            let mut tests: Vec<(Test, &'static syn::Block)> = Vec::new();
+            let mut tests: Vec<(Test, &syn::Block)> = Vec::new();
             let mut at_hand = e;
             let last = loop {
                 let Expr::If(i) = at_hand else { break Some(at_hand) };
@@ -1177,13 +1174,13 @@ impl Function<'_> {
         None
     }
 
-    fn sites(&self, item: Item) -> Vec<Site<'static>> {
-        struct All<'f, 'k> {
+    fn sites<'t>(&self, item: Item<'t>) -> Vec<Site<'t>> {
+        struct All<'f, 'k, 't> {
             f: &'f Function<'k>,
-            out: Vec<Site<'static>>,
+            out: Vec<Site<'t>>,
         }
-        impl Visit<'static> for All<'_, '_> {
-            fn visit_block(&mut self, b: &'static syn::Block) {
+        impl<'t> Visit<'t> for All<'_, '_, 't> {
+            fn visit_block(&mut self, b: &'t syn::Block) {
                 for (i, s) in b.stmts.iter().enumerate() {
                     if let Stmt::Local(l) = s
                         && let Some(init) = &l.init
@@ -1194,14 +1191,14 @@ impl Function<'_> {
                 }
                 visit::visit_block(self, b);
             }
-            fn visit_expr_match(&mut self, m: &'static syn::ExprMatch) {
+            fn visit_expr_match(&mut self, m: &'t syn::ExprMatch) {
                 for a in &m.arms {
                     let guard = a.guard.as_ref().map(|g| Part::Expr(&g.1));
                     self.add(&a.pat, &m.expr, guard.into_iter().chain([Part::Expr(&a.body)]).collect());
                 }
                 visit::visit_expr_match(self, m);
             }
-            fn visit_expr_if(&mut self, i: &'static syn::ExprIf) {
+            fn visit_expr_if(&mut self, i: &'t syn::ExprIf) {
                 let mut all = Vec::new();
                 conditions(&i.cond, &mut all);
                 for (n, e) in all.iter().enumerate() {
@@ -1213,7 +1210,7 @@ impl Function<'_> {
                 }
                 visit::visit_expr_if(self, i);
             }
-            fn visit_macro(&mut self, m: &'static syn::Macro) {
+            fn visit_macro(&mut self, m: &'t syn::Macro) {
                 if let Some((e, p, Some(guard))) = tested(m) {
                     self.add(p, e, vec![Part::Expr(guard)]);
                 }
@@ -1222,8 +1219,8 @@ impl Function<'_> {
                 }
             }
         }
-        impl All<'_, '_> {
-            fn add(&mut self, pat: &'static Pat, head: &'static Expr, parts: Vec<Part<'static>>) {
+        impl<'t> All<'_, '_, 't> {
+            fn add(&mut self, pat: &'t Pat, head: &'t Expr, parts: Vec<Part<'t>>) {
                 if let Some(pattern) = self.f.kinds.pattern(pat, &self.f.own()) {
                     self.out.push(Site { pattern, pat_at: at(pat), head, parts });
                 }
@@ -1236,12 +1233,7 @@ impl Function<'_> {
 
     /// What reads a field of the object of a test, in the parts where it holds: the accessor's name,
     /// the call, and what that is a part of.
-    fn reads(
-        &self,
-        subject: &Subject,
-        pattern: &Pattern,
-        parts: &[Part<'static>],
-    ) -> Vec<(String, At, Parent)> {
+    fn reads(&self, subject: &Subject, pattern: &Pattern, parts: &[Part]) -> Vec<(String, At, Parent)> {
         let mut out = Vec::new();
         let start = subject.base.split(['.', '[']).next().unwrap_or_default().to_string();
         walk(
@@ -1414,9 +1406,9 @@ impl Function<'_> {
 
     /// `if matches!(n, Node::Neg { .. }) && n.inner() ..`: a pattern gives `inner` its name.
     fn tested(&self, item: Item) -> Option<String> {
-        struct Ifs(Vec<&'static syn::ExprIf>);
-        impl Visit<'static> for Ifs {
-            fn visit_expr_if(&mut self, i: &'static syn::ExprIf) {
+        struct Ifs<'t>(Vec<&'t syn::ExprIf>);
+        impl<'t> Visit<'t> for Ifs<'t> {
+            fn visit_expr_if(&mut self, i: &'t syn::ExprIf) {
                 self.0.push(i);
                 visit::visit_expr_if(self, i);
             }
@@ -1445,8 +1437,6 @@ impl Function<'_> {
     /// `matches!(n, Node::Num { .. }) && n.value() == 0`: the second part is the pattern's guard.
     fn guarded(&self, item: Item) -> Option<String> {
         let mut f = |e: &Expr| -> Option<String> {
-            // SAFETY: the function stays in memory: it is leaked where it is parsed.
-            let e: &'static Expr = unsafe { &*std::ptr::from_ref(e) };
             if !matches!(e, Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_))) {
                 return None;
             }
@@ -1454,8 +1444,7 @@ impl Function<'_> {
             conditions(e, &mut all);
             for (n, one) in all.iter().enumerate() {
                 let Some(t) = self.matches(one).filter(|t| t.guard.is_empty()) else { continue };
-                let uses =
-                    |e: &&'static Expr| !self.reads(&t.subject, &t.pattern, &[Part::Expr(e)]).is_empty();
+                let uses = |e: &&Expr| !self.reads(&t.subject, &t.pattern, &[Part::Expr(e)]).is_empty();
                 let Some(last) = all[n + 1..].iter().rposition(uses) else { continue };
                 let last = n + 1 + last;
                 let guard = &self.text[at(all[n + 1]).start..at(all[last]).end];

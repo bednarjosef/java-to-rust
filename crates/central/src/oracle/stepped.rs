@@ -9,6 +9,7 @@
 use super::{Draft, Of, Oracle, Step, Text};
 use crate::generate::Written;
 use crate::generate::arms::Functions;
+use crate::generate::syntax;
 use crate::generate::units::Units;
 use crate::{Refusal, passed_step};
 use hashbrown::{HashMap, HashSet};
@@ -65,6 +66,7 @@ impl Oracle<'_> {
         for _ in 0..ROUNDS {
             let mut texts = vec![(now.clone(), Functions::of(&now.0))];
             for (i, step) in steps.iter().enumerate() {
+                syntax::forget();
                 let (last, _) = &texts[i];
                 let next = step(&last.0, last.1.clone()).map(|(new, with)| {
                     let stay = over.iter().filter(|(_, n)| **n > i).map(|(name, _)| name.clone()).collect();

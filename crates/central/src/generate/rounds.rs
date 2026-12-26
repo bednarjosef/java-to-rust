@@ -2,7 +2,7 @@
 //! for that, and then only the functions that changed.
 
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, parsed};
+use super::syntax::{all_functions, function, parsed};
 
 /// A function of the program's, as it is in the text.
 pub struct Function<'a> {
@@ -32,7 +32,7 @@ pub fn each_function<K: Copy + PartialEq>(
             if nothing == Some(*kind) {
                 continue;
             }
-            let own = now.as_deref().map(syn::parse_str::<syn::ImplItemFn>).transpose();
+            let own = now.as_deref().map(function).transpose();
             // It is for rustc to say what is wrong with it.
             let Ok(own) = own else { break };
             let own = own.as_ref().zip(now.as_deref());
