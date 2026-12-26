@@ -1873,7 +1873,7 @@ class Lowering(Calls):
         if isinstance(t, ast.Subscript) and not isinstance(t.slice, (ast.Name, ast.Constant)) \
                 and any(isinstance(n, ast.Call) for n in ast.walk(t)):
             raise Refused(s, "an operation on an element whose place is computed by a call; put it in a variable")
-        place = self.expr(load)
+        place = self.found_first(self.expr(load), t)
         value = self.expr(s.value)
         c = self.con(place)
         if c is None:
@@ -1896,7 +1896,20 @@ class Lowering(Calls):
 
     def store_again(self, target, made, s):
         out = self.store(target, made, s)
+        for step in out:
+            assign = step["k"].get("Expr", {}).get("k") if isinstance(step["k"], dict) else None
+            if isinstance(assign, dict) and "Assign" in assign:
+                self.found_first(assign["Assign"]["target"], target)
         return out
+
+    def found_first(self, place, target):
+        """The place of an operation like `f().count += 1`, whose object is found once, and before the rest."""
+        k = place["k"]
+        if isinstance(target, ast.Attribute) and isinstance(k, dict) and "Field" in k \
+                and any(isinstance(n, ast.Call) for n in ast.walk(target)):
+            of = k["Field"]
+            of["obj"] = self.op(of["obj"]["t"], "found.first", of["obj"])
+        return place
 
     def s_If(self, s):
         c = self.truth(s.test)

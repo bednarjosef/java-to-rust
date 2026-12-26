@@ -164,6 +164,43 @@ pub fn conflicts(place: &str, arg: &str) -> bool {
     whole(arg, root) || indexed && same || !place.contains('.')
 }
 
+/// Whether finding the object or array `e` takes nothing but fields and elements, none of which can be the
+/// place `target` that gets another value: `grid[0]` for `grid[0][at]`.
+fn only_leads(e: &Expr, target: &Expr) -> bool {
+    let mut leads = true;
+    let mut step = |e: &Expr| {
+        leads &= match (&e.kind, &target.kind) {
+            (ExprKind::Field { class, name, .. }, ExprKind::Field { class: of, name: given, .. }) => {
+                (class, name) != (of, given)
+            }
+            (ExprKind::Index { array, .. }, ExprKind::Index { array: of, .. }) => array.ty != of.ty,
+            (
+                ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Static { .. }
+                | ExprKind::Cast(_)
+                | ExprKind::Local(_)
+                | ExprKind::This
+                | ExprKind::Enum { .. }
+                | ExprKind::Int(_)
+                | ExprKind::Char(_)
+                | ExprKind::Str(_)
+                | ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Is { .. }
+                | ExprKind::Cond { .. },
+                _,
+            ) => true,
+            (ExprKind::Op(op, args), _) => {
+                crate::touches::reads(op) && !args.iter().any(|a| matches!(a.ty, Type::Array(_)))
+            }
+            _ => false,
+        };
+    };
+    walk_expr(e, &mut step, &mut |_| {});
+    leads
+}
+
 /// The name that the library has for a number.
 fn known_number(text: &str, kind: &str) -> Option<(String, u8)> {
     use std::f64::consts::*;
@@ -425,7 +462,7 @@ impl Gen<'_> {
                 self.element(array, index, fate, "at", write)
             }
             ExprKind::Assign { target, value } => {
-                if let Some((target, at)) = self.found_once(target, value) {
+                if let Some((target, at)) = self.found_once(target, value, e) {
                     let code = self.assign(&target, value);
                     let v = self.val(&target, false);
                     let code_ = if self.is_copy(v.ty) { v.code.clone() } else { self.adapt_ref(&v, v.null) };
@@ -437,16 +474,20 @@ impl Gen<'_> {
                 }
             }
             ExprKind::Update { target, op, value, at, post } => {
-                let code = self.update(target, *op, value, at);
-                let v = self.val(target, false);
+                let Some((target, first)) = self.found_once(target, value, e) else {
+                    let code = self.error("a change whose value is used, of a place found by calls");
+                    return self.own_val(code, ATOM, ty);
+                };
+                let code = self.update(&target, *op, value, at);
+                let v = self.val(&target, false);
                 // There is a number, if it is counted up.
                 let v = self.solid(v, false);
                 let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
-                    format!("{{ let {name} = {}; {code}; {name} }}", v.code)
+                    format!("{{ {first}let {name} = {}; {code}; {name} }}", v.code)
                 } else {
-                    format!("{{ {code}; {} }}", v.code)
+                    format!("{{ {first}{code}; {} }}", v.code)
                 };
                 Val { mode: Mode::Own, ..self.own_val(text, BLOCK, v.ty) }
             }
@@ -2169,12 +2210,16 @@ impl Gen<'_> {
         }
         if exclusive {
             let v = self.val(e, true);
-            if changing
-                && v.mode != Mode::Own
-                && mentions(&v.code, "world")
-                && let Some(r) = self.sharing(v.ty)
-            {
-                self.repair(r);
+            if changing && v.mode != Mode::Own && mentions(&v.code, "world") {
+                // What is in the container has gone to a pool already, but it is still lent itself.
+                let own = matches!(
+                    self.f.shape(v.ty),
+                    Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map
+                );
+                let whole = || own.then(|| Repair::PoolNode(self.f.root(v.ty.node)));
+                if let Some(r) = self.sharing(v.ty).filter(|r| !self.d.has(r)).or_else(whole) {
+                    self.repair(r);
+                }
             }
             // Lent to be changed while something else reaches it: it has to be shared.
             let mark = self.sharing(v.ty).map(|r| self.mark(r)).unwrap_or_default().replace("~*/", "!~*/");
@@ -3135,8 +3180,8 @@ impl Gen<'_> {
     }
 
     /// The place with what works out its index done before, in a local, where the place is asked for
-    /// twice and finding it again would do something or find another one.
-    fn found_once(&mut self, target: &Expr, value: &Expr) -> Option<(Expr, String)> {
+    /// twice and finding it again would do something or find another one. `whole` gives it its value.
+    fn found_once(&mut self, target: &Expr, value: &Expr, whole: &Expr) -> Option<(Expr, String)> {
         let still = |e: &Expr| {
             let mut moves = false;
             let read = |e: &Expr, by: &Expr| {
@@ -3162,12 +3207,23 @@ impl Gen<'_> {
             );
             crate::infer::pure(e) && !moves
         };
-        let ExprKind::Index { array, index } = &target.kind else {
-            return crate::infer::pure(target).then(|| (target.clone(), String::new()));
+        let touches = &self.plan.touches;
+        let again = |e: &Expr| {
+            crate::infer::pure(e)
+                || !touches.ordered(self.p, e, whole)
+                || only_leads(e, target) && !touches.ordered(self.p, e, value)
         };
-        if !crate::infer::pure(array) {
+        let array = match &target.kind {
+            ExprKind::Index { array, .. } => array,
+            ExprKind::Field { obj, .. } => obj,
+            _ => target,
+        };
+        if !again(array) {
             return None;
         }
+        let ExprKind::Index { index, .. } = &target.kind else {
+            return Some((target.clone(), String::new()));
+        };
         if still(index) {
             return Some((target.clone(), String::new()));
         }
@@ -3178,7 +3234,7 @@ impl Gen<'_> {
         let local = Local { size: true, declared: true, ..Local::new(&name, Mode::Own, ty) };
         self.locals.insert(name.clone(), local);
         let index = Expr { kind: ExprKind::Local(name.clone()), ..(**index).clone() };
-        let kind = ExprKind::Index { array: array.clone(), index: Box::new(index) };
+        let kind = ExprKind::Index { array: Box::new(array.clone()), index: Box::new(index) };
         Some((Expr { kind, ..target.clone() }, format!("let {name} = {at}; ")))
     }
 
@@ -3244,7 +3300,7 @@ impl Gen<'_> {
                 }
                 // `m.put(k, m.remove(old))`
                 changing |= matches!(&e.kind, ExprKind::Op(name, of) if crate::touches::changes(name)
-                    && of.first().is_some_and(|of| crate::fill::same(of, at)));
+                    && crate::touches::changed(name, of).is_some_and(|of| crate::fill::same(of, at)));
             };
             walk_expr(part, call, &mut |_| {});
         }
@@ -3264,10 +3320,24 @@ impl Gen<'_> {
             lets.push_str(&format!("let {name} = &mut {place};\n"));
             *place = name;
         }
-        let later: Vec<String> = args.iter().map(|(_, code)| code.clone()).collect();
         let root = place.split(['.', '[']).next().unwrap_or_default().to_string();
-        for (i, (name, code)) in args[..=last].iter_mut().enumerate() {
-            if code.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\'' || c == '"') {
+        lets += &self.named_before(&mut args[..=last], &root, &[]);
+        if top {
+            self.pre.push_str(&lets);
+            return Some(String::new());
+        }
+        Some(lets)
+    }
+
+    /// Gives what a call is given names before it, but for what is the same in it anyway: constants, fields
+    /// of locals that nothing changes, and what `stay` names. `root`: what the call is on.
+    fn named_before(&mut self, args: &mut [(String, String)], root: &str, stay: &[usize]) -> String {
+        let mut lets = String::new();
+        let later: Vec<String> = args.iter().map(|(_, code)| code.clone()).collect();
+        for (i, (name, code)) in args.iter_mut().enumerate() {
+            if stay.contains(&i)
+                || code.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\'' || c == '"')
+            {
                 continue;
             }
             // A field of a local is the same later, unless one of the others can change it.
@@ -3275,7 +3345,7 @@ impl Gen<'_> {
                 && code.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
                 && !matches!(of, "self" | "world")
                 && of != root
-                && !later[i + 1..=last].iter().any(|l| l.contains(" = ") || whole(l, of))
+                && !later[i + 1..].iter().any(|l| l.contains(" = ") || whole(l, of))
             {
                 continue;
             }
@@ -3291,11 +3361,7 @@ impl Gen<'_> {
             lets.push_str(&format!("let {name} = {own};\n"));
             *code = format!("{before}{name}{after}");
         }
-        if top {
-            self.pre.push_str(&lets);
-            return Some(String::new());
-        }
-        Some(lets)
+        lets
     }
 
     /// A name that nothing here has.
@@ -3706,6 +3772,24 @@ impl Gen<'_> {
             }
         }
         let mut prefix = String::new();
+        // What is lent cannot be changed by what is worked out after it: `score(&card, card.next())`.
+        let lent = |code: &str| {
+            let given = super::chains::marked(code).1;
+            let of = given.strip_prefix("&mut ").or(given.strip_prefix('&'))?;
+            (path(of) || super::ops::is_name(of)).then(|| of.to_string()).filter(|of| !mentions(of, "world"))
+        };
+        let spoils = |i: usize| {
+            self.changes_things(&args[i])
+                && codes[..i].iter().filter_map(|(_, c)| lent(c)).any(|of| conflicts(&of, &codes[i].1))
+        };
+        if let Some(last) = (1..codes.len()).rev().find(|i| spoils(*i))
+            && recv.is_none_or(|r| {
+                crate::infer::pure(r) && !args.iter().any(|a| self.plan.touches.ordered(self.p, r, a))
+            })
+        {
+            let stay: Vec<usize> = (0..=last).filter(|i| lent(&codes[*i].1).is_some()).collect();
+            first += &self.named_before(&mut codes[..=last], "", &stay);
+        }
         let mut code = match recv {
             Some(r) if self.by_loan(class, &group, None) => {
                 let write = self.d.mutable_self.contains(&group);
@@ -4452,6 +4536,7 @@ impl Gen<'_> {
         if let ExprKind::Concat(parts) = &value.kind
             && same_place(&parts[0], target)
             && !self.f.null(to)
+            && !self.changed_in_parts(&parts[1..], target)
         {
             let place = self.val(target, true);
             return self.append(&place.code, &parts[1..].iter().collect::<Vec<_>>());
@@ -4552,6 +4637,12 @@ impl Gen<'_> {
         format!("{place}[{i}] = {code}")
     }
 
+    /// Whether working out one of the parts gives the text another value, which the program does not add
+    /// them to: `s += s += "b"`.
+    fn changed_in_parts(&self, parts: &[Expr], text: &Expr) -> bool {
+        parts.iter().any(|p| !crate::infer::pure(p) && self.changes(&super::body::Then::Expr(p), text))
+    }
+
     fn assign_local(&mut self, n: &str, value: &Expr, to: Ty) -> String {
         let code = self.assigned_local(n, value, to);
         // The value can still read what the local held; what follows cannot.
@@ -4567,6 +4658,7 @@ impl Gen<'_> {
             && matches!(&parts[0].kind, ExprKind::Local(m) if m == n)
             && l.mode == Mode::Own
             && !l.null
+            && !self.changed_in_parts(&parts[1..], &parts[0])
         {
             self.touch_local(n);
             return self.append(&l.rust, &parts[1..].iter().collect::<Vec<_>>());

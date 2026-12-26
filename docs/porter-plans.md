@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,340 of 1,865 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,350 of 1,875 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 525 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
@@ -64,29 +64,15 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 | `borrowing-structs` | short-lived objects that borrow, `struct Words<'a>`, and `Rc` for shared settings | 3 commits; the second was tested with `porter`, the last (`-> Steps<'_>`) was not |
 | `faster-ports` | pools asked about after the first draft, without starting again; `same` one function at a time | 4 commits; 247 unit tests, `targets` 27 of 28, `programs` 46 of 48; the last one needs a test and a paragraph in the docs |
 | `fewer-casts` | numbers that count or index become `usize`; `saturating_sub`; positions instead of -1 | 43108e1 was built, with 9 programs right; 59b1655 was not. Two trial switches, `CENTRAL_ONCE` and `CENTRAL_NO_MAPS`, have to go |
-| `silent-differences` | repairs of wrong results (below), 9 programs | not built |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
-An order that keeps conflicts small: `silent-differences`, `plainer-ports`,
+An order that keeps conflicts small: `plainer-ports`,
 `real-errors`, `borrowing-structs`, `faster-ports`, `fewer-casts`, and
 `reads-like-rust` last, since it touches the look of everything.
 
 ## Wrong results that are known
 
-These matter most: the port runs and says something else than Java. `silent-differences` has a repair for
-the first group, not built yet.
-
-- `stack.peek().total += leave().total`, where the call changes the stack: the receiver is found last.
-- `sb.append("(").append(cell())`, where `cell()` appends to `sb` itself.
-- `Stream s = list.stream().map(f); list.add(7); s.toList()`: the stream runs too early.
-- `Box(int n) { if (n < 4) n = 4; this.n = n; }` keeps the `n` that was given, and
-  `Box(int n) { size = n; if (n < 3) size = 3; asked = n; }` gives `asked` 3.
-- `void leave() { current = next; left++; }`, called as `current.leave()`, counts on the wrong object.
-- `if (at != null && skip()) return at == null ? "end" : at.text;`, where `skip()` clears `at`, panics.
-- The default method of a farther interface wins; a field is set after `all.add(this)` in a constructor;
-  a sorted set keeps the last of equal elements; `Arrays.asList(1).add(2)` succeeds.
-
-Without a repair:
+These matter most: the port runs and says something else than Java.
 
 - `(lo + hi) / 2` becomes `i32::midpoint`, which does not wrap. `polish.rs` should refuse that change of
   clippy's for signed numbers.

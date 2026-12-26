@@ -1848,17 +1848,27 @@ fn has_nothing(e: &Expr) -> bool {
 }
 
 /// What is known to be null where the test has said so is written as that: `if (x == null) return x;`.
-fn missing(test: &Expr, is: bool, body: &mut Vec<Stmt>) {
+/// `whole`: the condition that the test is a part of, which can give the local a value after that.
+fn missing(whole: &Expr, test: &Expr, is: bool, body: &mut Vec<Stmt>) {
     match &test.kind {
         ExprKind::Logic { and, l, r } if *and == is => {
-            missing(l, is, body);
-            missing(r, is, body);
+            missing(whole, l, is, body);
+            missing(whole, r, is, body);
         }
         ExprKind::Binary { op, l, r }
             if *op == if is { BinOp::Eq } else { BinOp::Ne } && matches!(r.kind, ExprKind::Null) =>
         {
             let ExprKind::Local(name) = &l.kind else { return };
-            if !crate::specialize::assigns(body, name) {
+            let given = |e: &Expr| {
+                let mut given = false;
+                let mut see = |e: &Expr| {
+                    given |= matches!(&e.kind, ExprKind::Assign { target, .. }
+                        if matches!(&target.kind, ExprKind::Local(n) if n == name));
+                };
+                walk_expr(e, &mut see, &mut |_| {});
+                given
+            };
+            if !crate::specialize::assigns(body, name) && !given(whole) {
                 rewrite_stmts(body, &mut |e| {
                     if matches!(&e.kind, ExprKind::Local(n) if n == name) {
                         (e.kind, e.ty) = (ExprKind::Null, Type::Null);
@@ -1884,8 +1894,8 @@ pub fn stmts(body: &mut Vec<Stmt>) {
                 continue;
             }
             StmtKind::If { c, t, e } => {
-                missing(c, true, t);
-                missing(c, false, e);
+                missing(c, c, true, t);
+                missing(c, c, false, e);
                 stmts(t);
                 stmts(e);
                 if let ExprKind::Bool(b) = c.kind {

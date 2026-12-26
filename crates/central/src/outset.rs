@@ -10,10 +10,11 @@
 //! each place that makes an object of a class goes on to give it a field before it does anything else
 //! with it, the value is one that the constructor takes. The field is never without it then.
 
-use crate::dissolve::{Numbers, each_list, made_empty, takes_fields};
+use crate::dissolve::{Made, Numbers, each_list, made_empty, takes_fields};
 use crate::infer::pure;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns};
+use crate::touches;
 use hashbrown::{HashMap, HashSet};
 
 type Field = (String, String);
@@ -217,7 +218,11 @@ fn leaves(m: &Method) -> bool {
 }
 
 /// The constructors that do nothing but fill their object.
-struct Quiet(HashSet<MethodKey>);
+struct Quiet {
+    all: HashSet<MethodKey>,
+    /// Those that come to the same later, too: what they are given that can change, they only keep.
+    late: HashSet<MethodKey>,
+}
 
 impl Quiet {
     fn new(p: &Closed) -> Quiet {
@@ -229,6 +234,7 @@ impl Quiet {
                 .filter(|k| {
                     let mut loud = false;
                     let body = p.methods[*k].body.as_deref().unwrap_or_default();
+                    let others = taken_over(body);
                     let mut see = |e: &Expr| {
                         loud |= match &e.kind {
                             ExprKind::Call { .. } | ExprKind::Static { .. } => true,
@@ -238,8 +244,11 @@ impl Quiet {
                                     && !matches!(&target.kind, ExprKind::Field { obj, .. }
                                         if matches!(obj.kind, ExprKind::This))
                             }
+                            // A list that it makes for the object is the object's own.
+                            ExprKind::Op(op, args) if touches::changes(op) => !touches::changed(op, args)
+                                .is_some_and(|of| own_field(of).is_some_and(|f| !others.contains(f))),
                             ExprKind::Op(op, _) => {
-                                ["out.", "err.", "input.", "sys.", "random."]
+                                ["out.", "err.", "fs.", "input.", "json.read", "rand", "sys.", "time."]
                                     .iter()
                                     .any(|k| op.starts_with(k))
                                     || op == "call"
@@ -262,11 +271,87 @@ impl Quiet {
                 .cloned()
                 .collect();
             if loud.is_empty() {
-                return Quiet(all);
+                break;
             }
             loud.iter().for_each(|k| _ = all.remove(k));
         }
+        let mut late = all.clone();
+        loop {
+            let looks: Vec<MethodKey> =
+                late.iter().filter(|k| looks_into(p, &p.methods[*k], &late)).cloned().collect();
+            if looks.is_empty() {
+                return Quiet { all, late };
+            }
+            looks.iter().for_each(|k| _ = late.remove(k));
+        }
     }
+}
+
+/// The field, if it is one of the object itself.
+fn own_field(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Field { obj, name, .. } if matches!(obj.kind, ExprKind::This) => Some(name),
+        _ => None,
+    }
+}
+
+/// The fields of its object that the constructor gives something which others can have, too.
+fn taken_over(body: &[Stmt]) -> HashSet<&str> {
+    let mut out = HashSet::new();
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Assign { target, value } = &e.kind
+                && !touches::fresh(value)
+            {
+                out.extend(own_field(target));
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}
+
+/// Whether the constructor asks something of what it is given that can change, instead of only keeping it.
+/// `late`: those that do not, for all that is known.
+fn looks_into(p: &Closed, m: &Method, late: &HashSet<MethodKey>) -> bool {
+    let changes = |t: &Type| match t {
+        Type::Str | Type::Boxed(_) | Type::Fn(..) => false,
+        Type::Class(c, _) => p.classes.get(c).is_none_or(|c| c.kind != ClassKind::Enum),
+        t => !t.is_prim(),
+    };
+    let body = m.body.as_deref().unwrap_or_default();
+    let given: HashSet<&str> = m.params.iter().filter(|q| changes(&q.ty)).map(|q| q.name.as_str()).collect();
+    if given.is_empty() {
+        return false;
+    }
+    let is_given =
+        |e: &Expr| usize::from(matches!(&e.kind, ExprKind::Local(n) if given.contains(n.as_str())));
+    let (mut all, mut kept, mut handed) = (0, 0, 0);
+    let mut fields: HashSet<&str> = HashSet::new();
+    walk(
+        body,
+        &mut |e| {
+            all += is_given(e);
+            if let ExprKind::Assign { target, value } = &e.kind
+                && is_given(value) > 0
+                && let Some(field) = own_field(target)
+            {
+                fields.insert(field);
+                kept += 1;
+            }
+        },
+        &mut |s| {
+            if let StmtKind::Construct { on: Type::Class(c, _), ctor, args } = &s.kind
+                && late.contains(&Made(c, ctor))
+            {
+                handed += args.iter().map(is_given).sum::<usize>();
+            }
+        },
+    );
+    let mut named = 0;
+    walk(body, &mut |e| named += usize::from(own_field(e).is_some_and(|f| fields.contains(f))), &mut |_| {});
+    all > kept + handed || named > kept
 }
 
 /// What an object is given after it was made.
@@ -292,7 +377,7 @@ impl Given {
         let ExprKind::New { args, .. } = &new.kind else { return None };
         let maker = maker(new)?;
         let mut out = Given { maker, values: Vec::new() };
-        let is_quiet = quiet.0.contains(&out.maker);
+        let (is_quiet, is_late) = (quiet.all.contains(&out.maker), quiet.late.contains(&out.maker));
         let named = |s: &Stmt| {
             let mut found = false;
             walk_stmt(s, &mut |e| found |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |_| {});
@@ -300,7 +385,7 @@ impl Given {
         };
         // Whether all that is worked out for the object so far does as well later.
         let stays = args.iter().all(fixed);
-        let mut waits = is_quiet && stays;
+        let mut waits = is_late && stays;
         let mut locals: Vec<&String> = args.iter().filter_map(local).collect();
         for (at, s) in list.iter().enumerate().skip(1) {
             let Some((field, value)) = gives(s, name) else {
@@ -320,7 +405,8 @@ impl Given {
             );
             // The object is named where it is given the value, and nowhere in that.
             let early = !is_quiet || !stays && takes_fields(&out.maker.1);
-            if names > 1 || early && kind != Kind::Fixed || out.values.iter().any(|v| v.field == field) {
+            let early = early && kind != Kind::Fixed || !is_late && kind == Kind::Loud;
+            if names > 1 || early || out.values.iter().any(|v| v.field == field) {
                 break;
             }
             waits &= kind == Kind::Fixed;

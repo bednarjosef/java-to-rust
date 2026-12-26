@@ -93,6 +93,8 @@ pub struct Node {
     pub told_apart: bool,
     /// Something refuses to change: the program can tell that it is a read-only one.
     pub frozen: bool,
+    /// It refuses only to get longer or shorter: each of its elements can be another one.
+    pub settable: bool,
     /// Its elements are in an order of the program's own (a function), not their natural one.
     pub by: bool,
     /// It holds values of unlike kinds, and these are the kinds, each with what it holds.
@@ -561,6 +563,7 @@ impl Facts {
             written: false,
             told_apart: false,
             frozen: false,
+            settable: false,
             by: false,
             mixed: false,
             kinds: Vec::new(),
@@ -944,6 +947,7 @@ impl Infer<'_> {
         into.written |= from.written;
         into.told_apart |= from.told_apart;
         into.frozen |= from.frozen;
+        into.settable |= from.settable;
         into.by |= from.by;
         self.f.nodes[b as usize].parent = a;
         for (x, y) in args.iter().zip(&from.args) {
@@ -1879,10 +1883,7 @@ impl Infer<'_> {
                 if name.contains("new")
                     || name.contains(".copy")
                     || name.contains("to_array")
-                    || matches!(
-                        name.as_str(),
-                        "stream.collect" | "list.copies" | "list.sub" | "array.to_list"
-                    )
+                    || matches!(name.as_str(), "stream.collect" | "list.copies" | "list.sub")
                 {
                     self.mark(out.open);
                 }
@@ -2186,8 +2187,9 @@ impl Infer<'_> {
                 self.copied(&args[0], from, to);
                 self.node(t[0]).ordered = true;
                 self.order_of_views(&args[0]);
-                if name == "stream.to_frozen_list" {
+                if matches!(name, "stream.to_frozen_list" | "array.to_list") {
                     self.freeze(r);
+                    self.node(r).settable = name == "array.to_list";
                 }
                 r
             }
