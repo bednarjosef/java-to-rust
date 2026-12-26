@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use syn::{Expr, Fields, Item, Type};
 
 /// How often a field has to be asked for like that.
-const OFTEN: usize = 12;
+const OFTEN: usize = 8;
 
 /// How the code takes the value out of a field.
 const WAYS: [&str; 4] = [".as_deref().unwrap()", ".as_ref().unwrap()", ".unwrap()", AGAIN];
@@ -82,15 +82,24 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
     let mut blocks: BTreeMap<String, String> = BTreeMap::new();
     for ((of, name), mut places) in places {
         places.retain(|(i, _)| functions.at(*i).is_some_and(|f| !refused.contains(&f)));
-        let shared = places.iter().filter(|(_, way)| *way == AGAIN).count() >= SHARED;
-        places.retain(|(_, way)| shared || *way != AGAIN);
+        let mut shared = places.iter().filter(|(_, way)| *way == AGAIN).count() >= SHARED;
         let of_it = |i: &syn::ItemImpl| matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(&of));
         let mut impls = file.items.iter().filter_map(|i| match i {
             Item::Impl(i) if of_it(i) => Some(i),
             _ => None,
         });
         let named = |i: &syn::ImplItem| matches!(i, syn::ImplItem::Fn(f) if f.sig.ident == name);
-        if places.len() < OFTEN || impls.clone().any(|i| i.items.iter().any(named)) {
+        // The method can be there from before.
+        let known = impls.clone().find_map(|i| i.items.iter().find(|i| named(i)));
+        let body = known.map(|k| text[at(k)].split_once('{').map_or("", |(_, body)| body.trim_start()));
+        let is = |how: &str| body.is_some_and(|b| b.starts_with(&format!("self.{name}.{how}unwrap()")));
+        shared |= is("as_ref().");
+        // The method itself is where the value is asked for.
+        let own = known.map(at);
+        let outside = |i: usize| own.as_ref().is_none_or(|own| !own.contains(&i));
+        places.retain(|(i, way)| (shared || *way != AGAIN) && outside(*i));
+        let ours = is("") || is("as_ref().") || is("as_deref().");
+        if places.is_empty() || if known.is_some() { !ours } else { places.len() < OFTEN } {
             continue;
         }
         let ty = inner[&(of.clone(), name.clone())];
@@ -101,13 +110,14 @@ pub fn certain(text: &str, refused: &HashSet<String>) -> Option<String> {
             (None, ty) if copied.contains(ty) => (ty.to_string(), ""),
             (None, ty) => (format!("&{ty}"), "as_ref()."),
         };
-        let method = format!("\nfn {name}(&self) -> {gives} {{\nself.{name}.{how}unwrap()\n}}\n");
-        match impls.find(|i| i.trait_.is_none()) {
-            Some(block) => {
+        let method = format!("fn {name}(&self) -> {gives} {{\nself.{name}.{how}unwrap()\n}}");
+        match (known, impls.find(|i| i.trait_.is_none())) {
+            (Some(known), _) => _ = (!is(how)).then(|| edits.put(at(known), method)),
+            (None, Some(block)) => {
                 let start = block.brace_token.span.open().byte_range().end;
-                edits.put(start..start, method);
+                edits.put(start..start, format!("\n{method}\n"));
             }
-            None => blocks.entry(of).or_default().push_str(&method),
+            (None, None) => blocks.entry(of).or_default().push_str(&format!("\n{method}\n")),
         }
         for (from, way) in places {
             edits.put(from..from + way.len(), if way == AGAIN { "().clone()" } else { "()" });
@@ -199,7 +209,7 @@ mod tests {
     #[test]
     fn a_field_that_is_asked_for_often_has_a_method() {
         let uses = "fn run(u: &Unit) -> i32 {\nu.data.as_ref().unwrap().speed\n}\n";
-        let uses: String = (0..12).map(|i| uses.replace("run", &format!("run{i}"))).collect();
+        let uses: String = (0..OFTEN).map(|i| uses.replace("run", &format!("run{i}"))).collect();
         let text = format!(
             "struct Data {{\nspeed: i32,\n}}\n\nstruct Unit {{\ndata: Option<Rc<Data>>,\n}}\n\n\
              impl Unit {{\nfn new() -> Unit {{\nUnit {{ data: None }}\n}}\n}}\n\n{uses}"
@@ -232,6 +242,11 @@ self.data.as_ref().unwrap()
             "{new}"
         );
         assert!(new.contains("keep(u.data().clone());") && new.contains("u.data().speed"), "{new}");
+        // One that has the method already gets no other.
+        let more = format!("{new}fn age(u: &Unit) -> i32 {{\nu.data.as_ref().unwrap().age\n}}\n");
+        let more = certain(&more, &HashSet::new()).expect("there is a method for that");
+        assert!(more.contains("u.data().age") && more.matches("fn data(").count() == 1, "{more}");
+        assert!(more.contains("{\nself.data.as_ref().unwrap()\n}"), "{more}");
         // Whose field it is follows from what has it.
         let text = text + "struct Row {\ndata: Option<i32>,\n}\n";
         assert!(certain(&text, &HashSet::new()).is_some_and(|t| t.contains("u.data().speed")));

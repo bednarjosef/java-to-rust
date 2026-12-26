@@ -19,6 +19,9 @@ const CHANGING: &str = " push push_back push_front push_str pop pop_back pop_fro
     first_mut chunks_mut get_or_insert_with rotate_left rotate_right copy_from_slice next next_back \
     write_str write_fmt write_all flush read_line insert_mut or_insert ";
 
+/// The longest block that is there twice where one of several tests becomes a pattern.
+const SHORT: usize = 40;
+
 /// The program with names for what is there. Those at the places in `refused` are left alone. Each
 /// begins and ends with a mark, by which [`refuses`] finds it again.
 pub fn outright(text: &str, refused: &HashSet<usize>) -> Option<String> {
@@ -205,10 +208,12 @@ enum Way {
 struct Use<'t> {
     /// The place, as it is written, and the way.
     of: (String, Way),
+    /// What only one kind of a thing has, if the place is in that.
+    on: Option<(String, Way)>,
     place: Place<'t>,
     changes: bool,
-    /// The code takes a copy of it.
-    copied: bool,
+    /// Whether the code makes a copy of what is there: `x.clone().unwrap()`.
+    clones: bool,
     all: At,
     /// It is worked out whenever the statement is.
     sure: bool,
@@ -247,7 +252,7 @@ struct Place<'a> {
 }
 
 impl<'a> Place<'a> {
-    fn of(text: &'a str, e: &Expr) -> Option<Place<'a>> {
+    fn of(text: &'a str, changing: &Changing, e: &Expr) -> Option<Place<'a>> {
         let name = match e {
             Expr::Path(p) => p.path.get_ident()?.to_string(),
             Expr::Field(f) => match &f.member {
@@ -256,12 +261,12 @@ impl<'a> Place<'a> {
             },
             _ => return None,
         };
-        Place::called(text, e, name)
+        Place::called(text, changing, e, name)
     }
 
-    fn called(text: &'a str, e: &Expr, name: String) -> Option<Place<'a>> {
+    fn called(text: &'a str, changing: &Changing, e: &Expr, name: String) -> Option<Place<'a>> {
         let mut depends = Vec::new();
-        let (chain, _) = parts(e, &mut depends)?;
+        let (chain, _) = parts(e, changing, &mut depends)?;
         Some(Place { text: &text[at(e)], chain, depends, name })
     }
 
@@ -272,24 +277,30 @@ impl<'a> Place<'a> {
 }
 
 /// The parts of a place, and whether more could follow.
-fn parts(e: &Expr, depends: &mut Vec<Chain>) -> Option<(Chain, bool)> {
+fn parts(e: &Expr, changing: &Changing, depends: &mut Vec<Chain>) -> Option<(Chain, bool)> {
     match e {
         Expr::Path(p) => p.path.get_ident().map(|i| (vec![i.to_string()], true)),
         Expr::Field(f) => {
-            let (mut chain, open) = parts(&f.base, depends)?;
+            let (mut chain, open) = parts(&f.base, changing, depends)?;
             if open {
                 chain.push(f.member.to_token_stream().to_string());
             }
             Some((chain, open))
         }
         Expr::Index(i) => {
-            let (chain, _) = parts(&i.expr, depends)?;
+            let (chain, _) = parts(&i.expr, changing, depends)?;
             let index = if let Expr::Cast(c) = &*i.index { &c.expr } else { &i.index };
             if !matches!(&**index, Expr::Lit(_)) {
-                let (index, _) = parts(index, depends)?;
+                let (index, _) = parts(index, changing, depends)?;
                 depends.push(index);
             }
             Some((chain, false))
+        }
+        // What only one kind of a thing has is a part of the thing.
+        Expr::MethodCall(c) if c.args.is_empty() => {
+            let lends = |k: &Kind| !k.changes;
+            changing.kinds.get(&c.method.to_string()).filter(|k| lends(k))?;
+            Some((parts(&c.receiver, changing, depends)?.0, false))
         }
         _ => None,
     }
@@ -305,8 +316,9 @@ fn meet(a: &[String], b: &[String]) -> bool {
     a.iter().zip(b).all(|(a, b)| a == b)
 }
 
-/// The place that a call takes out what is there from, the way, and whether to change it.
-fn taken(e: &Expr) -> Option<(&Expr, Way, bool)> {
+/// The place that a call takes out what is there from, the way, whether to change it, and whether that
+/// makes a copy.
+fn taken(e: &Expr) -> Option<(&Expr, Way, bool, bool)> {
     let method =
         |e: &Expr, name: &str| matches!(e, Expr::MethodCall(c) if c.method == name && c.args.is_empty());
     let Expr::MethodCall(c) = e else { return None };
@@ -314,18 +326,30 @@ fn taken(e: &Expr) -> Option<(&Expr, Way, bool)> {
         return None;
     }
     let ways = [
-        ("as_ref", Way::Lent, false),
-        ("clone", Way::Lent, false),
-        ("as_mut", Way::Lent, true),
-        ("as_deref", Way::Deref, false),
-        ("as_deref_mut", Way::Deref, true),
+        ("as_ref", Way::Lent, false, false),
+        ("as_mut", Way::Lent, true, false),
+        ("as_deref", Way::Deref, false, false),
+        ("as_deref_mut", Way::Deref, true, false),
+        ("clone", Way::Lent, false, true),
     ];
     let way = ways.into_iter().find(|(name, ..)| method(&c.receiver, name));
-    let (place, way, changes) = match (way, &*c.receiver) {
-        (Some((_, way, changes)), Expr::MethodCall(inner)) => (&*inner.receiver, way, changes),
-        _ => (&*c.receiver, Way::Out, false),
+    let (place, way, changes, clones) = match (way, &*c.receiver) {
+        (Some((_, way, changes, clones)), Expr::MethodCall(inner)) => {
+            (&*inner.receiver, way, changes, clones)
+        }
+        _ => (&*c.receiver, Way::Out, false, false),
     };
-    matches!(place, Expr::Path(_) | Expr::Field(_)).then_some((place, way, changes))
+    matches!(place, Expr::Path(_) | Expr::Field(_)).then_some((place, way, changes, clones))
+}
+
+/// `self.units[i].wall()` in `self.units[i].wall().parts.left`.
+fn inner(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Field(f) => inner(&f.base),
+        Expr::Index(i) => inner(&i.expr),
+        Expr::MethodCall(_) => Some(e),
+        _ => None,
+    }
 }
 
 /// Walks through code in the order in which it runs.
@@ -375,7 +399,7 @@ impl<'t> Look<'t> {
     fn kind(&self, e: &Expr) -> Option<(Place<'t>, String, bool)> {
         let Expr::MethodCall(c) = e else { return None };
         let kind = self.changing.kinds.get(&c.method.to_string()).filter(|_| c.args.is_empty())?;
-        let place = Place::called(self.text, &c.receiver, kind.name.clone())?;
+        let place = Place::called(self.text, self.changing, &c.receiver, kind.name.clone())?;
         let what = kind_at(place.text, &kind.name);
         Some((place, what, kind.changes))
     }
@@ -403,21 +427,25 @@ impl<'t> Look<'t> {
 
 impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
-        if let Some((place, way, changes)) = taken(e)
-            && let Some(p) = Place::of(self.text, place)
+        if let Some((place, way, changes, clones)) = taken(e)
+            && let Some(p) = Place::of(self.text, self.changing, place)
         {
             let of = (p.text.split_whitespace().collect(), way);
             let within = self.within.clone();
-            let copied = matches!(e, Expr::MethodCall(c) if matches!(&*c.receiver, Expr::MethodCall(c) if c.method == "clone"));
-            let (all, sure) = (at(e), self.sure);
-            self.found.uses.push(Use { of, place: p, changes, copied, all, sure, within });
+            let on = inner(place).and_then(|on| {
+                self.visit_expr(on);
+                self.kind(on).map(|(_, what, _)| (what, Way::Kind))
+            });
+            let all = at(e);
+            self.found.uses.push(Use { of, on, place: p, changes, clones, all, sure: self.sure, within });
             return;
         }
         if let Some((place, what, changes)) = self.kind(e) {
             place.depends.iter().for_each(|d| self.access(d.clone(), false, at(e).start));
             let (all, within) = (at(e), self.within.clone());
-            let (of, sure) = ((what, Way::Kind), self.sure);
-            self.found.uses.push(Use { of, place, changes, copied: false, all, sure, within });
+            let of = (what, Way::Kind);
+            let sure = self.sure;
+            self.found.uses.push(Use { of, on: None, place, changes, clones: false, all, sure, within });
             return;
         }
         let end = at(e).end;
@@ -558,9 +586,11 @@ impl Step<'_, '_> {
         };
         let all = code.iter().all(|f| {
             f.accesses.iter().all(|a| fits(&a.chain, a.writes, a.when, &a.within))
-                && f.uses
-                    .iter()
-                    .all(|u| u.of == *of || fits(&u.place.chain, u.changes, u.all.start, &u.within))
+                && f.uses.iter().all(|u| {
+                    u.of == *of
+                        || u.on.as_ref() == Some(of)
+                        || fits(&u.place.chain, u.changes, u.all.start, &u.within)
+                })
         });
         all.then_some((uses.len(), changes))
     }
@@ -594,8 +624,9 @@ impl Step<'_, '_> {
         None
     }
 
-    /// Puts the name wherever the code takes out what is there.
-    fn put(&mut self, code: &[Found], of: &(String, Way), name: &str) {
+    /// Puts the name wherever the code takes out what is there. `own`: whether that is the thing itself,
+    /// also where the code has made a copy.
+    fn put(&mut self, code: &[Found], of: &(String, Way), name: &str, own: bool) {
         for u in code.iter().flat_map(|f| &f.uses).filter(|u| u.of == *of) {
             if self.done.insert(u.all.start) {
                 // `x.unwrap();` was there only to find out.
@@ -604,10 +635,9 @@ impl Step<'_, '_> {
                     && self.text[u.all.end..].starts_with(";\n");
                 if alone && self.text[..u.all.start].trim_end_matches(line).ends_with([';', '{', '}']) {
                     self.edits.put(u.all.start..u.all.end + 2, "");
-                } else if u.copied {
-                    self.edits.put(u.all.clone(), format!("{name}.clone()"));
                 } else {
-                    self.edits.put(u.all.clone(), name);
+                    let copy = if u.clones && !own { ".clone()" } else { "" };
+                    self.edits.put(u.all.clone(), format!("{name}{copy}"));
                 }
             }
         }
@@ -622,7 +652,7 @@ impl Step<'_, '_> {
         let code: Vec<Found> =
             b.stmts.iter().map(|s| Look::found(self.text, self.changing, |l| l.visit_stmt(s))).collect();
         for (i, s) in b.stmts.iter().enumerate() {
-            self.leaves(b, i, s, &code);
+            self.leaves(b, i, s);
         }
         let mut names: Vec<(usize, &Use)> = Vec::new();
         for (i, f) in code.iter().enumerate() {
@@ -661,7 +691,7 @@ impl Step<'_, '_> {
             self.edits.put(start..start, format!("let {name} = {begins}{}{how};\n", place.text));
             let end = at(&b.stmts[j]).end;
             self.edits.put(end..end, ends);
-            self.put(&code[i..=j], &u.of.clone(), &name);
+            self.put(&code[i..=j], &u.of.clone(), &name, false);
         }
         for (i, s) in b.stmts.iter().enumerate() {
             if let Stmt::Expr(Expr::Match(m), _) = s {
@@ -677,7 +707,7 @@ impl Step<'_, '_> {
         if self.refused.contains(&key) {
             return None;
         }
-        let place = Place::of(self.text, e)?;
+        let place = Place::of(self.text, self.changing, e)?;
         let text: String = place.text.split_whitespace().collect();
         let mut ways: Vec<Way> =
             code.iter().flat_map(|f| &f.uses).filter(|u| u.of.0 == text).map(|u| u.of.1).collect();
@@ -685,16 +715,20 @@ impl Step<'_, '_> {
         ways.dedup();
         let [way] = ways[..] else { return None };
         let of = (text, way);
-        let (_, changes) = self.fits(code, &place, &of)?;
+        let (count, changes) = self.fits(code, &place, &of)?;
         if place.is_local() && code.iter().any(|f| f.mentions(&place)) {
             return None;
         }
+        // One copy can be made by the test.
+        let uses = || code.iter().flat_map(|f| &f.uses).filter(|u| u.of == of);
+        let copied = count == 1 && uses().all(|u| u.clones && u.within.is_none());
         let words = std::mem::take(&mut self.words);
         let name = self.name(&place, &of, 0..self.text.len(), &|name| words.contains(name));
         self.words = words;
         let name = name?;
-        self.put(code, &of, &name);
+        self.put(code, &of, &name, copied);
         let (from, how) = match (way, changes) {
+            _ if copied => ("", ".clone()"),
             (Way::Out, _) => ("", ""),
             (Way::Lent, false) => ("&", ""),
             (Way::Lent, true) => ("&mut ", ""),
@@ -705,27 +739,44 @@ impl Step<'_, '_> {
         Some(format!("let Some({name}) = {}{from}{}{how}", marks(key).0, place.text))
     }
 
-    /// `if engine.is_none() { return; }`, and what follows needs it: `let Some(engine) = engine else ..`
-    fn leaves(&mut self, b: &Block, i: usize, s: &Stmt, code: &[Found]) {
+    /// `if engine.is_none() { return; }`, and what follows needs it: `let Some(engine) = engine else ..`,
+    /// also where that is one of several tests that leave in the same few words.
+    fn leaves(&mut self, b: &Block, i: usize, s: &Stmt) {
         let Stmt::Expr(Expr::If(test), semi) = s else { return };
-        let Some(e) = asks(&test.cond, "is_none") else { return };
         if test.else_branch.is_some() || !leaves(&test.then_branch) {
             return;
         }
-        let text: String = self.text[at(e)].split_whitespace().collect();
-        let ends: Vec<usize> =
-            (i + 1..code.len()).rev().filter(|j| code[*j].uses.iter().any(|u| u.of.0 == text)).collect();
-        for j in ends {
-            // Where the last of them would not do, those before it can.
-            let Some(head) = self.tested(e, &code[i + 1..=j], at(e).start) else { continue };
-            let then = at(&test.then_branch);
-            self.edits.put(at(test).start..then.start, format!("{head} else "));
-            if semi.is_none() {
-                self.edits.put(then.end..then.end, ";");
-            }
-            let end = at(&b.stmts[j]).end;
-            self.edits.put(end..end, marks(at(e).start).1);
+        let mut tests = Vec::new();
+        either(&test.cond, &mut tests);
+        let then = at(&test.then_branch);
+        let block = &self.text[then.clone()];
+        if tests.len() > 1 && (block.len() > SHORT || block.contains('.')) {
             return;
+        }
+        let (text, changing) = (self.text, self.changing);
+        for (n, c) in tests.iter().enumerate() {
+            let Some(e) = asks(c, "is_none") else { continue };
+            let place: String = text[at(e)].split_whitespace().collect();
+            let look = |e: &&Expr| Look::found(text, changing, |l| l.visit_expr(e));
+            let mut code: Vec<Found> = tests[n + 1..].iter().map(look).collect();
+            let first = code.len();
+            code.extend(b.stmts[i + 1..].iter().map(|s| Look::found(text, changing, |l| l.visit_stmt(s))));
+            let ends = (0..code.len()).rev().filter(|j| code[*j].uses.iter().any(|u| u.of.0 == place));
+            for j in ends.collect::<Vec<_>>() {
+                // Where the last of them would not do, those before it can.
+                let Some(head) = self.tested(e, &code[..=j], at(e).start) else { continue };
+                let from = n.checked_sub(1).map_or(at(test).start, |n| at(tests[n]).end);
+                let to = tests.get(n + 1).map_or(then.start, |t| at(*t).start);
+                let before = if n > 0 { format!(" {block}\n") } else { String::new() };
+                let after = if first > 0 { format!("{block};\nif ") } else { String::new() };
+                self.edits.put(from..to, format!("{before}{head} else {after}"));
+                if semi.is_none() && first == 0 {
+                    self.edits.put(then.end..then.end, ";");
+                }
+                let end = j.checked_sub(first).map_or(then.end, |j| at(&b.stmts[i + 1 + j]).end);
+                self.edits.put(end..end, marks(at(e).start).1);
+                return;
+            }
         }
     }
 
@@ -771,7 +822,7 @@ impl Step<'_, '_> {
             return None;
         }
         let name = self.name(&place, &of, scope, &|name| words.contains(name))?;
-        self.put(&code[..=j], &of, &name);
+        self.put(&code[..=j], &of, &name, false);
         Some((name, changes, j))
     }
 
@@ -797,7 +848,7 @@ impl Step<'_, '_> {
                 continue;
             }
             let mut stmts = block_of(&a.body).unwrap_or_default();
-            let mut place = Place::called(self.text, base, String::new());
+            let mut place = Place::called(self.text, self.changing, base, String::new());
             if let Some((name, all, _)) = &lent
                 && let Some(first) = stmts.first().filter(|s| all.contains(&at(*s)))
             {
@@ -912,7 +963,7 @@ impl Step<'_, '_> {
             let code: Vec<Found> = (all[i + 1..].iter().map(|c| look(&|l| l.visit_expr(c))))
                 .chain(then.stmts.iter().map(|s| look(&|l| l.visit_stmt(s))))
                 .collect();
-            let Some(place) = Place::called(self.text, base, String::new()) else { continue };
+            let Some(place) = Place::called(self.text, self.changing, base, String::new()) else { continue };
             let mut words = HashSet::new();
             all[i + 1..].iter().for_each(|c| names_in(c.to_token_stream(), &mut words));
             names_in(then.to_token_stream(), &mut words);
@@ -998,6 +1049,17 @@ pub fn leaves(b: &Block) -> bool {
         Some(Stmt::Expr(Expr::Return(_) | Expr::Break(_) | Expr::Continue(_), _)) => true,
         Some(Stmt::Macro(m)) => ["panic", "unreachable", "todo"].iter().any(|n| m.mac.path.is_ident(n)),
         _ => false,
+    }
+}
+
+/// The tests of which one is enough.
+fn either<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)) => {
+            either(&b.left, out);
+            either(&b.right, out);
+        }
+        _ => out.push(e),
     }
 }
 
@@ -1101,8 +1163,38 @@ mod tests {
             "if let Some(engine) = &self.engine {\nself.way = engine.power;\n} else {\nself.way = 0;\n}\n";
         assert_eq!(new(code), expected);
         let code = "if self.engine.is_some() {\nsell(self.engine.clone().unwrap());\n}\n";
-        let expected = "if let Some(engine) = &self.engine {\nsell(engine.clone());\n}\n";
+        let expected = "if let Some(engine) = self.engine.clone() {\nsell(engine);\n}\n";
         assert_eq!(new(code), expected);
+    }
+
+    #[test]
+    fn what_a_test_finds_is_copied_there() {
+        let code = "if gear > 0 && self.engine.is_some() {\nself.drive(self.engine.clone().unwrap());\n}\n";
+        let expected = "if gear > 0 && let Some(engine) = self.engine.clone() {\nself.drive(engine);\n}\n";
+        assert_eq!(new(code), expected);
+        // Not where the code has it several times.
+        let code =
+            "if self.engine.is_some() {\nfor _ in 0..gear {\nkeep(self.engine.clone().unwrap());\n}\n}\n";
+        let expected =
+            "if let Some(engine) = &self.engine {\nfor _ in 0..gear {\nkeep(engine.clone());\n}\n}\n";
+        assert_eq!(new(code), expected);
+    }
+
+    #[test]
+    fn one_of_several_tests_gives_what_it_finds() {
+        let code = "if gear < 1 || self.engine.is_none() || self.way < self.engine.as_ref().unwrap().power {\nreturn;\n}\n\
+                    self.way = self.engine.as_ref().unwrap().power;\n";
+        let expected = "if gear < 1 {\nreturn;\n}\nlet Some(engine) = &self.engine else {\nreturn;\n};\n\
+                        if self.way < engine.power {\nreturn;\n}\nself.way = engine.power;\n";
+        assert_eq!(new(code), expected);
+        let code = "if gear < 1 || self.engine.is_none() {\nreturn;\n}\nself.way = self.engine.as_ref().unwrap().power;\n";
+        let expected = "if gear < 1 {\nreturn;\n}\nlet Some(engine) = &self.engine else {\nreturn;\n};\nself.way = engine.power;\n";
+        assert_eq!(new(code), expected);
+        // Not if what they do is long, or if nothing needs it.
+        let long = code.replace("return;", "self.way = 1;\nself.gear = 1;\nself.heat += 1;\nreturn;");
+        assert_eq!(new(&long), long);
+        let code = "if gear < 1 || self.engine.is_none() {\nreturn;\n}\nself.way = 1;\n";
+        assert_eq!(new(code), code);
     }
 
     #[test]
