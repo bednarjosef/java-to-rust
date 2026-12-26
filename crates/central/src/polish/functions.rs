@@ -4,7 +4,7 @@
 
 use super::{Change, Part, Texts, tried};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use syn::parse::Parser;
@@ -19,6 +19,8 @@ struct Taken {
     /// Where `mut` goes, for one that changes what it holds.
     word: Option<usize>,
     lent: Range<usize>,
+    /// What its result is, as text.
+    gives: String,
 }
 
 /// How often the program is built for those that it does not build with.
@@ -69,11 +71,16 @@ fn generic(main: &str) -> Vec<(String, Vec<Part>)> {
                 let Some(syn::Expr::Reference(r)) = args.get(t.which) else { continue };
                 let start = r.span().byte_range().start;
                 if let syn::Expr::Path(p) = &*r.expr
-                    && p.path.get_ident().is_some_and(|name| heads.free.contains(&name.to_string()))
+                    && let Some(name) = p.path.get_ident()
+                    && heads.known.contains_key(&(String::new(), name.to_string()))
                 {
                     change.push((true, start, p.span().byte_range().start, String::new()));
                 }
                 let syn::Expr::Closure(c) = &*r.expr else { continue };
+                if let Some(path) = heads.path(c, &t.gives) {
+                    change.push((true, start, r.span().byte_range().end, path));
+                    continue;
+                }
                 change.push((true, start, c.span().byte_range().start, String::new()));
                 for input in &c.inputs {
                     let syn::Pat::Type(p) = input else { continue };
@@ -93,14 +100,72 @@ fn generic(main: &str) -> Vec<(String, Vec<Part>)> {
 struct Heads {
     found: HashMap<String, Vec<Taken>>,
     times: HashMap<String, usize>,
-    /// Those that are no methods.
-    free: HashSet<String>,
+    /// Those of each type, and of none, with the types of what they take and give.
+    known: HashMap<(String, String), (Vec<String>, String)>,
+    /// The type whose methods these are.
+    of: String,
+}
+
+/// The type of a result, as text.
+fn result(ty: &syn::ReturnType) -> String {
+    match ty {
+        syn::ReturnType::Default => String::new(),
+        syn::ReturnType::Type(_, ty) => text(ty),
+    }
+}
+
+fn text(of: &impl quote::ToTokens) -> String {
+    of.to_token_stream().to_string()
 }
 
 impl Heads {
+    /// `Bag::add` for `|b: &mut Bag, n: i32| b.add(n)`, where that takes and gives just the same.
+    fn path(&self, c: &syn::ExprClosure, gives: &str) -> Option<String> {
+        let mut names = Vec::new();
+        let mut types = Vec::new();
+        for input in &c.inputs {
+            let syn::Pat::Type(p) = input else { return None };
+            let syn::Pat::Ident(name) = &*p.pat else { return None };
+            names.push(name.ident.to_string());
+            types.push(text(&p.ty));
+        }
+        let body = match &*c.body {
+            syn::Expr::Block(b) => match &b.block.stmts[..] {
+                [syn::Stmt::Expr(e, _)] => e,
+                _ => return None,
+            },
+            e => e,
+        };
+        let (owner, name, args) = match body {
+            syn::Expr::MethodCall(m) if m.turbofish.is_none() => {
+                let of = types.first()?.trim_start_matches("& ").trim_start_matches("mut ").to_string();
+                (of, m.method.to_string(), std::iter::once(&*m.receiver).chain(&m.args).collect::<Vec<_>>())
+            }
+            syn::Expr::Call(call) => {
+                let path = text(&call.func).replace(' ', "");
+                let (of, name) = path.rsplit_once("::").unwrap_or(("", &path));
+                (of.to_string(), name.to_string(), call.args.iter().collect())
+            }
+            _ => return None,
+        };
+        let same = args.len() == names.len() && args.iter().zip(&names).all(|(a, n)| text(a) == *n);
+        let (takes, given) = self.known.get(&(owner.clone(), name.clone()))?;
+        (same && *takes == types && given == gives)
+            .then(|| if owner.is_empty() { name } else { format!("{owner}::{name}") })
+    }
+
     fn function(&mut self, sig: &syn::Signature, body: Option<&syn::Block>) {
         *self.times.entry(sig.ident.to_string()).or_default() += 1;
         let Some(body) = body else { return };
+        if sig.generics.params.is_empty() {
+            let own = |t: String| t.replace("Self", &self.of);
+            let takes = sig.inputs.iter().map(|input| match input {
+                syn::FnArg::Receiver(r) => own(text(&r.ty)),
+                syn::FnArg::Typed(p) => own(text(&p.ty)),
+            });
+            let known = (takes.collect(), own(result(&sig.output)));
+            self.known.insert((self.of.clone(), sig.ident.to_string()), known);
+        }
         let mut taken = Vec::new();
         let receiver = usize::from(sig.receiver().is_some());
         for (i, input) in sig.inputs.iter().enumerate() {
@@ -111,12 +176,20 @@ impl Heads {
             if !plain || !Calls::only(&name.ident, body) {
                 continue;
             }
+            let gives = match &of.bounds[0] {
+                syn::TypeParamBound::Trait(t) => match &t.path.segments[0].arguments {
+                    syn::PathArguments::Parenthesized(p) => result(&p.output),
+                    _ => continue,
+                },
+                _ => continue,
+            };
             let bound = of.bounds[0].span().byte_range().start;
             taken.push(Taken {
                 which: i - receiver,
                 name: name.ident.to_string(),
                 word: r.mutability.is_some().then(|| name.span().byte_range().start),
                 lent: r.span().byte_range().start..bound,
+                gives,
             });
         }
         taken.retain(|t| !t.name.is_empty());
@@ -128,7 +201,6 @@ impl Heads {
 
 impl<'a> Visit<'a> for Heads {
     fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
-        self.free.insert(f.sig.ident.to_string());
         self.function(&f.sig, Some(&f.block));
         visit::visit_item_fn(self, f);
     }
@@ -147,7 +219,9 @@ impl<'a> Visit<'a> for Heads {
                 }
             }
         } else {
+            self.of = text(&i.self_ty);
             visit::visit_item_impl(self, i);
+            self.of.clear();
         }
     }
 
@@ -243,6 +317,22 @@ mod tests {
                 fn main() {\n    a.each(&mut |s: &str| n += s.len());\n}\n"),
             "impl A {\n    fn each(&self, mut f: impl FnMut(&str)) {\n        f(\"a\");\n    }\n}\n\
              fn main() {\n    a.each(|s| n += s.len());\n}\n"
+        );
+    }
+
+    #[test]
+    fn one_that_has_a_name() {
+        assert_eq!(
+            of(
+                "impl Bag {\n    fn add(&mut self, n: i32) {}\n    fn sum(&self) -> i32 {\n        0\n    }\n}\n\
+                fn fold(add: &dyn Fn(&mut Bag, i32), done: &dyn Fn(&Bag) -> i32) {\n    done(add(b, 1));\n}\n\
+                fn main() {\n    fold(&|b: &mut Bag, n: i32| { b.add(n); }, &|b: &Bag| b.sum());\n    \
+                fold(&|b: &mut Bag, n: i32| b.add(n + 1), &|b: &Bag| b.sum());\n}\n"
+            ),
+            "impl Bag {\n    fn add(&mut self, n: i32) {}\n    fn sum(&self) -> i32 {\n        0\n    }\n}\n\
+             fn fold(add: impl Fn(&mut Bag, i32), done: impl Fn(&Bag) -> i32) {\n    done(add(b, 1));\n}\n\
+             fn main() {\n    fold(Bag::add, Bag::sum);\n    \
+             fold(|b, n| b.add(n + 1), Bag::sum);\n}\n"
         );
     }
 

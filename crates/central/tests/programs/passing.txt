@@ -89,6 +89,7 @@ features/CloneCloneable
 features/ClosureDefaultMethods
 features/ClosureForms
 features/CodePointReader
+features/Colours
 features/ComparableImpl
 features/CompareToNull
 features/ComparedWithItself
@@ -264,6 +265,7 @@ features/Interfaces
 features/InternedStringIdentity
 features/IoStandardExceptions
 features/IteratorRemove
+features/KeptUpLines
 features/LabeledForEachWritingItsArray
 features/Labels
 features/LambdaCaptures
@@ -271,6 +273,7 @@ features/LambdaObjects
 features/LambdasCapturingNullableStrings
 features/LargeArraysSharingBlocks
 features/LentAndMovedInOneCall
+features/LentArrays
 features/LettersByNumber
 features/ListCursorLoops
 features/LocalClasses
@@ -388,6 +391,7 @@ features/RecordNullComponentEquals
 features/Records
 features/RepeatedElementReads
 features/RequireNonNullCharset
+features/RulesInStatics
 features/RuntimeExceptionsCaught
 features/RuntimeShiftCounts
 features/RustKeywordNames
@@ -505,6 +509,7 @@ features/WrapperSizes
 features/YieldThroughFinally
 projects/library
 projects/protected_accessors
+whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
@@ -529,9 +534,11 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
+whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CastsInside
 whole-program/CastsOfValuesKnownToPass
 whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
@@ -562,6 +569,7 @@ whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
 whole-program/EmptyRows
+whole-program/EndOfText
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls
@@ -569,8 +577,10 @@ whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/EqualByWhatIsIn
+whole-program/EscapesInText
 whole-program/EventsAndStates
 whole-program/ExactMoney
+whole-program/ExactNumbers
 whole-program/FailingStreams
 whole-program/FailsInAFunctionValue
 whole-program/FailuresInFunctionValues
@@ -586,6 +596,7 @@ whole-program/FilledInAfterwards
 whole-program/FilledInTurn
 whole-program/FilledThenGiven
 whole-program/FilledWhereTheyAreMade
+whole-program/FilterMadeInPlace
 whole-program/FoldedAndCompared
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
@@ -599,8 +610,11 @@ whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
 whole-program/FunctionsThatChangeWhatTheyGet
 whole-program/FunctionsThatFail
+whole-program/FunctionsThatFill
+whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
 whole-program/GivenBackOrMissing
+whole-program/HandedIterators
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
@@ -676,6 +690,7 @@ whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
 whole-program/NestedNamesThatJoin
+whole-program/NextAtTheEnd
 whole-program/NobodyListens
 whole-program/NotesCopied
 whole-program/NullMessagesOfBoundReferences
@@ -687,11 +702,14 @@ whole-program/ObjectRowsInTry
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
+whole-program/OldTables
+whole-program/OneForAllKinds
 whole-program/OneKindEach
 whole-program/OneOfAFew
 whole-program/OneOfEach
 whole-program/OneOfTwoLoans
 whole-program/OneOrTheOther
+whole-program/OnePerKind
 whole-program/OneStepAtAKey
 whole-program/OptionalTexts
 whole-program/OrderInTexts
@@ -701,7 +719,9 @@ whole-program/OrdersOfFields
 whole-program/OrdersWithClasses
 whole-program/OriginOfAnyKind
 whole-program/OutOfField
+whole-program/Outlines
 whole-program/OverloadsByArrays
+whole-program/OwnChains
 whole-program/OwnLists
 whole-program/ParameterNullMessages
 whole-program/PartsAndOwners
@@ -718,6 +738,7 @@ whole-program/PickedElements
 whole-program/PickedOnce
 whole-program/PiecesOfSides
 whole-program/PlacesInDeques
+whole-program/PlacesOfFiles
 whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers
@@ -734,6 +755,7 @@ whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
 whole-program/RecordsFromRows
+whole-program/RecordsInBytes
 whole-program/RecordsInTables
 whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
@@ -754,9 +776,11 @@ whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
+whole-program/SettingsInLines
 whole-program/SharedNotes
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
+whole-program/SinkOfChars
 whole-program/SkipListValues
 whole-program/SmallCollectionMethods
 whole-program/SmallLibraryMethods
@@ -794,6 +818,7 @@ whole-program/TextsOfObjects
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsBetween
+whole-program/ThingsByKey
 whole-program/ThingsToWalk
 whole-program/TokensThatReset
 whole-program/TreeOfValues

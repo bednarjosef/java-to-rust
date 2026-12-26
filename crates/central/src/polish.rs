@@ -529,6 +529,12 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                     p.3.remove(at);
                 }
             });
+            // What a function takes is known where it goes.
+            parts.iter_mut().filter(|_| lint == "manual_is_ascii_check").for_each(|p| {
+                for kind in [": char", ": &char"] {
+                    p.3 = p.3.strip_suffix(kind).unwrap_or(&p.3).to_string();
+                }
+            });
             changes.push(Change(parts));
             returns |= lint == "needless_return";
             if lint == "redundant_else" {

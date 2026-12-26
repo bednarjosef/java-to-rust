@@ -1260,7 +1260,18 @@ impl Gen<'_> {
             vec![if copy { format!("{star}{other}") } else { other.to_string() }]
         };
         let text = self.arms(i, method, &owners, all, &names, false);
-        text.trim_end().trim_end_matches(',').to_string()
+        let text = text.trim_end().trim_end_matches(',').to_string();
+        if self.by_count(&key.0, &self.group) && !text.contains("match self") {
+            // The trait lends the object, and what it calls here may keep it: one just like it does.
+            self.d.copied.insert(self.plan.families[i].name.clone());
+            if let Ok(tokens) = text.parse() {
+                let mut edits = super::edits::Edits::new(&text);
+                super::syntax::renamed(tokens, "self", "this", &mut edits);
+                let text = edits.rendered(&(0..text.len()));
+                return format!("let this = Rc::new(self.clone());\n{text}");
+            }
+        }
+        text
     }
 
     /// The function that reads a field which only some of an enum's classes have, or which each of
@@ -2217,6 +2228,10 @@ impl Gen<'_> {
             (false, true) => out.push_str("use std::fmt::Write;\n"),
             _ => {}
         }
+        if code.contains(".write_all(") {
+            let bare = !write && !mentions(code, "Write");
+            out.push_str(if bare { "use std::io::Write;\n" } else { "use std::io::Write as _;\n" });
+        }
         if code.contains("H: Hasher") {
             out.push_str("use std::hash::{Hash, Hasher};\n");
         }
@@ -2260,8 +2275,11 @@ impl Gen<'_> {
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");
         }
-        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
-        if self.f.uses_library("Path") && !paths.is_empty() {
+        let paths: Vec<&str> = ["MAIN_SEPARATOR_STR", "Path", "PathBuf"]
+            .into_iter()
+            .filter(|w| mentions(code, w) && (self.f.uses_library("Path") || w.starts_with("MAIN")))
+            .collect();
+        if !paths.is_empty() {
             out.push_str(&format!("use std::path::{};\n", list(&paths)));
         }
         if self.f.uses_library("Json") && mentions(code, "Value") {

@@ -928,16 +928,25 @@ fn swapped(body: &[Stmt]) -> Option<Stmt> {
 
 /// `x = c ? a[i++] : b[j++]` as an `if` with an assignment, and so a place for the step, in each branch.
 fn in_branches(s: &Stmt) -> Option<(Expr, Vec<Stmt>, Vec<Stmt>)> {
-    let StmtKind::Expr(Expr { ty, kind: ExprKind::Assign { target, value }, line, .. }) = &s.kind else {
-        return None;
-    };
-    let ExprKind::Cond { c, t, e } = &value.kind else { return None };
     let steps = |e: &Expr| {
         let mut n = 0;
         walk_expr(e, &mut |e| n += usize::from(matches!(e.kind, ExprKind::Update { .. })), &mut |_| {});
         n
     };
-    if steps(t) + steps(e) == 0 || steps(c) > 0 || !steady(c) || t.ty != value.ty || e.ty != value.ty {
+    let fits = |side: &Expr, whole: &Expr| side.ty == whole.ty || matches!(side.kind, ExprKind::Null);
+    if let StmtKind::Return(Some(value)) = &s.kind {
+        let ExprKind::Cond { c, t, e } = &value.kind else { return None };
+        if steps(t) + steps(e) == 0 || !fits(t, value) || !fits(e, value) {
+            return None;
+        }
+        let give = |e: &Expr| vec![Stmt { line: s.line, kind: StmtKind::Return(Some(e.clone())) }];
+        return Some(((**c).clone(), give(t), give(e)));
+    }
+    let StmtKind::Expr(Expr { ty, kind: ExprKind::Assign { target, value }, line, .. }) = &s.kind else {
+        return None;
+    };
+    let ExprKind::Cond { c, t, e } = &value.kind else { return None };
+    if steps(t) + steps(e) == 0 || steps(c) > 0 || !steady(c) || !fits(t, value) || !fits(e, value) {
         return None;
     }
     // What says where the value goes is read later now: nothing on the way may change it.

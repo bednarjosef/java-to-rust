@@ -142,6 +142,8 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+An array that a method only looks at says nothing about the others that go there: a constant and a
+buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.

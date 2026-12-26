@@ -103,6 +103,8 @@ pub struct Facts {
     pub messages: HashMap<String, Ty>,
     /// Reads of locals that can be missing, at places where a test has shown that they are not.
     pub narrowed: HashSet<ExprId>,
+    /// The same for what fields and containers hold.
+    pub there: HashSet<ExprId>,
     /// Where something is taken out of a container that is not empty.
     pub filled: HashSet<ExprId>,
     /// The kinds of queues that something is put in front of, by their nodes.
@@ -118,6 +120,11 @@ pub struct Facts {
     pub writes: HashSet<ExprId>,
     /// The nodes of an `i32` and an `i64` that are no place's, and of the `usize` in place of each.
     numbers: [(u32, u32); 2],
+    /// The arrays that methods are only lent, by their nodes: the parameter, and one that it is given.
+    pub lent: Vec<(crate::lent::Place, u32, u32)>,
+    /// Those of them that hold the same kind of elements because of that: the first one of them for
+    /// each, and all of them for that.
+    alike: (HashMap<u32, u32>, HashMap<u32, Vec<u32>>),
     /// The lengths of the arrays that are Rust's own, by their nodes.
     pub fixed: HashMap<u32, usize>,
     /// The functions that capture nothing where they are kept, by their nodes.
@@ -156,6 +163,7 @@ struct Infer<'a> {
     /// The changes of containers: what is changed, and its node.
     writes: Vec<(ExprId, u32)>,
     there: crate::there::There,
+    lent: HashSet<crate::lent::Place>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -171,6 +179,7 @@ pub fn infer(p: &Closed) -> Facts {
         returns: HashMap::new(),
         messages: HashMap::new(),
         narrowed: HashSet::new(),
+        there: HashSet::new(),
         filled: HashSet::new(),
         stacks: HashSet::new(),
         identity: HashSet::new(),
@@ -179,6 +188,8 @@ pub fn infer(p: &Closed) -> Facts {
         writes: HashSet::new(),
         settled: HashSet::new(),
         numbers: [(0, 0); 2],
+        lent: Vec::new(),
+        alike: Default::default(),
         fixed: HashMap::new(),
         pointers: HashSet::new(),
         within: HashSet::new(),
@@ -204,6 +215,7 @@ pub fn infer(p: &Closed) -> Facts {
         puts: Vec::new(),
         writes: Vec::new(),
         there: crate::there::find(p),
+        lent: crate::lent::find(p),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -290,7 +302,9 @@ pub fn infer(p: &Closed) -> Facts {
     i.solve();
     i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    i.f.lends();
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
+    i.f.there = std::mem::take(&mut i.there.values);
     i.f.filled = std::mem::take(&mut i.there.filled);
     i.f
 }
@@ -314,6 +328,57 @@ impl Facts {
                 key = inner;
             }
         }
+    }
+
+    /// What the arrays that methods are lent have in common with those that they are given.
+    fn lends(&mut self) {
+        let mut lent = std::mem::take(&mut self.lent);
+        for (_, to, from) in &mut lent {
+            (*to, *from) = (self.root(*to), self.root(*from));
+        }
+        lent.retain(|(_, to, from)| to != from);
+        // To the method it is one that changes, though not there.
+        loop {
+            let mut more = false;
+            for (_, to, from) in &lent {
+                let changes = self.nodes[*from as usize].written && !self.settled.contains(from);
+                if changes && !std::mem::replace(&mut self.nodes[*to as usize].written, true) {
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let (first, all) = &mut self.alike;
+        for (_, to, from) in &lent {
+            let [a, b] = [*to, *from].map(|n| *first.entry(n).or_insert(n));
+            all.entry(a).or_insert_with(|| vec![a]);
+            let more = if a == b { Vec::new() } else { all.remove(&b).unwrap_or_else(|| vec![b]) };
+            for n in more {
+                first.insert(n, a);
+                all.get_mut(&a).expect("it is there").push(n);
+            }
+        }
+        self.lent = lent;
+    }
+
+    /// Whether it is the array of a parameter that methods only look at.
+    pub fn is_lent(&self, t: Ty) -> bool {
+        let node = self.root(t.node);
+        self.lent.iter().any(|(_, to, _)| *to == node)
+    }
+
+    /// The node that stands for all containers whose elements are of the kind of those of `n`.
+    pub fn first_alike(&self, n: u32) -> u32 {
+        let n = self.root(n);
+        self.alike.0.get(&n).copied().unwrap_or(n)
+    }
+
+    /// The parameters that are lent arrays, if arrays of the node are among those that go there.
+    pub fn tied(&self, node: u32) -> impl Iterator<Item = &crate::lent::Place> {
+        let first = self.first_alike(node);
+        self.lent.iter().filter(move |(_, to, _)| self.first_alike(*to) == first).map(|(p, ..)| p)
     }
 
     pub fn root(&self, mut n: u32) -> u32 {
@@ -381,9 +446,11 @@ impl Facts {
                 t.node = size(t.node);
             }
         }
-        for (n, i) in at.containers() {
-            let element = &mut self.nodes[n as usize].args[i];
-            element.node = size(element.node);
+        for (first, i) in at.containers() {
+            for n in self.alike.1.get(&first).unwrap_or(&vec![first]) {
+                let element = &mut self.nodes[*n as usize].args[i];
+                element.node = size(element.node);
+            }
         }
     }
 
@@ -806,6 +873,18 @@ impl Infer<'_> {
         self.edge(from.open, to.open);
     }
 
+    /// An array goes where nothing changes or keeps it: only what is in it is the same.
+    fn lend(&mut self, place: crate::lent::Place, from: Ty, to: Ty) {
+        let (a, b) = (self.arg(from, 0), self.arg(to, 0));
+        self.same(a, b);
+        self.edge(from.null, to.null);
+        self.edge(from.dynamic, to.dynamic);
+        self.edge(from.wide, to.wide);
+        self.edge(from.frozen, to.frozen);
+        self.edge(from.open, to.open);
+        self.f.lent.push((place, to.node, from.node));
+    }
+
     /// An element goes into a queue, which may turn out to be one that takes no `null`.
     fn put(&mut self, from: Ty, to: Ty, queue: Ty) {
         let there = Ty { null: 0, ..from };
@@ -860,7 +939,12 @@ impl Infer<'_> {
             let to = self.f.locals[&(target.clone(), p.name.clone())];
             let demanded = self.there.demanded.contains(&(target.clone(), i));
             let from = if demanded { self.present(*a) } else { *a };
-            self.flow(from, to);
+            let arrays = [from, to].iter().all(|t| *self.f.shape(*t) == Shape::Array);
+            if arrays && self.lent.contains(&(target.clone(), i)) {
+                self.lend((target.clone(), i), from, to);
+            } else {
+                self.flow(from, to);
+            }
         }
     }
 
@@ -2403,6 +2487,11 @@ impl Infer<'_> {
                         self.mark(r.dynamic);
                     }
                 }
+                r
+            }
+            "sys.known" => {
+                let r = out(self);
+                self.mark(r.dynamic);
                 r
             }
             "found.text" | "match.text" | "match.maybe" => {

@@ -304,6 +304,13 @@ impl Gen<'_> {
                 self.local(n, write)
             }
             ExprKind::This => self.this_val(ty, write),
+            ExprKind::Field { obj, class, .. }
+                if !matches!(obj.kind, ExprKind::This)
+                    && self.p.classes.get(class).is_some_and(|c| !c.absent)
+                    && !self.p.created.iter().any(|c| self.p.extends(c, class)) =>
+            {
+                self.of_nobody(Some(obj), ty)
+            }
             ExprKind::Field { obj, class, name } => {
                 let v = self.field(e, obj, class, name, write);
                 match first_apart(&v.code).filter(|_| top) {
@@ -672,6 +679,7 @@ impl Gen<'_> {
                     let key = (self.group.clone(), i.to_string());
                     self.d.changed |= self.d.mutable_params.insert(key);
                 }
+                None if let Some(given) = l.given => self.d.changed |= self.d.mutable_given.insert(given),
                 None => self.d.changed |= self.d.exclusive_locals.insert(key),
             },
             // What an `Option` holds is lent again from a place that can change.
@@ -1059,8 +1067,13 @@ impl Gen<'_> {
     }
 
     pub fn static_name(&mut self, class: &str, name: &str) -> String {
-        let more = snake(&self.p.classes[class].short.clone());
-        self.function_name("statics", &format!("{class}.{name}"), &snake(name), &more)
+        // One for each kind of a class.
+        let (own, kinds) = name.split_once('<').unwrap_or((name, ""));
+        let more = match kinds {
+            "" => snake(&self.p.classes[class].short.clone()),
+            _ => snake(&arguments(name)),
+        };
+        self.function_name("statics", &format!("{class}.{name}"), &snake(own), &more)
     }
 
     /// Where a static is in what the program shares: `width`, or `grid.width` in a part of it.
@@ -1992,6 +2005,11 @@ impl Gen<'_> {
         if changing {
             v = self.apart_from_world(v);
         }
+        // A small constant one, which would go as a copy where others of its kind go.
+        if *self.f.shape(to) == Shape::Array && self.is_copy(v.ty) && !v.null {
+            let code = format!("&{}", tight(&v.code, v.prec, UNARY));
+            return if null { format!("Some({code})") } else { code };
+        }
         if v.null && null && self.is_counted(v.ty) {
             return self.lend_counted(e, v);
         }
@@ -2025,7 +2043,14 @@ impl Gen<'_> {
         let code = match v.mode {
             Mode::Mut | Mode::Ref if v.null => format!("{base}.as_deref_mut()"),
             Mode::Mut | Mode::Ref => v.code.clone(),
-            _ if v.null => format!("{base}.{}()", if v.boxed { "as_deref_mut" } else { "as_mut" }),
+            _ if v.null => {
+                // An array keeps its length, and goes as a slice.
+                let slice = *self.f.shape(v.ty) == Shape::Array
+                    && !self.f.grows(v.ty)
+                    && self.f.length(v.ty).is_none()
+                    && !self.pooled_node(v.ty);
+                format!("{base}.{}()", if v.boxed || slice { "as_deref_mut" } else { "as_mut" })
+            }
             _ => format!("&mut {}", tight(&v.code, v.prec, UNARY)),
         };
         if null && !v.null { format!("Some({code})") } else { code }
@@ -3089,6 +3114,71 @@ impl Gen<'_> {
         }
     }
 
+    /// What asks an object of a class for something that nobody ever makes one of: it fails, since
+    /// the object is missing.
+    fn of_nobody(&mut self, object: Option<&Expr>, ty: Ty) -> Val {
+        self.panics = true;
+        let Some(object) = object.filter(|r| self.f.null(self.f.of(r))) else {
+            return self.own_val("unreachable!()", ATOM, ty);
+        };
+        let v = self.val(object, false);
+        if is_none(&v.code) {
+            return self.own_val("unreachable!()", ATOM, ty);
+        }
+        let v = self.needed(v, object, false);
+        let v = self.solid(v, false);
+        // The handle of an object is a value, even where no object is.
+        if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+            return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
+        }
+        // There are such objects, but none of this class.
+        if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
+            return self.own_val("unreachable!()", ATOM, ty);
+        }
+        let star = if v.mode == Mode::Own { "" } else { "*" };
+        self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty)
+    }
+
+    /// An array of a field for a call that only looks at it but changes the object: it is out of the
+    /// field meanwhile, where the call never comes back to that.
+    fn lifted(&mut self, call: &Expr, a: &Expr, i: usize, to: Ty, top: bool) -> Option<String> {
+        let ExprKind::Field { obj, class, name } = &a.kind else { return None };
+        let lift = Repair::Lift(a.id);
+        let t = self.f.of(a);
+        if !top || self.post.is_none() || !self.f.is_lent(to) || self.f.null(t) || !self.can_be_taken(t) {
+            return None;
+        }
+        // All that the call does but for reading the field.
+        let mut rest = call.clone();
+        if let ExprKind::Call { args, .. } = &mut rest.kind {
+            args[i].kind = ExprKind::Null;
+        }
+        let line = call.line;
+        let rest = [Stmt { line, kind: StmtKind::Expr(rest) }];
+        let steady = matches!(obj.kind, ExprKind::This) || self.steady(obj, &rest);
+        let place = (class.clone(), name.clone());
+        if !steady || self.plan.touches.touched(self.p, &rest, &place) || !self.unseen_failures(&rest) {
+            return None;
+        }
+        if !self.d.has(&lift) {
+            let mark = self.mark(lift);
+            return Some(format!("{mark}{}", self.lend(a, to, false)));
+        }
+        let v = self.container(a, true);
+        let taken = self.free_name(&snake(name));
+        self.names_used.insert(taken.clone());
+        let (take, back) = super::body::taken_out(&v.code);
+        self.pre.push_str(&format!("let {taken} = {take};\n"));
+        self.post.as_mut().expect("asked above").push_str(&format!("{back} = {taken};\n"));
+        Some(format!("&{taken}"))
+    }
+
+    /// Whether arrays of the type have one owner each, who can have an empty one for a while.
+    fn can_be_taken(&self, t: Ty) -> bool {
+        let short = |n: usize| n <= 32 && matches!(self.f.shape(self.f.arg(t, 0)), Shape::Prim(_));
+        *self.f.shape(t) == Shape::Array && self.f.length(t).is_none_or(short) && !self.pooled_node(t)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn call(
         &mut self,
@@ -3132,32 +3222,12 @@ impl Gen<'_> {
                 let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
                 return self.own_val(code, ATOM, ty);
             }
-            // No object of the class is ever made: what the call fails with is that it is missing.
-            self.panics = true;
-            let Some(recv) = recv.filter(|r| self.f.null(self.f.of(r))) else {
-                return self.own_val("unreachable!()", ATOM, ty);
-            };
-            if !args.iter().all(crate::infer::pure) {
+            if recv.is_some_and(|r| self.f.null(self.f.of(r))) && !args.iter().all(crate::infer::pure) {
                 let code = self
                     .error("a call on an object that is always missing, with arguments that do something");
                 return self.own_val(code, ATOM, ty);
             }
-            let v = self.val(recv, false);
-            if is_none(&v.code) {
-                return self.own_val("unreachable!()", ATOM, ty);
-            }
-            let v = self.needed(v, recv, false);
-            let v = self.solid(v, false);
-            // The handle of an object is a value, even where no object is.
-            if matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
-                return self.own_val(format!("{{\n{};\nunreachable!()\n}}", v.code), BLOCK, ty);
-            }
-            // There are such objects, but none of this class.
-            if matches!(self.f.shape(v.ty), Shape::Class(c) if !self.family(c).members.is_empty()) {
-                return self.own_val("unreachable!()", ATOM, ty);
-            }
-            let star = if v.mode == Mode::Own { "" } else { "*" };
-            return self.own_val(format!("match {star}{} {{}}", tight(&v.code, v.prec, ATOM)), BLOCK, ty);
+            return self.of_nobody(recv, ty);
         };
         // The object is of the only class that has the method, whatever interface asks for it.
         let known = recv.is_some_and(|r| {
@@ -3213,7 +3283,9 @@ impl Gen<'_> {
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let code = if self.lent_param(&key, &group, i) {
+            let code = if let Some(lifted) = self.lifted(e, a, i, to, top) {
+                lifted
+            } else if self.lent_param(&key, &group, i) {
                 lends = true;
                 let Shape::Class(c) = self.f.shape(to).clone() else { unreachable!("asked by lent_param") };
                 match self.lent_object(a, false) {

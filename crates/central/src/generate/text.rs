@@ -72,7 +72,9 @@ pub fn escape_char(c: char) -> String {
         '\t' => "\\t".into(),
         '\r' => "\\r".into(),
         '\0' => "\\0".into(),
-        c if c.is_control() || unseen(c) => format!("\\u{{{:x}}}", c as u32),
+        c if c.is_control() || unseen(c) || ('\u{fff0}'..='\u{ffff}').contains(&c) => {
+            format!("\\u{{{:x}}}", c as u32)
+        }
         c => c.to_string(),
     }
 }
@@ -824,7 +826,7 @@ impl Gen<'_> {
                         named.push(arg);
                     }
                 }
-                Piece::Text(t) => text.push_str(&escape(t).replace('{', "{{").replace('}', "}}")),
+                Piece::Text(t) => text.push_str(&escape(&t.replace('{', "{{").replace('}', "}}"))),
                 Piece::Code(code, _) if code == "true" || code == "false" => text.push_str(code),
                 Piece::Code(code, spec) => {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
@@ -1365,6 +1367,19 @@ fn braced(code: &str) -> String {
     if code.starts_with("let ") { format!("{{\n{code}\n}}") } else { code.to_string() }
 }
 
+/// The text of a literal as that of a format, in which a brace is two, but for those of `\u{1b}`.
+pub fn with_braces(literal: &str) -> String {
+    let mut out = String::new();
+    let mut parts = literal.split("\\u{");
+    let double = |s: &str| s.replace('{', "{{").replace('}', "}}");
+    out.push_str(&double(parts.next().unwrap_or_default()));
+    for part in parts {
+        let (code, rest) = part.split_once('}').unwrap_or((part, ""));
+        out.push_str(&format!("\\u{{{code}}}{}", double(rest)));
+    }
+    out
+}
+
 /// `format!(..)` for `text`, with each `{}` in it replaced by one of `codes`: by its name inside of
 /// the text, if it is one.
 pub fn told(text: &str, codes: &[&str]) -> String {
@@ -1377,7 +1392,7 @@ pub fn told(text: &str, codes: &[&str]) -> String {
         if is_name(code) {
             out.push_str(&format!("{{{code}}}"));
         } else if let Some(plain) = plain {
-            out.push_str(&plain.replace('{', "{{").replace('}', "}}"));
+            out.push_str(&with_braces(plain));
         } else {
             out.push_str("{}");
             rest.push(*code);

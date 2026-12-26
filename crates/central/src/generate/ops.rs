@@ -1478,14 +1478,12 @@ impl Gen<'_> {
     pub fn called(&mut self, callee: String, ty: Ty, args: &[Val]) -> Val {
         let types = self.f.node(ty).args.clone();
         let mut list = Vec::new();
+        let node = self.f.root(ty.node);
         for (i, (a, t)) in args.iter().zip(&types).enumerate() {
             let null = self.f.null(*t);
-            list.push(match self.changes_given(ty, i) {
-                true => self.adapt_mut(a.clone(), null),
-                false => self.adapt_ref(a, null),
-            });
+            let changed = !self.is_copy(*t) && self.d.mutable_given.contains(&(node, i));
+            list.push(if changed { self.adapt_mut(a.clone(), null) } else { self.adapt_ref(a, null) });
         }
-        let node = self.f.root(ty.node);
         if let Some(level) = self.world_of_functions(node) {
             self.world(level);
             list.push("world".into());
@@ -1617,18 +1615,18 @@ impl Gen<'_> {
         for (i, (p, t)) in params.iter().zip(&types).enumerate() {
             let copy = self.is_copy(*t);
             let null = self.f.null(*t);
-            let mut changes = self.changes_given(ty, i);
-            // Only the program itself calls it, and so knows what it lends.
-            if !copy && !changes && self.f.called.contains(&node) {
-                changes = self.d.exclusive_locals.contains(&(self.method.clone(), p.name.clone()));
-                if changes {
-                    self.d.repair(Repair::Changes(node, i));
-                }
-            }
-            let mode = if copy { Mode::Own } else { Mode::Ref };
-            let mode = if changes { Mode::Mut } else { mode };
-            let rust = self.declare(&p.name, Local { null, declared: true, ..Local::new("", mode, *t) });
-            let kind = self.param_ty(*t, changes);
+            let place = (node, i);
+            let changed = self.d.mutable_given.contains(&place);
+            let mode = if copy {
+                Mode::Own
+            } else if changed {
+                Mode::Mut
+            } else {
+                Mode::Ref
+            };
+            let local = Local { null, declared: true, given: Some(place), ..Local::new("", mode, *t) };
+            let rust = self.declare(&p.name, local);
+            let kind = self.param_ty(*t, changed);
             let used = super::body::uses(body, &p.name);
             // What a function takes is known where it goes, if that is a call or a plain function.
             let kind = if given || self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
@@ -1756,6 +1754,22 @@ impl Gen<'_> {
             return self.lend_counted(e, v);
         }
         let v = self.solid(v, false);
+        // One that is only made to be lent needs nobody to count who has it.
+        if let ExprKind::Op(..) = &e.kind
+            && let Some(closure) = v.code.strip_prefix("Rc::new(").and_then(|c| c.strip_suffix(')'))
+            && closure.trim_start_matches("move ").starts_with('|')
+            && !closure.contains('\n')
+        {
+            let ty = self.f.of(e);
+            let closure = closure.trim_start_matches("move ");
+            let word = if self.changing(ty) {
+                "mut ".to_string()
+            } else {
+                self.mark(Repair::Changing(self.f.root(ty.node)))
+            };
+            let code = format!("&{word}{closure}");
+            return if null { format!("Some({code})") } else { code };
+        }
         let code = match v.mode {
             Mode::Ref if self.is_bare_loan(e) => v.code,
             Mode::Ref => format!("&**{}", tight(&v.code, v.prec, UNARY)),
@@ -3361,6 +3375,9 @@ impl Gen<'_> {
         }
         if let Some(v) = self.finds_nothing(name, args, ty) {
             return v;
+        }
+        if let Some(test) = super::library::made_for(name, args) {
+            return out!("{test}");
         }
         if name.starts_with("stream.") {
             self.beside_steps(args);
@@ -5252,10 +5269,9 @@ impl Gen<'_> {
             "opt.past" => {
                 let ExprKind::Int(by) = args[1].kind else { unreachable!("a literal") };
                 let v = self.val_there(&args[0], false);
-                let by = if self.is_size_type(v.ty) { by.to_string() } else { format!("{by} as usize") };
-                let least = by.parse().map_or(0, |n: i64| n - 1);
+                let least = by - 1;
                 let code = format!("{}.map_or({least}, |i| i + {by})", tight(&v.code, v.prec, ATOM));
-                self.own_val(code, ATOM, self.f.size(ty))
+                self.own_val(code, ATOM, if self.is_size_type(v.ty) { self.f.size(ty) } else { ty })
             }
             "str.index_of" | "str.last_index_of" => {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };
@@ -6001,6 +6017,10 @@ impl Gen<'_> {
                 out!("{}.{}({} as u32)", number!(0), &name[4..], tight(&n.0, n.1, AS))
             }
             "int.highest_one" | "int.lowest_one" => out!("{}.isolate_{}()", number!(0), &name[4..]),
+            "int.fits_i8" | "int.fits_i16" | "int.fits_u16" | "int.fits_i32" => {
+                let n = self.prim(&args[0]);
+                out!("{}::try_from({}).is_ok()", &name[9..], n.0)
+            }
             "int.reverse_bits" | "int.swap_bytes" => out!("{}.{}()", number!(0), &name[4..]),
             "int.compare_unsigned"
             | "int.div_unsigned"
@@ -6243,6 +6263,7 @@ impl Gen<'_> {
                     {
                         f.to_string()
                     }
+                    _ if !super::mentions(&made.code, &p) => format!("|_| {}", made.code),
                     _ => format!("|{p}| {}", made.code),
                 };
                 Val { mode: made.mode, ty, null: true, ..out!("{code}.{how}({f})") }
@@ -6262,12 +6283,12 @@ impl Gen<'_> {
             }
             // ---- functions
             "call" => {
-                let to = self.f.of(&args[0]);
-                let mut vals: Vec<Val> = Vec::new();
-                for (i, a) in args[1..].iter().enumerate() {
-                    let changes = self.changes_given(to, i);
-                    vals.push(self.val(a, changes));
-                }
+                let kind = self.f.root(self.f.of(&args[0]).node);
+                let changed = |g: &Self, i: usize| {
+                    g.d.mutable_given.contains(&(kind, i)) && !g.is_copy(g.f.of(&args[i + 1]))
+                };
+                let given = args[1..].iter().enumerate();
+                let mut vals: Vec<Val> = given.map(|(i, a)| self.val(a, changed(self, i))).collect();
                 if let ExprKind::Op(made, _) = &args[0].kind
                     && (made.starts_with("fn.") || made.starts_with("cmp."))
                 {
@@ -6297,6 +6318,22 @@ impl Gen<'_> {
             }
             "sys.exit" => out!("{}({})", self.exit(), self.prim(&args[0]).0),
             "sys.env" => Val { null: true, ..out!("std::env::var({}).ok()", self.text_of(&args[0])) },
+            "sys.known" => {
+                let asked = if let ExprKind::Str(s) = &args[0].kind { s.as_str() } else { "" };
+                if let Some(place) = super::library::known_place(e) {
+                    self.panics |= place.ends_with(".unwrap()");
+                    return out!("{place}.display().to_string()");
+                }
+                match asked {
+                    // The words that Java has for them.
+                    "os.name" => {
+                        let names = r#""linux" => "Linux", "macos" => "Mac OS X", "windows" => "Windows", name => name"#;
+                        let code = format!("match std::env::consts::OS {{ {names} }}");
+                        Val { mode: Mode::Ref, ..self.own_val(code, BLOCK, ty) }
+                    }
+                    _ => out!("{}", self.error(format!("the property {asked}"))),
+                }
+            }
             "sys.newline" => out!("\"\\n\""),
             crate::made::MADE => out!("()"),
             crate::made::PLACE => {

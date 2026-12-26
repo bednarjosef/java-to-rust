@@ -142,6 +142,8 @@ pub struct Local {
     pub fields: Option<HashMap<String, Local>>,
     /// The parameter it is.
     pub param: Option<usize>,
+    /// The parameter it is of a function that is a value, with the kind of that.
+    pub given: Option<(u32, usize)>,
     /// A parameter that its callers give away.
     pub owned: bool,
     /// It is a `usize`.
@@ -178,6 +180,7 @@ impl Local {
             parts: Vec::new(),
             fields: None,
             param: None,
+            given: None,
             owned: false,
             size: false,
             natural: false,
@@ -404,6 +407,8 @@ pub struct Gen<'a> {
     top: bool,
     /// Those statements.
     pre: String,
+    /// What comes after the statement, where something can.
+    post: Option<String>,
     /// The locals that the method reads, and how often it assigns each.
     reads: HashSet<String>,
     /// The functions that it calls: what a pattern names is not called the same.
@@ -477,12 +482,18 @@ pub fn snake(name: &str) -> String {
         "" => "unnamed".into(),
         "type" => "kind".into(),
         "move" => "mv".into(),
+        "in" => "input".into(),
+        "ref" => "reference".into(),
+        "match" => "matched".into(),
+        "mod" => "module".into(),
+        "fn" => "function".into(),
+        "use" => "usage".into(),
         "self" => "this_".into(),
-        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn"
-        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "mut" | "pub" | "ref"
-        | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use" | "where"
-        | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
-        | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen" | "world" => format!("{out}_"),
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "for"
+        | "if" | "impl" | "let" | "loop" | "mut" | "pub" | "return" | "static" | "struct" | "super"
+        | "trait" | "true" | "unsafe" | "where" | "while" | "async" | "await" | "dyn" | "box" | "final"
+        | "macro" | "override" | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen"
+        | "world" => format!("{out}_"),
         _ if out.starts_with(|c: char| c.is_ascii_digit()) => format!("n{out}"),
         _ => out,
     }
@@ -492,6 +503,23 @@ pub fn snake(name: &str) -> String {
 fn words_of(ty: &str) -> String {
     let words = snake(&ty.replace(['<', '>', ',', ' ', '&', '\''], "_"));
     words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
+}
+
+/// The words for what the type variables of a class stand for: `StringInt` for `Table<Str,I32>`.
+pub fn arguments(name: &str) -> String {
+    let inside = name.split_once('<').map_or("", |x| x.1);
+    inside
+        .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
+        .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
+        .filter(|w| w.len() > 1 && *w != "Boxed")
+        .map(|w| match w {
+            "Str" => "String".to_string(),
+            "I32" => "Int".to_string(),
+            "I64" => "Long".to_string(),
+            "F64" => "Double".to_string(),
+            _ => camel(w),
+        })
+        .collect()
 }
 
 pub fn camel(name: &str) -> String {
@@ -632,6 +660,7 @@ impl<'a> Gen<'a> {
             beside: false,
             top: false,
             pre: String::new(),
+            post: None,
             reads: HashSet::new(),
             called: HashSet::new(),
             assignments: HashMap::new(),
@@ -690,24 +719,9 @@ impl<'a> Gen<'a> {
             let class = &self.p.classes[&family.name];
             let base = camel(&class.short);
             let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
-            let arguments = || -> String {
-                let inside = family.name.split_once('<').map_or("", |x| x.1);
-                inside
-                    .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
-                    .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
-                    .filter(|w| w.len() > 1 && *w != "Boxed")
-                    .map(|w| match w {
-                        "Str" => "String".to_string(),
-                        "I32" => "Int".to_string(),
-                        "I64" => "Long".to_string(),
-                        "F64" => "Double".to_string(),
-                        _ => camel(w),
-                    })
-                    .collect()
-            };
             let mut name = base.clone();
             if taken(&name) || used.contains_key(&name) {
-                name = format!("{base}{}", arguments());
+                name = format!("{base}{}", arguments(&family.name));
             }
             if taken(&name) || used.contains_key(&name) {
                 // The class around it tells two of the same name apart.
@@ -1083,16 +1097,13 @@ impl<'a> Gen<'a> {
         self.d.has(&Repair::Changing(self.f.root(t.node)))
     }
 
-    /// Whether functions of the type change what they are given in that place.
-    pub fn changes_given(&self, t: Ty, place: usize) -> bool {
-        self.d.has(&Repair::Changes(self.f.root(t.node), place))
-    }
-
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
-        let params: Vec<String> =
-            params.iter().enumerate().map(|(i, p)| self.param_ty(*p, self.changes_given(t, i))).collect();
+        let node = self.f.root(t.node);
+        let changed = |i| self.d.mutable_given.contains(&(node, i));
+        let changed: Vec<bool> = (0..params.len()).map(changed).collect();
+        let params: Vec<String> = params.iter().zip(changed).map(|(p, c)| self.param_ty(*p, c)).collect();
         let nothing = *self.f.shape(*ret) == Shape::Void;
         let ret = if nothing { "()".to_string() } else { self.ty(*ret) };
         let ret = if self.function_fails(self.f.root(t.node)) {

@@ -498,7 +498,7 @@ impl Casts<'_> {
         if let Some(n) = there {
             c = logic(given(make(of.ty.clone(), ExprKind::Local(n))), c);
         }
-        let text = make(Type::Str, ExprKind::Str("an object of another class".into()));
+        let text = make(Type::Str, ExprKind::Str(crate::failures::OTHER_CLASS.into()));
         let failure = Type::Class(class.to_string(), Vec::new());
         let error = make(failure, ExprKind::New { ctor: "library".into(), args: vec![text] });
         let throw = Stmt { line, kind: StmtKind::Throw(error) };
@@ -916,10 +916,26 @@ pub fn there(k: &ExprKind) -> bool {
     )
 }
 
-/// `x == null ? a : f(x)`: the way where there is one goes first.
+/// `x == null ? a : f(x)`: the way where there is one goes first. And of what is needed of a value that
+/// can be missing, the value is what has to be there.
 pub fn there_first(p: &mut Closed) {
     for m in p.methods.values_mut() {
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
+            let used = match &mut e.kind {
+                ExprKind::Op(name, args) if name == "non_null" || name.starts_with("num.to_") => {
+                    args.first_mut()
+                }
+                ExprKind::Field { obj, .. } => Some(&mut **obj),
+                ExprKind::Call { recv: Some(recv), .. } => Some(&mut **recv),
+                _ => None,
+            };
+            if let Some(used) = used
+                && let ExprKind::Op(map, of) = &mut used.kind
+                && map == "null.map"
+                && let Some(inside) = once(of)
+            {
+                *used = inside;
+            }
             if let ExprKind::Cond { c, t, e: other } = &mut e.kind
                 && let ExprKind::Binary { op: op @ BinOp::Eq, l, r } = &mut c.kind
                 && matches!(r.kind, ExprKind::Null)
@@ -1607,4 +1623,41 @@ fn prune(p: &mut Closed) {
         }
     }
     p.methods.retain(|k, m| kept.contains(k) || m.body.is_none());
+}
+
+/// What the function of a `null.map` makes of the value that it is given, where it only asks it once
+/// for something, before anything else is done.
+fn once(of: &mut [Expr]) -> Option<Expr> {
+    let [value, Expr { kind: ExprKind::Lambda { params, body, .. }, .. }] = of else { return None };
+    let ([param], [Stmt { kind: StmtKind::Return(Some(inside)), .. }]) = (&params[..], &mut body[..]) else {
+        return None;
+    };
+    let (line, ty) = (value.line, value.ty.clone());
+    let mut asked = Expr { id: 0, ty, line, kind: ExprKind::Op("non_null".into(), Vec::new()) };
+    if !stands(inside, &param.name, &mut asked) {
+        return None;
+    }
+    let mut out = take(inside);
+    let mut value = Some(take(value));
+    crate::ir::rewrite(&mut out, &mut |e| {
+        if let ExprKind::Op(name, args) = &mut e.kind
+            && name == "non_null"
+            && args.is_empty()
+        {
+            args.extend(value.take());
+        }
+    });
+    Some(out)
+}
+
+/// Puts `with` in the place of the local, where `e` only asks it for something.
+fn stands(e: &mut Expr, local: &str, with: &mut Expr) -> bool {
+    match &mut e.kind {
+        ExprKind::Field { obj, .. } => return stands(obj, local, with),
+        ExprKind::Cast(of) => return stands(of, local, with),
+        ExprKind::Local(n) if n == local => {}
+        _ => return false,
+    }
+    std::mem::swap(e, with);
+    true
 }

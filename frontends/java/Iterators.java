@@ -5,13 +5,14 @@ import com.sun.tools.javac.tree.TreeInfo;
 import java.util.*;
 
 /**
- * The iterators of a program that has some of its own beside the library's. Core knows the library's
- * as places in what they go through, which no variable can hold beside an object of the program.
+ * The iterators of a program that has some of its own beside the library's, or hands them on. Core
+ * knows the library's as places in what they go through, which no variable can hold beside an object
+ * of the program.
  *
  * <p>An anonymous {@code Iterator} that only asks another one, so that nothing can be removed through
- * it, is that iterator. If the program has others still, a variable that is only asked for the next
- * element keeps the library's iterator, and one that goes elsewhere is a {@code ListWalk}, a class
- * in {@code library}.
+ * it, is that iterator. If the program has others still, or hands iterators on, a variable that is
+ * only asked for the next element keeps the library's iterator, and one that goes elsewhere is a
+ * {@code ListWalk}, a class in {@code library}.
  */
 final class Iterators {
     private static final String WALK = Library.PREFIX + "java.util.ListWalk";
@@ -29,6 +30,14 @@ final class Iterators {
                     public void visitClassDef(JCClassDecl c) {
                         own[0] |= c.implementing.stream().anyMatch(Iterators::isIterator);
                         super.visitClassDef(c);
+                    }
+
+                    @Override
+                    public void visitMethodDef(JCMethodDecl m) {
+                        // What `iterator` gives is mostly the one of a list that the object has.
+                        own[0] |= m.restype != null && isIterator(m.restype) && !m.name.contentEquals("iterator")
+                                || m.params.stream().anyMatch(p -> isIterator(p.vartype));
+                        super.visitMethodDef(m);
                     }
 
                     @Override
@@ -95,6 +104,11 @@ final class Iterators {
             JCExpression items = calls(m, "iterator");
             if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))) {
                 result = walk("of", items);
+            } else if (m.args.isEmpty() && m.meth instanceof JCFieldAccess of && of.name.contentEquals("emptyIterator")
+                    && of.selected.toString().endsWith("Collections")) {
+                var tree = JavaFrontend.maker.at(m.pos);
+                result = walk("of", tree.Apply(com.sun.tools.javac.util.List.nil(), Library.qualified(tree, "java.util.List.of", m.pos),
+                        com.sun.tools.javac.util.List.nil()));
             }
         }
     }

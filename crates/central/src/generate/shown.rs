@@ -3,6 +3,7 @@
 
 use super::bindings::closed;
 use super::expr::mentions;
+use super::text::with_braces;
 
 /// The body of a `fmt` without the texts that it builds, if it only adds to each and then writes it.
 pub fn straight(body: &str) -> Option<String> {
@@ -116,13 +117,12 @@ fn piece(line: &str) -> Option<(String, &str)> {
         }
         return Some((given[..at].to_string(), given[at + 1..].trim_start_matches(", ")));
     }
-    let escaped = |s: &str| s.replace('{', "{{").replace('}', "}}");
     if let Some(c) = line.strip_prefix("f.write_char('").and_then(|l| l.strip_suffix("')?;")) {
         let c = c.replace("\\'", "'").replace('"', "\\\"");
-        return Some((escaped(&c), ""));
+        return Some((with_braces(&c), ""));
     }
     let s = line.strip_prefix("f.write_str(\"").and_then(|l| l.strip_suffix("\")?;"))?;
-    (!s.contains("\\u{")).then(|| (escaped(s), ""))
+    Some((with_braces(s), ""))
 }
 
 /// Statements next to each other that write become one, where that is short, and the last one gives

@@ -43,6 +43,9 @@ pub struct Closed {
     pub lone: BTreeSet<String>,
     /// The fields that a class has from an object that was a part of its own: where that had them.
     pub joined: BTreeMap<(String, String), (String, String)>,
+    /// The parameters whose arrays have to be kept in the same way as those that they are given,
+    /// though the methods only look at them.
+    pub tied: BTreeSet<(MethodKey, usize)>,
     /// How many places held each such object.
     pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.
@@ -252,6 +255,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.name_objects();
     s.out.settle();
     s.complete()?;
+    crate::any_kind::refuse(&mut s.out);
     crate::titles::title(&mut s.out);
     s.inline_accessors();
     s.order_statics();
@@ -686,6 +690,72 @@ impl<'a> Specializer<'a> {
         });
     }
 
+    /// The static `e` that is asked for as the type: `(List<A>) EMPTY`, where that is a `List<Object>`.
+    /// Each kind has a static of its own, with an object of that kind.
+    fn of_its_kind(&mut self, e: &Expr, ty: &Type) -> Option<Expr> {
+        let (class, name) = crate::any_kind::named(e)?;
+        let Type::Class(to, _) = ty else { return None };
+        let (kind, args) = self.out.kinds.get(to).filter(|k| !k.1.is_empty())?.clone();
+        if args.iter().any(Type::vague) {
+            return None;
+        }
+        let f =
+            self.source.get(class)?.fields.iter().find(|f| f.is_static && f.is_final && f.name == name)?;
+        let init = f.init.as_ref()?;
+        let (ExprKind::New { ctor, args: given }, Type::Class(made, held)) = (&init.kind, &init.ty) else {
+            return None;
+        };
+        let of = *self.source.get(made.as_str())?;
+        let vars: Vec<Type> = of.params.iter().cloned().map(Type::Var).collect();
+        let shown = self.args_above(made, vars.clone(), &kind)?;
+        // What the class has to be a kind of to be one of these.
+        let mut subst = Subst::new();
+        for (said, own) in shown.iter().zip(&args) {
+            match said {
+                Type::Var(v) => {
+                    if subst.insert(v.clone(), own.clone()).is_some_and(|other| other != *own) {
+                        return None;
+                    }
+                }
+                said if self.ty(said, &Subst::new()) == *own => {}
+                _ => return None,
+            }
+        }
+        let own: Vec<Type> = held.iter().map(|t| self.ty(t, &Subst::new())).collect();
+        if vars.iter().enumerate().all(|(i, v)| own.get(i).unwrap_or(&Type::Any) == &self.ty(v, &subst)) {
+            return None;
+        }
+        let ctor = of.methods.iter().find(|m| m.name == *ctor)?;
+        let vague = |t: &Type| crate::any_kind::with(t, &of.params, &vec![Type::Any; vars.len()]) != *t;
+        if ctor.params.iter().zip(given).any(|(q, a)| vague(&q.ty) && !matches!(a.kind, ExprKind::Null)) {
+            return None;
+        }
+        let class = self.class(class, &[]);
+        let name = key(name, &args);
+        if self.statics.insert((class.clone(), name.clone())) {
+            self.statics_of(&class);
+            let init = Expr { ty: Type::Class(made.clone(), vars), ..init.clone() };
+            let init = Some(self.expr(&init, &subst, &class));
+            let (class, name) = (class.clone(), name.clone());
+            self.out.statics.push(Static { class, name, ty: ty.clone(), init, is_final: true });
+        }
+        self.next += 1;
+        Some(Expr { id: self.next, ty: ty.clone(), line: e.line, kind: ExprKind::Static { class, name } })
+    }
+
+    /// What a class with these for its type variables has for those of one above it.
+    fn args_above(&self, class: &str, args: Vec<Type>, above: &str) -> Option<Vec<Type>> {
+        if class == above {
+            return Some(args);
+        }
+        let c = self.source.get(class)?;
+        c.supers.iter().find_map(|s| {
+            let Type::Class(n, own) = s else { return None };
+            let own = own.iter().map(|t| crate::any_kind::with(t, &c.params, &args)).collect();
+            self.args_above(n, own, above)
+        })
+    }
+
     fn method(&mut self, class: &str, method: &str, targs: &[Type]) -> Result<(), String> {
         let Some(m) = self.method_of(class, method) else {
             return Ok(());
@@ -1038,6 +1108,9 @@ impl<'a> Specializer<'a> {
             ExprKind::Logic { and, l, r } => ExprKind::Logic { and: *and, l: b(self, l), r: b(self, r) },
             ExprKind::Cond { c, t, e } => ExprKind::Cond { c: b(self, c), t: b(self, t), e: b(self, e) },
             ExprKind::Cast(e) => {
+                if let Some(own) = self.of_its_kind(e, &ty) {
+                    return own;
+                }
                 let e = b(self, e);
                 ty = known(ty, &e.ty);
                 ExprKind::Cast(e)
@@ -1089,7 +1162,7 @@ impl<'a> Specializer<'a> {
                     },
                     None => self.class(owner, &[]),
                 };
-                if ty == Type::Any
+                if hollow(&ty)
                     && let Some(m) = self.method_of(&on, method)
                     && let Some((_, held)) = self.origin.get(&on)
                 {
@@ -1482,7 +1555,12 @@ impl<'a> Specializer<'a> {
         }
         for (class, own) in &mut of {
             let fields = &self.source[self.origin[*class].0].fields;
-            own.sort_by_key(|i| fields.iter().position(|f| f.is_static && f.name == p.statics[*i].name));
+            own.sort_by_key(|i| {
+                // One for each kind of a class stands where the source has one for all.
+                let name = &p.statics[*i].name;
+                let name = name.split('<').next().filter(|n| !n.is_empty()).unwrap_or(name);
+                fields.iter().position(|f| f.is_static && f.name == name)
+            });
         }
         fn visit<'a>(
             class: &'a str,

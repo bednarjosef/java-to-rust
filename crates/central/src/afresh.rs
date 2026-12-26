@@ -94,15 +94,14 @@ impl Links {
         objects.extend(moved(&old.placed, &new.placed));
         let functions = new.fn_world.iter().filter(|(k, n)| old.fn_world.get(*k) != Some(n));
         let mut kinds: Vec<u32> = functions.map(|(k, _)| *k).collect();
+        kinds.extend(moved(&old.mutable_given, &new.mutable_given).map(|(k, _)| *k));
         // What only matters where it is, and what those who call it have to know, too.
         let mut here: HashSet<&MethodKey> = HashSet::new();
         let mut around: HashSet<&MethodKey> = HashSet::new();
         for r in moved(&old.repairs, &new.repairs) {
             match r {
                 Repair::Level(c, _) | Repair::Parts(c) | Repair::Pool(c) => objects.push(c),
-                Repair::PoolNode(kind) | Repair::Changing(kind) | Repair::Changes(kind, _) => {
-                    kinds.push(*kind)
-                }
+                Repair::PoolNode(kind) | Repair::Changing(kind) => kinds.push(*kind),
                 Repair::Clone(id)
                 | Repair::Lift(id)
                 | Repair::ByIndex(id)
