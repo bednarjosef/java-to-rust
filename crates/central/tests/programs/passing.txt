@@ -590,6 +590,7 @@ whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
 whole-program/ClosedForNothing
+whole-program/CollectedOwn
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents

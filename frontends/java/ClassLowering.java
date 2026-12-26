@@ -513,22 +513,30 @@ final class ClassLowering {
         return out;
     }
 
-    /** A collector into a list of the program, which {@code supplier} makes: it is given all of a list at once. */
+    /**
+     * A collector into a list of the program, which {@code supplier} makes: it is given all of a list at once. Another
+     * collection of the program gets one after another.
+     */
     private String gathered(Type collector, String supplier, JCTree at) {
         Type list = collector.getTypeArguments().last();
         Type base = listed(list);
-        if (special(list).stream().anyMatch(n -> n.startsWith("add"))) {
+        if (base != null && special(list).stream().anyMatch(n -> n.startsWith("add"))) {
             return unsupported(at, "a collector into a list that adds in a way of its own");
         }
         String into = fresh("list");
         String items = fresh("items");
-        String of = Json.tuple("List", type(collector.getTypeArguments().head));
-        MethodSymbol addAll = added(base.tsym);
-        String filled = invoke(at, addAll, JavaFrontend.types.memberType(list, addAll), expr(type(list), at, Json.tuple("Local", Json.string(into))),
-                list, null, List.of(expr(of, at, Json.tuple("Local", Json.string(items)))), null, JavaFrontend.symbols.booleanType, false);
+        Type element = collector.getTypeArguments().head;
+        String of = Json.tuple("List", type(element));
+        MethodSymbol add = base != null ? added(base.tsym) : member(this.all.collected(list).tsym, "add");
+        String all = expr(of, at, Json.tuple("Local", Json.string(items)));
+        String item = fresh("item");
+        String given = base != null ? all : expr(type(element), at, Json.tuple("Local", Json.string(item)));
+        String filled = stmt(at, Json.tuple("Expr", invoke(at, add, JavaFrontend.types.memberType(list, add),
+                expr(type(list), at, Json.tuple("Local", Json.string(into))), list, null, List.of(given), null, JavaFrontend.symbols.booleanType, false)));
         List<String> body = List.of(
                 stmt(at, Json.node("Let", "name", Json.string(into), "ty", type(list), "init", op(type(list), at, "call", List.of(supplier)))),
-                stmt(at, Json.tuple("Expr", filled)),
+                base != null ? filled : stmt(at, Json.node("Each", "label", "null", "name", Json.string(item), "ty", type(element), "over", all,
+                        "body", Json.list(List.of(filled)))),
                 stmt(at, Json.tuple("Return", expr(type(list), at, Json.tuple("Local", Json.string(into))))));
         String then = expr(Json.tuple("Fn", Json.list(List.of(of)), type(list)), at, Json.node("Lambda", "params",
                 Json.list(List.of(Json.object("name", Json.string(items), "ty", of))), "body", Json.list(body)));
@@ -1998,7 +2006,8 @@ final class ClassLowering {
         if (receiver != null) {
             with.add(operation.equals("for_each") || operation.equals("iter") ? snapshot(receiver, siteType, at) : receiver);
         }
-        if (operation.equals("into.collection") && result.getTypeArguments().size() == 3 && listed(result.getTypeArguments().last()) != null) {
+        if (operation.equals("into.collection") && result.getTypeArguments().size() == 3
+                && (listed(result.getTypeArguments().last()) != null || all.collected(result.getTypeArguments().last()) != null)) {
             return gathered(result, args.getFirst(), at);
         }
         with.addAll(demanded(operation, args, given, with.size()));

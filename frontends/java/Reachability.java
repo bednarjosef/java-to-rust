@@ -732,6 +732,9 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 // What collects into a list of the program fills it.
                 call(ClassLowering.added(list), false);
             }
+            if (m.name.contentEquals("toCollection") && JavaFrontend.elements.getTypeElement(ClassLowering.COLLECTION) instanceof ClassSymbol base) {
+                call(ClassLowering.member(base, "add"), false);
+            }
         }
     }
 
