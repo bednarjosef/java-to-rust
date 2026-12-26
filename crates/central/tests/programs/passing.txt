@@ -76,6 +76,7 @@ features/ClassNumberTests
 features/CloneCloneable
 features/ClosureDefaultMethods
 features/ClosureForms
+features/CodePointReader
 features/ComparableImpl
 features/ComparedWithItself
 features/CompoundAssignIndexedByLength
@@ -251,6 +252,7 @@ features/Methods
 features/MinCursorLeft
 features/MixedImplementors
 features/NamedPlaces
+features/NamesInText
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter
 features/NarrowingCasts

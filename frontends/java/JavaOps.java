@@ -163,7 +163,9 @@ final class JavaOps {
             isWhitespace/1=char.is_space isUpperCase/1=char.is_upper isLowerCase/1=char.is_lower
             toUpperCase/1=char.upper toLowerCase/1=char.lower getNumericValue/1=char.number toString/1=text
             valueOf/1=same_value compare/2=compare charValue/0=same_value isAlphabetic/1=char.is_letter hashCode/1=hash
-            codePointAt/2=str.char_at toChars/1=char.alone isSpaceChar/1=char.is_space digit/2=char.digit forDigit/2=char.from_digit""");
+            codePointAt/2=str.char_at toChars/1=char.alone isSpaceChar/1=char.is_space
+            isJavaIdentifierStart/1=char.starts_name isUnicodeIdentifierStart/1=char.starts_name
+            isJavaIdentifierPart/1=char.is_in_name isIdentifierIgnorable/1=char.is_unseen isBmpCodePoint/1=char.is_basic digit/2=char.digit forDigit/2=char.from_digit""");
         ops("java.lang.Integer java.lang.Long java.lang.Short java.lang.Byte java.lang.Double java.lang.Float java.lang.Boolean", """
             compare/2=compare compareTo/1=compare toString/1=text valueOf/1=same_value hashCode/1=hash
             intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32

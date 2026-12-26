@@ -24,6 +24,7 @@ mod asked;
 mod begun;
 mod bounds;
 mod built;
+mod characters;
 mod chosen;
 mod collections;
 mod constants;
@@ -372,6 +373,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     // With functions for the objects that are no more than that, if all of the program works out so.

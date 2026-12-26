@@ -1104,6 +1104,10 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             _ => None,
         },
+        ExprKind::Op(name, args) if name == "char.of_code" && e.ty == Type::Char => match &mut args[0].kind {
+            ExprKind::Cast(c) if c.ty == Type::Char => Some(take(c).kind),
+            _ => None,
+        },
         // The character of the number of a character.
         ExprKind::Cast(of)
             if e.ty == Type::Char

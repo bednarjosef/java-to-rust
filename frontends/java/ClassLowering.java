@@ -1551,11 +1551,13 @@ final class ClassLowering {
         if (name.equals("appendCodePoint") || name.equals("toChars") || name.equals("toString") && owner.type.tsym
                 == JavaFrontend.types.boxedClass(character) && sym.isStatic()) {
             // The number of a character stands for the character.
-            with.add(convert(with.removeLast(), sym.type.getParameterTypes().head, character, at));
+            Type from = sym.type.getParameterTypes().head;
+            with.add(from.hasTag(TypeTag.INT) ? op(character, at, "char.of_code", List.of(with.removeLast()))
+                    : convert(with.removeLast(), from, character, at));
             return name.equals("toChars") ? expr(type(result), at, Json.tuple("Items", Json.list(with))) : op(result, at, operation, with);
         }
         if (operation.startsWith("char.") && sym.type.getParameterTypes().head.hasTag(TypeTag.INT) && !operation.equals("char.from_digit")) {
-            with.set(0, convert(with.getFirst(), code, character, at));
+            with.set(0, op(character, at, "char.of_code", List.of(with.getFirst())));
             return result.hasTag(TypeTag.INT) && sym.type.getParameterTypes().size() == 1 && !operation.equals("char.number")
                     ? convert(op(character, at, operation, with), character, code, at) : op(result, at, operation, with);
         }
@@ -1567,6 +1569,58 @@ final class ClassLowering {
             with.add(literal(1, sym.type.getParameterTypes().head, at));
         }
         return chain(result, at, operation, with);
+    }
+
+    /** Whether the statement goes somewhere else at its end. */
+    private static boolean ends(JCStatement s) {
+        return switch (s) {
+            case JCBlock b -> !b.stats.isEmpty() && ends(b.stats.last());
+            case JCReturn r -> true;
+            case JCThrow t -> true;
+            case JCBreak b -> true;
+            case JCContinue c -> true;
+            default -> false;
+        };
+    }
+
+    /** What the condition always is, as no character here is half of a pair, or null. */
+    private Boolean certain(JCExpression e) {
+        return switch (TreeInfo.skipParens(e)) {
+            case JCUnary u when u.hasTag(JCTree.Tag.NOT) -> certain(u.arg) instanceof Boolean b ? !b : null;
+            case JCBinary b when b.hasTag(JCTree.Tag.AND) || b.hasTag(JCTree.Tag.OR) -> {
+                boolean decides = b.hasTag(JCTree.Tag.OR);
+                Boolean left = certain(b.lhs);
+                Boolean right = certain(b.rhs);
+                yield left != null && left == decides || right != null && right == decides && looks(b.lhs) ? Boolean.valueOf(decides)
+                        : left != null && right != null ? Boolean.valueOf(!decides) : null;
+            }
+            case JCMethodInvocation m when TreeInfo.symbol(m.meth) instanceof MethodSymbol s && !all.classes.containsKey(s.owner)
+                    && s.owner.type.tsym == JavaFrontend.types.boxedClass(JavaFrontend.symbols.charType)
+                    && HALVES.contains(s.name.toString()) && m.args.stream().allMatch(this::looks) -> false;
+            default -> null;
+        };
+    }
+
+    private static final Set<String> HALVES = Set.of("isSurrogate", "isHighSurrogate", "isLowSurrogate", "isSurrogatePair");
+
+    /** The methods that only look at things, and those that do more. */
+    private final Map<MethodSymbol, Boolean> looking = new HashMap<>();
+
+    /** Whether a call of the method, whichever of the program's own it is, only looks at things. */
+    private boolean looks(MethodSymbol m) {
+        Boolean known = looking.putIfAbsent(m, false);
+        if (known != null) {
+            return known;
+        }
+        boolean out = true;
+        for (MethodSymbol o : all.reached.methods) {
+            if (o == m || o.name == m.name && o.owner instanceof ClassSymbol c && o.overrides(m, c, JavaFrontend.types, false)) {
+                out &= all.reached.declaration(o) instanceof JCMethodDecl d && d.body != null
+                        && d.body.stats.size() == 1 && d.body.stats.head instanceof JCReturn r && r.expr != null && looks(r.expr);
+            }
+        }
+        looking.put(m, out);
+        return out;
     }
 
     /** Whether computing the value only looks at things. */
@@ -1596,6 +1650,10 @@ final class ClassLowering {
 
             @Override
             public void visitApply(JCMethodInvocation tree) {
+                if (TreeInfo.symbol(tree.meth) instanceof MethodSymbol m && all.classes.containsKey(m.owner) && looks(m)) {
+                    super.visitApply(tree);
+                    return;
+                }
                 acts[0] |= !Set.of("charAt", "codePointAt", "length", "get", "size").contains(TreeInfo.name(tree.meth).toString())
                         || all.classes.containsKey(TreeInfo.symbol(tree.meth).owner);
                 super.visitApply(tree);
@@ -2029,6 +2087,11 @@ final class ClassLowering {
     List<String> statements(List<? extends JCStatement> body) {
         List<String> out = new ArrayList<>();
         for (JCStatement s : body) {
+            if (s instanceof JCIf i && i.elsepart == null && Boolean.TRUE.equals(certain(i.cond)) && ends(i.thenpart)) {
+                // Nothing comes to what follows.
+                out.addAll(statements(i.thenpart instanceof JCBlock b ? b.stats : List.of(i.thenpart)));
+                return out;
+            }
             List<String> outer = before;
             before = new ArrayList<>();
             here = s;
@@ -2116,6 +2179,10 @@ final class ClassLowering {
                 return stmt(v, Json.node("Let", "name", Json.string(declare(v.sym)), "ty", type(v.type), "init", init));
             }
             case JCIf i:
+                if (certain(i.cond) instanceof Boolean yes) {
+                    List<String> then = yes ? body(i.thenpart) : body(i.elsepart);
+                    return stmt(i, Json.tuple("Block", Json.list(then)));
+                }
                 return stmt(i, Json.node("If", "c", value(TreeInfo.skipParens(i.cond)), "t", Json.list(body(i.thenpart)), "e",
                         Json.list(body(i.elsepart))));
             case JCWhileLoop w: {

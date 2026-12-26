@@ -2383,7 +2383,7 @@ impl Gen<'_> {
         self.own_val(code, prec, ty)
     }
 
-    /// The character with the number, which `e` works out. Java takes the lowest 16 bits of it.
+    /// The character with the number, which `e` works out: its lowest 16 bits.
     pub fn char_from(&mut self, e: Option<&Expr>, (code, prec): (String, u8)) -> (String, u8) {
         let is_char = |e: &Expr| matches!(&e.kind, ExprKind::Cast(c) if c.ty == Type::Char);
         let most = e.and_then(|e| self.most(e));
@@ -2397,6 +2397,32 @@ impl Gen<'_> {
         };
         let cut = if most.is_some_and(|n| n < 0xd800) || e.is_some_and(near) { "" } else { "u16 as " };
         (format!("char::from_u32({code} as {cut}u32).unwrap()"), ATOM)
+    }
+
+    /// The test of a character by a number that may be none of one.
+    pub fn test_of_code(&mut self, name: &str, args: &[Expr]) -> Option<String> {
+        let [Expr { kind: ExprKind::Op(of, n), .. }] = args else { return None };
+        if of != "char.of_code" || matches!(n[0].kind, ExprKind::Int(_)) {
+            return None;
+        }
+        let wide = self.f.wide(self.f.of(&args[0]));
+        let test = match name {
+            "char.is_digit" => "|c| c.is_ascii_digit()",
+            "char.is_letter" => "char::is_alphabetic",
+            "char.is_letter_or_digit" => "char::is_alphanumeric",
+            "char.is_space" if wide => {
+                self.helpers.insert("is_space");
+                "is_space"
+            }
+            "char.is_space" => "char::is_whitespace",
+            "char.is_upper" => "char::is_uppercase",
+            "char.is_lower" => "char::is_lowercase",
+            "char.starts_name" => "|c| c.is_alphabetic() || c == '_' || c == '$'",
+            "char.is_in_name" => "|c| c.is_alphanumeric() || c == '_' || c == '$'",
+            _ => return None,
+        };
+        let n = self.prim(&n[0]);
+        Some(format!("char::from_u32({} as u32).is_some_and({test})", tight(&n.0, n.1, AS)))
     }
 
     /// `x == null ? d : x` is `x.unwrap_or(d)`.
