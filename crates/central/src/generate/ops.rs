@@ -104,6 +104,20 @@ fn reaches(code: &str, b: &str) -> bool {
 impl Gen<'_> {
     // ---- lengths and texts
 
+    /// So many milliseconds, as a `Duration`.
+    fn milliseconds(&mut self, e: &Expr) -> String {
+        let own = self.p.classes.keys().any(|c| crate::simplify::simple(c) == "Duration");
+        let of = if own { "std::time::" } else { "" };
+        let time = match unboxed(e).kind {
+            ExprKind::Int(n) => n.to_string(),
+            _ => {
+                let v = self.prim(e);
+                format!("{} as u64", tight(&v.0, v.1, AS))
+            }
+        };
+        format!("{of}Duration::from_millis({time})")
+    }
+
     /// How many elements or characters, as a `usize`.
     pub fn length(&mut self, _name: &str, e: &Expr) -> String {
         if let ExprKind::Op(name, args) = &e.kind
@@ -6529,8 +6543,15 @@ impl Gen<'_> {
                 self.helpers.insert("clock");
                 out!("{}()", if name == "time.nanos" { "nanos" } else { "millis" })
             }
+            "time.yield" => out!("thread::yield_now()"),
+            "time.spin" => out!("std::hint::spin_loop()"),
+            "sys.cores" => {
+                let cores = "thread::available_parallelism().map_or(1, |n| n.get()) as i32";
+                self.own_val(cores.to_string(), AS, ty)
+            }
             "time.sleep" => {
-                out!("std::thread::sleep(std::time::Duration::from_millis({} as u64))", self.prim(&args[0]).0)
+                let time = self.milliseconds(&args[0]);
+                out!("thread::sleep({time})")
             }
             crate::guards::NEW => {
                 let value = self.own(&args[0], self.f.arg(ty, 0));
@@ -6576,8 +6597,8 @@ impl Gen<'_> {
                 match args.get(2) {
                     None => out!("{guard} = {condvar}.wait({guard}).unwrap()"),
                     Some(time) => {
-                        let time = format!("Duration::from_millis({} as u64)", self.prim(time).0);
-                        out!("{guard} = {condvar}.wait_timeout({guard}, std::time::{time}).unwrap().0")
+                        let time = self.milliseconds(time);
+                        out!("{guard} = {condvar}.wait_timeout({guard}, {time}).unwrap().0")
                     }
                 }
             }

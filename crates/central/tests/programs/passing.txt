@@ -262,6 +262,7 @@ features/InnerIterators
 features/InnerSubclassesElsewhere
 features/InnerSubclassesOfGenericClasses
 features/InnerSuperclassesWithExplicitOuters
+features/InsertedInArrays
 features/InstanceOf
 features/InstanceOfClassValues
 features/InstanceOfComparable
@@ -538,6 +539,7 @@ features/YieldThroughFinally
 porter/TablesThatShareRows
 projects/library
 projects/protected_accessors
+threads/BoundedQueue
 threads/CachedBoxIdentity
 threads/ClosureFactoriesAcrossThreads
 threads/ClosureMethodsAcrossThreads
@@ -551,14 +553,21 @@ threads/LockObject
 threads/MainArgumentsThreads
 threads/MainOnlyStatics
 threads/MonitorsInSharedFamily
+threads/NamesOfWorkers
 threads/OperatorsAcrossThreads
+threads/ProducerConsumer
+threads/QueuesBetweenThreads
 threads/SharedArrayRaces
 threads/SharedArraySlices
 threads/SharedChain
 threads/SharedObjectsInText
 threads/StackObjectsKeptByAWorker
+threads/StaticSynchronized
 threads/SynchronizedCounter
 threads/ThreadedLoopBoundThroughBorrow
+threads/WaitingItsTurn
+threads/WaitsForAll
+threads/WorkersOnOneDepot
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/ActionsOfKinds
@@ -570,6 +579,7 @@ whole-program/AnythingToGoOver
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayFromOwn
 whole-program/ArrayVariants
+whole-program/ArraysAsLists
 whole-program/ArraysFromTheirNumbers
 whole-program/ArraysInStretches
 whole-program/ArraysOfNullFields
@@ -835,6 +845,7 @@ whole-program/OrderInTexts
 whole-program/OrderKept
 whole-program/OrdersAndGroups
 whole-program/OrdersOfFields
+whole-program/OrdersOfTheirOwn
 whole-program/OrdersWithClasses
 whole-program/OrdersWithRuns
 whole-program/OriginOfAnyKind

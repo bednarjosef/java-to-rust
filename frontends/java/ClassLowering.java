@@ -1510,6 +1510,10 @@ final class ClassLowering {
                 && TreeInfo.name(c.meth).contentEquals("currentThread")) {
             return op("\"Str\"", m, "thread.name", List.of());
         }
+        if (sym.name.contentEquals("availableProcessors") && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
+                && TreeInfo.name(c.meth).contentEquals("getRuntime")) {
+            return op("\"I32\"", m, "sys.cores", List.of());
+        }
         if (sym.name.contentEquals("interrupt") && isThread(sym.owner.type) && site != null && TreeInfo.skipParens(site) instanceof JCMethodInvocation c
                 && TreeInfo.name(c.meth).contentEquals("currentThread")) {
             // It asks itself to stop where it stops already.
