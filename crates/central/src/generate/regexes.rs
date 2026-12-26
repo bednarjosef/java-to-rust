@@ -86,8 +86,9 @@ fn property(name: &str, not: bool, class: bool) -> Option<String> {
     let posix = match name {
         "Alpha" | "Lower" | "Upper" | "Digit" | "Alnum" | "Punct" | "Graph" | "Print" | "Blank" | "Cntrl"
         | "XDigit" | "Space" => name.to_ascii_lowercase(),
-        "L" | "Lu" | "Ll" | "Lt" | "Lm" | "Lo" | "N" | "Nd" | "P" | "S" | "Z" | "Zs" | "M" | "Mn" | "Sc"
-        | "Sm" => {
+        "L" | "Lu" | "Ll" | "Lt" | "Lm" | "Lo" | "M" | "Mn" | "Mc" | "Me" | "N" | "Nd" | "Nl" | "No"
+        | "P" | "Pc" | "Pd" | "Ps" | "Pe" | "Pi" | "Pf" | "Po" | "S" | "Sm" | "Sc" | "Sk" | "So" | "Z"
+        | "Zs" | "Zl" | "Zp" | "Cc" | "Cf" => {
             return Some(format!(
                 "\\{}{}",
                 if not { 'P' } else { 'p' },
@@ -100,6 +101,7 @@ fn property(name: &str, not: bool, class: bool) -> Option<String> {
                 "Uppercase" => "Uppercase",
                 "Lowercase" => "Lowercase",
                 "White_Space" => "White_Space",
+                "Join_Control" => "Join_Control",
                 "Digit" => "Nd",
                 "Punctuation" => "P",
                 "Latin" => "Latin",
@@ -113,6 +115,33 @@ fn property(name: &str, not: bool, class: bool) -> Option<String> {
     };
     let bare = format!("[:{}{posix}:]", if not { "^" } else { "" });
     Some(if class { bare } else { format!("[{bare}]") })
+}
+
+/// The names of kinds of characters in the written parts of a pattern that the program puts together.
+fn named(text: &Expr) -> Expr {
+    let mut text = text.clone();
+    let parts = match &mut text.kind {
+        ExprKind::Concat(parts) => &mut parts[..],
+        ExprKind::Op(op, args) if op == "str.format" => match &mut args[0].kind {
+            ExprKind::Concat(parts) => &mut parts[..],
+            _ => &mut args[..1],
+        },
+        _ => return text,
+    };
+    for part in parts {
+        let ExprKind::Str(written) = &mut part.kind else { continue };
+        let mut out = String::new();
+        let mut rest = written.as_str();
+        while let Some((at, end)) = rest.find("\\p{").and_then(|at| Some((at, at + rest[at..].find('}')?))) {
+            out.push_str(&rest[..at]);
+            let kind = property(&rest[at + 3..end], false, true).filter(|p| p.starts_with('\\'));
+            out.push_str(kind.as_deref().unwrap_or(&rest[at..=end]));
+            rest = &rest[end + 1..];
+        }
+        out.push_str(rest);
+        *written = out;
+    }
+    text
 }
 
 /// The text as it is, where marks would hide what it says: `r"\d+"`.
@@ -139,7 +168,7 @@ impl Gen<'_> {
                 _ => self.error(format!("the pattern {s:?}")),
             };
         }
-        let text = self.text_of(text);
+        let text = self.text_of(&named(text));
         format!("Regex::new({text}).unwrap()")
     }
 
@@ -209,7 +238,7 @@ impl Gen<'_> {
             let code = if name == "regex.new" {
                 self.made_regex(&args[0], wide)
             } else {
-                let text = self.text_of(&args[0]);
+                let text = self.text_of(&named(&args[0]));
                 let class = self.failure_class("Pattern");
                 match self.fate(&class, false) {
                     super::exceptions::Fate::End => {
@@ -242,15 +271,13 @@ impl Gen<'_> {
                     ExprKind::Op(of, x) if of == "regex.as_it_is" => {
                         format!("regex::NoExpand({})", self.text_of(&x[0]))
                     }
-                    ExprKind::Str(_) => self.text_of(&args[2]),
                     ExprKind::Lambda { .. } => {
                         let found = self.f.arg(self.f.of(&args[2]), 0);
                         let (p, body) = self.inline(&args[2], &[(found, Mode::Ref)], false, Inline::Own);
                         format!("|{p}: &Captures| {}", body.code)
                     }
-                    _ => {
-                        self.error("a replacement that is not written out, which can name parts of the match")
-                    }
+                    // `$1` names a part of the match in one that the program computes, too.
+                    _ => self.text_of(&args[2]),
                 };
                 own(self, format!("{on}.{how}({s}, {new}).into_owned()"))
             }

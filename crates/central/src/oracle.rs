@@ -1867,7 +1867,7 @@ pub fn format(text: &str) -> String {
     let mut text = formatted(text);
     // What stood in a line that is too long can have others in it that are.
     for _ in 0..3 {
-        let Some(open) = opened(&text) else { break };
+        let Some(open) = opened(&text).or_else(|| lifted(&text)) else { break };
         text = formatted(&open);
     }
     crate::tightened(&text)
@@ -1896,6 +1896,63 @@ fn opened(text: &str) -> Option<String> {
     }
     out.push_str(&text[done..]);
     (done > 0).then_some(out)
+}
+
+/// The text in which a long text in quotes that is one of several things in a line has a name of its
+/// own before that: `let number = r"^((-\s*)?[0-9]+..";`. rustfmt leaves the whole line as it is, too.
+fn lifted(text: &str) -> Option<String> {
+    let lines: Vec<(usize, &str)> = crate::pieces::lines(text).collect();
+    let mut out = String::new();
+    let mut done = 0;
+    for (i, &(at, line)) in lines.iter().enumerate() {
+        // It is a statement of its own.
+        let before = lines[..i].last().map_or("", |l| l.1.trim_end());
+        if line.trim_end().len() <= WIDTH
+            || line.trim_end().ends_with(',')
+            || !before.ends_with([';', '{', '}'])
+            || before.trim_start().starts_with("match ")
+        {
+            continue;
+        }
+        let mut names: Vec<String> = Vec::new();
+        let (mut lets, mut rest, mut left) = (String::new(), String::new(), line);
+        let bare = line.trim_start().len();
+        let indent = &line[..line.len() - bare];
+        while let Some((from, to)) = crate::pieces::quoted(left) {
+            let (head, said) = (&left[..from], &left[from..to]);
+            let name = field_before(head).filter(|_| said.len() > SHORT && bare > said.len() + SHORT);
+            let name =
+                name.filter(|n| !names.contains(n) && !crate::generate::mentions(text, &format!("let {n}")));
+            rest.push_str(head);
+            match name {
+                Some(name) => {
+                    lets.push_str(&format!("{indent}let {name} = {said};\n"));
+                    rest.push_str(&name);
+                    names.push(name);
+                }
+                None => rest.push_str(said),
+            }
+            left = &left[to..];
+        }
+        if !names.is_empty() {
+            out.push_str(&text[done..at]);
+            out.push_str(&lets);
+            out.push_str(&rest);
+            out.push_str(left);
+            done = at + line.len();
+        }
+    }
+    out.push_str(&text[done..]);
+    (done > 0).then_some(out)
+}
+
+/// The field of an object that the code ends in the value of.
+fn field_before(code: &str) -> Option<String> {
+    let (before, _) = code.rsplit_once(": ")?;
+    let name: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    let name: String = name.chars().rev().collect();
+    let lead = before.strip_suffix(name.as_str())?;
+    (name.starts_with(|c: char| c.is_ascii_lowercase()) && lead.ends_with([' ', '{'])).then_some(name)
 }
 
 /// How long a line can be, and how long a pattern and its test can be in one.
@@ -1928,5 +1985,18 @@ mod tests {
         let good = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live]\n            .iter()\n            .filter(|&&entity| {\n                matches!(\n                    &self.entities[entity].kind,\n                    Kind::Tower(tower) if tower.placed_side == self.enemy\n                )\n            })\n            .count()\n    }\n}\n";
         assert_eq!(super::format(text), good);
         assert_eq!(super::format(good), good);
+    }
+
+    #[test]
+    fn a_long_text_among_other_things_has_a_name() {
+        let number = r#"r"^((-\s*)?[0-9]+(\.[0-9]+)?([eE]-?[0-9]+(\.[0-9]+)?)?|0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|NaN|Infinity)\b""#;
+        let text = format!(
+            "fn words() -> Words {{\n    Words {{ number: Regex::new({number}).unwrap(), comment: Regex::new(r\"^#.*\").unwrap(), depth: 0 }}\n}}\n"
+        );
+        let good = format!(
+            "fn words() -> Words {{\n    let number = {number};\n    Words {{ number: Regex::new(number).unwrap(), comment: Regex::new(r\"^#.*\").unwrap(), depth: 0 }}\n}}\n"
+        );
+        assert_eq!(super::format(&text), good);
+        assert_eq!(super::format(&good), good);
     }
 }
