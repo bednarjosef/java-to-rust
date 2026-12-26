@@ -61,16 +61,6 @@ pub fn matchers(p: &mut Closed) {
     if !any {
         return;
     }
-    let mut greedy = |e: &mut Expr| {
-        if let ExprKind::Op(name, args) = &mut e.kind
-            && name == "regex.new"
-            && let ExprKind::Str(text) = &mut args[0].kind
-        {
-            give_back(text);
-        }
-    };
-    p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|e| rewrite(e, &mut greedy));
-    p.methods.values_mut().filter_map(|m| m.body.as_mut()).for_each(|b| rewrite_stmts(b, &mut greedy));
     let mut w = Patterns { texts: texts(p), ..Patterns::default() };
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for s in &mut p.statics {
@@ -1461,19 +1451,6 @@ fn second(name: &str, how: How) -> String {
     format!("{name}{}", if how == How::Whole { "_WHOLE" } else { "_START" })
 }
 
-/// What takes all that it can and gives nothing back, `x*+`, is like any other at the end of a
-/// pattern, where nothing asks for some of it.
-fn give_back(text: &mut String) {
-    let loops = text.strip_suffix('+').filter(|t| {
-        let before = t.trim_end_matches(['*', '+', '?', '}']);
-        let marks = before.len() - before.trim_end_matches('\\').len();
-        marks % 2 == 0 && t.ends_with(['*', '+', '?', '}'])
-    });
-    if loops.is_some() {
-        text.pop();
-    }
-}
-
 /// The option for a text that has no pattern in it.
 const LITERAL: i64 = 16;
 
@@ -1527,16 +1504,5 @@ mod tests {
         assert_eq!(ended("(?i)a|b", How::Start), "(?i)^(?:a|b)");
         assert_eq!(ended("^x$", How::Whole), "^x$");
         assert_eq!(ended("(a|b)", How::Whole), "^(a|b)$");
-    }
-
-    #[test]
-    fn a_loop_at_the_end_gives_nothing_back_anyway() {
-        for (text, plain) in
-            [("(?:a|%b)*+", "(?:a|%b)*"), ("a++", "a+"), ("a{2}+", "a{2}"), ("a\\*+", "a\\*+"), ("a+", "a+")]
-        {
-            let mut said = text.to_string();
-            give_back(&mut said);
-            assert_eq!(said, plain);
-        }
     }
 }
