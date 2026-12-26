@@ -737,6 +737,7 @@ whole-program/GivenBackAndKept
 whole-program/GivenEitherWay
 whole-program/GivenFromTheOutset
 whole-program/GridAskedWhole
+whole-program/GroupsOfShared
 whole-program/GuardsAndKinds
 whole-program/HandedIterators
 whole-program/HandedOnByAMethod
@@ -910,6 +911,7 @@ whole-program/OwnLists
 whole-program/OwnSetsOfKinds
 whole-program/OwnSetsWalked
 whole-program/OwnTable
+whole-program/PairsOfShared
 whole-program/ParameterNullMessages
 whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
@@ -981,6 +983,7 @@ whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetOnlyElsewhere
 whole-program/SetsForLists
+whole-program/SetsOfSetsShared
 whole-program/SetsOfTexts
 whole-program/SettingsCopied
 whole-program/SettingsInLines
