@@ -382,6 +382,7 @@ features/ObjectLevelInheritance
 features/ObjectValueIdentity
 features/Objects
 features/ObjectsMadeInLambdaBodies
+features/OneAfterAnother
 features/OnlyOneBelow
 features/OrderOfChanges
 features/OverflowAnalysis
