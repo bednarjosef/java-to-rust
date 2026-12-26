@@ -80,6 +80,7 @@ features/CloneCloneable
 features/ClosureDefaultMethods
 features/ClosureForms
 features/CodePointReader
+features/Colours
 features/ComparableImpl
 features/ComparedWithItself
 features/CompoundAssignIndexedByLength
