@@ -2089,7 +2089,10 @@ impl Gen<'_> {
                 let v = self.val_there(e, false);
                 if !v.null {
                     let known = if not { "true" } else { "false" };
-                    if matches!(e.kind, ExprKind::Assign { .. }) {
+                    // What makes the value still runs, or stands open.
+                    if !crate::infer::pure(e)
+                        && (!self.plan.touches.quiet(self.p, e, &[]) || crate::left::has_open(e))
+                    {
                         let code = format!("{{ {}; {known} }}", self.effect(e));
                         return self.own_val(code, BLOCK, ty);
                     }
