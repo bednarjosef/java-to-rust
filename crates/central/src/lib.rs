@@ -22,6 +22,7 @@ mod always;
 mod among;
 mod any_kind;
 mod apart;
+mod around;
 mod asked;
 mod begun;
 mod belongs;
@@ -70,6 +71,7 @@ mod handed;
 mod heads;
 mod held;
 mod infer;
+mod instead;
 pub mod ir;
 mod iterators;
 pub mod java;
@@ -845,6 +847,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("truths", truths::improve),
         ("turned", turned::improve),
         ("ordered", ordered::improve),
+        ("instead", instead::improve),
         ("twice", twice::improve),
         ("given", given::improve),
         ("spent", spent::improve),
@@ -880,6 +883,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     passed_step("  missing");
     guards::unmark(&mut out);
     simplify::there_first(&mut out);
+    left::pass("around", &mut out, around::improve);
     left::pass("young", &mut out, |p| {
         young::share(p);
         true

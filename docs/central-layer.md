@@ -136,6 +136,9 @@ A chain of calls that each give the object back is a step at a time
 builder, or any other object, hands on when nobody uses it any more, a list or an object of the
 program, goes over to the next holder ([`spent.rs`](../crates/central/src/spent.rs)):
 `fn build(self) -> Machine { Machine { engine: self.engine, stops: self.stops } }`.
+An object that another one keeps only to ask it for one field that never changes is not kept, but what
+the field holds is ([`instead.rs`](../crates/central/src/instead.rs)): the run of a task, an object of
+an inner class in Java, has the task's `plan`, not the task.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
 whose `getMessage` puts its message together has it from its constructor
@@ -212,7 +215,8 @@ over the same constants, there is a shorter method for them
 would know twice, such as the action that an inner class is made in and that its superclass keeps
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
 ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
-`Unit { id, weapon: Weapon { unit_id: id } }`.
+`Unit { id, weapon: Weapon { unit_id: id } }`. The object that one of an inner class is made in is called
+what it is ([`around.rs`](../crates/central/src/around.rs)): the `oven` of a timer.
 What belongs to an object that is at hand wherever it is used does not keep it
 ([`belongs.rs`](../crates/central/src/belongs.rs)): the states of a parser, the nodes of a tree or what
 walks a list are given their owner, `state.produce(parser)` and `walk.next(&ring)`, if the values of each
