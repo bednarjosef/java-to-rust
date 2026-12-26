@@ -103,6 +103,8 @@ pub struct Facts {
     pub messages: HashMap<String, Ty>,
     /// Reads of locals that can be missing, at places where a test has shown that they are not.
     pub narrowed: HashSet<ExprId>,
+    /// The same for what fields and containers hold.
+    pub there: HashSet<ExprId>,
     /// Where something is taken out of a container that is not empty.
     pub filled: HashSet<ExprId>,
     /// The kinds of queues that something is put in front of, by their nodes.
@@ -171,6 +173,7 @@ pub fn infer(p: &Closed) -> Facts {
         returns: HashMap::new(),
         messages: HashMap::new(),
         narrowed: HashSet::new(),
+        there: HashSet::new(),
         filled: HashSet::new(),
         stacks: HashSet::new(),
         identity: HashSet::new(),
@@ -291,6 +294,7 @@ pub fn infer(p: &Closed) -> Facts {
     i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
     i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
+    i.f.there = std::mem::take(&mut i.there.values);
     i.f.filled = std::mem::take(&mut i.there.filled);
     i.f
 }

@@ -500,6 +500,7 @@ whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
 whole-program/EmptyRows
+whole-program/EndOfText
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
 whole-program/EnumConstantSuperCalls

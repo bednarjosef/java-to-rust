@@ -366,6 +366,21 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         }
     }
 
+    // `n + x.map_or(-1, |x| x.len)` for `n + (if let Some(x) = x { x.len } else { -1 })`
+    fn visit_expr_paren(&mut self, p: &'a syn::ExprParen) {
+        visit::visit_expr_paren(self, p);
+        if let Expr::If(choice) = &*p.expr
+            && let Some((of, name, there, other)) = either(choice)
+        {
+            let lent = matches!(of, Expr::Reference(_));
+            let of = if let Expr::Reference(r) = of { &*r.expr } else { of };
+            let how = if lent { ".as_ref()" } else { "" };
+            let [of, there, other] = [of, there, other].map(|e| &self.text[at(e)]);
+            self.edits.put(at(p), format!("{of}{how}.map_or({other}, |{name}| {there})"));
+            self.found = true;
+        }
+    }
+
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
         visit::visit_expr_binary(self, b);
         // `a == b` for `Rc::new(a) == Rc::new(b)`
@@ -387,6 +402,37 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+/// What the choice looks in, the name of what it finds there, what it makes of that, and what it gives
+/// where nothing is.
+fn either(choice: &syn::ExprIf) -> Option<(&Expr, String, &Expr, &Expr)> {
+    fn only(b: &Block) -> Option<&Expr> {
+        if let [Stmt::Expr(e, None)] = &b.stmts[..] { Some(e) } else { None }
+    }
+    let Expr::Let(test) = &*choice.cond else { return None };
+    let Pat::TupleStruct(found) = &*test.pat else { return None };
+    let (true, 1, Some(Pat::Ident(name))) =
+        (found.path.is_ident("Some"), found.elems.len(), found.elems.first())
+    else {
+        return None;
+    };
+    let Some((_, other)) = &choice.else_branch else { return None };
+    let Expr::Block(other) = &**other else { return None };
+    let (there, other) = (only(&choice.then_branch)?, only(&other.block)?);
+    let of = &*test.expr;
+    let place = if let Expr::Reference(r) = of { &*r.expr } else { of };
+    let looked_in = matches!(place, Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_))
+        && !matches!(of, Expr::Reference(r) if r.mutability.is_some());
+    let known = match other {
+        Expr::Lit(_) => true,
+        Expr::Unary(u) => matches!(&*u.expr, Expr::Lit(_)),
+        _ => false,
+    };
+    let plain = name.by_ref.is_none() && name.mutability.is_none() && name.subpat.is_none();
+    let words = there.to_token_stream().to_string();
+    let leaves = words.split(' ').any(|w| matches!(w, "?" | "return" | "break" | "continue" | "=" | "mut"));
+    (looked_in && known && plain && !leaves).then(|| (of, name.ident.to_string(), there, other))
 }
 
 /// The object that is put behind a pointer: `a` in `Rc::new(a)`.
@@ -441,6 +487,17 @@ mod tests {
         );
         let new = text.replacen("map_or(\"null\", |it| it)", "unwrap_or(\"null\")", 1);
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn a_choice_in_a_sum_is_a_call() {
+        let text = |of: &str| format!("fn sum(n: i32, x: Option<Row>) -> i32 {{\nn + {of}\n}}\n");
+        let new = |of: &str| direct(&text(of));
+        assert_eq!(
+            new("(if let Some(x) = &x { x.len } else { -1 })"),
+            Some(text("x.as_ref().map_or(-1, |x| x.len)"))
+        );
+        assert_eq!(new("(if let Some(x) = x { x.len()? } else { -1 })"), None);
     }
 
     #[test]
