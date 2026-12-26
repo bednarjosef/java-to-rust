@@ -290,6 +290,8 @@ kind a thing is of has a name for what only that kind has: `match &mut entity.ki
 shot.speed = 0, .. }`; and a question that comes again and again, `matches!(unit.kind,
 Kind::Tower(_))`, is a method, `unit.is_tower()`
 ([`which.rs`](../crates/central/src/generate/which.rs)). A struct whose fields nearly all
+Where the test leaves if it is not there, what comes after it has it by that name
+([`guarded.rs`](../crates/central/src/generate/guarded.rs)): `let Some(action) = &data.on_hit else { return };`.
 begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)), and
 so does one of dozens of fields for what most of those begin with, `Unit { name, ..Unit::new(kind) }`,
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
