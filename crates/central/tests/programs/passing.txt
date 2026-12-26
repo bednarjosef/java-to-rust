@@ -607,6 +607,7 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
+whole-program/BuildersUsedAgain
 whole-program/BuiltFromAnother
 whole-program/ByOwner
 whole-program/BytesAsText

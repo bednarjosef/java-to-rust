@@ -187,6 +187,55 @@ impl Gen<'_> {
             })
     }
 
+    /// The place where the statements, which end where they end, give away what is in `place`, if it is
+    /// the last thing that they ask it for: what is there can leave it before they run.
+    pub fn given_away(&self, place: &Expr, first: &[Stmt]) -> Option<ExprId> {
+        if !self.emptied_place(place) {
+            return None;
+        }
+        let (mut quiet, mut goes_on, mut given, mut last) = (true, true, Vec::new(), 0);
+        let is = |e: &Expr| same_spot(e, place);
+        for s in first {
+            walk_stmt(
+                s,
+                &mut |e| {
+                    if is(e) {
+                        last = e.id;
+                        return;
+                    }
+                    quiet &= !self.sees_itself(e, place).other && !self.stops(e);
+                    match &e.kind {
+                        ExprKind::Assign { target, value } => {
+                            quiet &= !reaches_through(place, target);
+                            given.extend(is(value).then_some(value.id));
+                        }
+                        ExprKind::Update { target, .. } => quiet &= !reaches_through(place, target),
+                        ExprKind::Call { args, .. } | ExprKind::New { args, .. } => {
+                            given.extend(args.iter().filter(|a| is(a)).map(|a| a.id));
+                        }
+                        ExprKind::Op(op, args) if crate::touches::changes(op) && !op.starts_with("sb.") => {
+                            given.extend(args.iter().skip(1).filter(|a| is(a)).map(|a| a.id));
+                        }
+                        _ => {}
+                    }
+                },
+                &mut |s| {
+                    goes_on &= !matches!(
+                        s.kind,
+                        StmtKind::Return(_)
+                            | StmtKind::Break(_)
+                            | StmtKind::Continue(_)
+                            | StmtKind::Throw(_)
+                            | StmtKind::Yield(_)
+                            | StmtKind::Loop { .. }
+                            | StmtKind::Each { .. }
+                    )
+                },
+            );
+        }
+        (quiet && goes_on && given == [last]).then_some(last)
+    }
+
     /// Whether the place has something to leave behind, and is found without running anything.
     fn emptied_place(&self, place: &Expr) -> bool {
         let Some(t) = self.f.exprs[place.id as usize] else { return false };
@@ -334,6 +383,11 @@ impl Gen<'_> {
         {
             return self.moved_out(inner);
         }
+        if self.parting.contains(&e.id)
+            && let Some(l) = self.alias(e).filter(|l| l.mode == Mode::Own && !l.null)
+        {
+            return Some(Val { mode: Mode::Own, ..self.local_val(&l) });
+        }
         if self.emptied.iter().any(|p| same_spot(p, e)) {
             if let ExprKind::Local(n) = &e.kind {
                 return self.moved_local(n);
@@ -349,6 +403,9 @@ impl Gen<'_> {
             } else {
                 return None;
             };
+            if v.null {
+                self.took.push((e.clone(), code.clone()));
+            }
             return Some(Val { code, prec: ATOM, mode: Mode::Own, ..v });
         }
         let ExprKind::Field { obj, class, name } = &e.kind else { return None };

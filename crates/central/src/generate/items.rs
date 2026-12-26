@@ -402,6 +402,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.vacated.clear();
         self.given_up = None;
         self.pre.clear();
         self.top = false;

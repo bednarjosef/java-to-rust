@@ -480,6 +480,10 @@ pub struct Gen<'a> {
     given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
+    /// The places, by where they are given nothing, whose value a name took out before.
+    vacated: HashSet<ExprId>,
+    /// The places that the statement at hand takes the value out of, and how that is written.
+    took: Vec<(Expr, String)>,
     /// The iterators that the method walks by hand.
     cursors: HashMap<String, cursors::Cursor>,
     /// What the loop that is written next is for, and the value that it was written as.
@@ -733,6 +737,8 @@ impl<'a> Gen<'a> {
             untold: HashSet::new(),
             given_up: None,
             parting: HashSet::new(),
+            vacated: HashSet::new(),
+            took: Vec::new(),
         };
         g.name_families();
         g.name_shares();
