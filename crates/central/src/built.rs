@@ -71,7 +71,7 @@ pub fn build(p: &mut Closed) -> bool {
 
 /// The methods that give back the object they are asked of, whatever they do; also by asking it
 /// for another such method.
-fn fluent(p: &Closed) -> HashSet<MethodKey> {
+pub fn fluent(p: &Closed) -> HashSet<MethodKey> {
     let mut out: HashSet<MethodKey> = p
         .methods
         .iter()

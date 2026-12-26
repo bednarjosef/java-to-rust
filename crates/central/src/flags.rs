@@ -96,7 +96,7 @@ fn expr(e: &mut Expr, known: &Values) {
 /// `x >> 8` for `x >> 8 & 0xff`, where the cast around it keeps no more bits than that.
 fn kept_anyway(to: &Type, e: &Expr, known: &Values) -> Option<Expr> {
     let bits = match to {
-        Type::I8 => 0xff,
+        Type::I8 | Type::U8 => 0xff,
         Type::I16 => 0xffff,
         Type::I32 if e.ty == Type::I64 => 0xffff_ffff,
         _ => return None,

@@ -17,6 +17,14 @@ impl HashCode for i8 {
     }
 }
 
+/// A byte is a number with a sign to a program that asks for this.
+impl HashCode for u8 {
+    #[inline]
+    fn hash_code(&self) -> i32 {
+        *self as i8 as i32
+    }
+}
+
 impl HashCode for i16 {
     #[inline]
     fn hash_code(&self) -> i32 {

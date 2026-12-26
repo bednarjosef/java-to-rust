@@ -6,13 +6,18 @@ program is read; it is read again until nothing about any type changes.
 A node also says a little about the values. Of a `str`: whether a single character can be in its
 place (`single`), and whether anything longer or shorter can (`long`); where nothing longer can, it
 becomes Core's character. Of a dict: which `defaultdict` made it (`default`), and whether a plain
-one did (`plain`).
+one did (`plain`). Of a list: whether it can be a tuple (`round`), whose length then is not part of
+the type, and whether it can be a list (`square`), which only their texts tell apart.
 """
 from scopes import Refused
 
 
+class Mismatch(Refused):
+    """Two types that are not the same where one place has both."""
+
+
 class T:
-    __slots__ = ("con", "args", "up", "single", "long", "key", "default", "plain")
+    __slots__ = ("con", "args", "up", "single", "long", "key", "default", "plain", "round", "square")
 
     def __init__(self, con=None, args=(), key=None):
         self.con = con
@@ -23,6 +28,8 @@ class T:
         self.key = key
         self.default = None
         self.plain = False
+        self.round = False
+        self.square = con == "list"
 
     def __repr__(self):
         return show(self)
@@ -45,9 +52,18 @@ class Types:
         self.optional = set()
         # The places that get an int first and a float later: they hold floats.
         self.floats = set()
+        # The places that get tuples of several lengths, or a list and a tuple: they hold lists.
+        self.lists = set()
+        # The functions that are called with several types: each call reads them anew.
+        self.split = set()
 
     def start(self):
         self.memo.clear()
+
+    @property
+    def found(self):
+        """How much is known from the times that the program was read before."""
+        return len(self.optional) + len(self.floats) + len(self.lists) + len(self.split)
 
     def new(self, key, con=None, args=()):
         """The type of what `key` names, the same one each time the program is read."""
@@ -57,8 +73,21 @@ class Types:
                 t = T("opt", [T(key=(key, "some"))], key)
             elif con is None and key in self.floats:
                 t = T("float", key=key)
+            elif con is None and key in self.lists:
+                t = self.any_list(T("list", [T(key=(key, "item"))], key))
             self.memo[key] = t
         return self.memo[key]
+
+    @staticmethod
+    def round(t):
+        """The list type `t` as that of a tuple."""
+        t.round, t.square = True, False
+        return t
+
+    @staticmethod
+    def any_list(t):
+        t.round = t.square = False
+        return t
 
     def find(self, t):
         while t.up is not None:
@@ -78,7 +107,7 @@ class Types:
     def flags(self, a, b):
         """What can be in the text `a` can be in `b`."""
         a, b = self.find(a), self.find(b)
-        for f in ("single", "long", "plain"):
+        for f in ("single", "long", "plain", "round", "square"):
             if getattr(a, f) and not getattr(b, f):
                 setattr(b, f, True)
                 self.changes += 1
@@ -104,7 +133,7 @@ class Types:
                     self.optional.add(x.key)
                     raise Again()
                 self.widen(x, y)
-            raise Refused(node, f"{show(a)} and {show(b)} in the same place")
+            raise Mismatch(node, f"{show(a)} and {show(b)} in the same place")
         self.flags(a, b)
         self.flags(b, a)
         for x, y in ((a, b), (b, a)):
@@ -120,6 +149,10 @@ class Types:
         """Has the place `x` hold floats if it held ints, and `to` is a float."""
         if self.con(x) == "int" and self.con(to) == "float" and x.key is not None:
             self.floats.add(x.key)
+            raise Again()
+        if self.con(x) == "tuple" and x.key is not None and x.key not in self.lists and (
+                self.con(to) == "list" or self.con(to) == "tuple" and len(self.find(to).args) != len(self.find(x).args)):
+            self.lists.add(x.key)
             raise Again()
 
     def inside(self, a, b):

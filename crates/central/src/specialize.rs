@@ -22,6 +22,7 @@ pub struct Closed {
     pub failures: BTreeMap<String, String>,
     pub messages: BTreeMap<String, String>,
     pub manner: Manner,
+    pub command: Option<Command>,
     /// Whether arithmetic past the end of its type's range stops the program.
     pub traps: bool,
     pub names: BTreeMap<String, String>,
@@ -59,6 +60,8 @@ pub struct Closed {
     pub takes: BTreeSet<MethodKey>,
     /// Whether the two questions that iterators are asked have been made one.
     pub asked: bool,
+    /// The constants whose names are what a `match` compares with: `case OPERATOR:`.
+    pub labels: HashMap<ExprId, (String, String)>,
     /// What a method calls a value of a kind that it tests for: `instanceof Integer count`.
     pub called: HashMap<(MethodKey, String), String>,
     /// How many places held each such object.
@@ -309,6 +312,7 @@ fn close_with(
             names: program.names.clone(),
             resources: program.resources.clone(),
             manner: program.manner,
+            command: program.command.clone(),
             traps: program.overflow == Overflow::Trap,
             ..Closed::default()
         },
@@ -1346,6 +1350,13 @@ impl<'a> Specializer<'a> {
 
     fn pat(&mut self, p: &Pat, subst: &Subst, class: &str) -> Pat {
         match p {
+            Pat::Const(Expr { kind: ExprKind::Op(name, args), .. }) if name == "label" => {
+                let value = self.expr(&args[0], subst, class);
+                if let ExprKind::Static { class, name } = self.expr(&args[1], subst, class).kind {
+                    self.out.labels.insert(value.id, (class, name));
+                }
+                Pat::Const(value)
+            }
             Pat::Const(e) => Pat::Const(self.expr(e, subst, class)),
             Pat::Type { class, bind } => Pat::Type { class: self.ty(class, subst), bind: bind.clone() },
             Pat::Record { class: c, fields, subs } => Pat::Record {

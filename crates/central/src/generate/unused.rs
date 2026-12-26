@@ -299,6 +299,53 @@ fn with_comma(text: &str, part: At) -> At {
     part.start..text.len() - rest.len()
 }
 
+/// The program without the functions that no part of it has the name of any more, such as the method that
+/// lends a kind of thing for a change after the last change has gone.
+pub fn uncalled(text: &str) -> Option<String> {
+    let mut now: Option<String> = None;
+    loop {
+        let before = now.as_deref().unwrap_or(text);
+        let Some(new) = without_uncalled(before) else { return now };
+        now = Some(new);
+    }
+}
+
+fn without_uncalled(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.for_each(|word| *times.entry(word).or_default() += 1);
+    let uncalled = |sig: &syn::Signature| {
+        let name = sig.ident.to_string();
+        name != "main" && times.get(name.as_str()) == Some(&1)
+    };
+    let mut edits = Edits::new(text);
+    let mut found = false;
+    let mut out = |part: At| {
+        edits.without(part);
+        found = true;
+    };
+    for item in &file.items {
+        match item {
+            syn::Item::Fn(f) if uncalled(&f.sig) => out(at(f)),
+            syn::Item::Impl(i) if i.trait_.is_none() => {
+                let of = |i: &syn::ImplItem| match i {
+                    syn::ImplItem::Fn(f) if uncalled(&f.sig) => Some(at(f)),
+                    _ => None,
+                };
+                let gone: Vec<At> = i.items.iter().filter_map(of).collect();
+                if gone.len() == i.items.len() {
+                    out(at(i));
+                } else {
+                    gone.into_iter().for_each(&mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    found.then(|| edits.rendered(&(0..text.len())))
+}
+
 /// What was never called or named in the first place, which is not this step's business.
 struct Idling {
     functions: HashSet<String>,
@@ -1007,8 +1054,17 @@ impl<'a> Visit<'a> for Idle<'_, '_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::unused;
+    use super::{uncalled, unused};
     use hashbrown::HashSet;
+
+    #[test]
+    fn what_nobody_calls_goes() {
+        let text = "impl Block { fn text(&self) -> &Text { &self.0 } fn text_mut(&mut self) -> &mut Text { &mut self.0 } } \
+                    impl Text { fn clear(&mut self) { self.reset() } } fn reset() {} fn main() { block.text(); }";
+        let new = "impl Block { fn text(&self) -> &Text { &self.0 }  }   fn main() { block.text(); }";
+        assert_eq!(uncalled(text).as_deref(), Some(new));
+        assert_eq!(uncalled(new), None);
+    }
 
     fn check(text: &str, new: &str) {
         let plain = |text: &str| text.split_whitespace().collect::<String>();
