@@ -95,8 +95,9 @@ fn by_themselves(p: &Closed) -> BTreeSet<String> {
 /// The program where the kinds of a thing have by themselves what they have from abstract classes
 /// above them, if that is all that keeps most of them from being structs of their own: `Wait` has the
 /// `name` that each `Order` has. Whoever has an order of any kind asks it for the name. Only for what
-/// stays as it is made: what changes is kept in one place.
-pub fn by_itself(p: &Closed) -> Option<Closed> {
+/// stays as it is made: what changes is kept in one place. And not for what is `kept` as it is. Gives
+/// the abstract classes that have nothing left, too.
+pub fn by_itself(p: &Closed, kept: &BTreeSet<String>) -> Option<(Closed, Vec<String>)> {
     let mut changed: BTreeSet<(&str, &str)> = BTreeSet::new();
     for m in p.methods.values().filter(|m| m.kind != MethodKind::Ctor) {
         let mut see = |e: &Expr| {
@@ -121,6 +122,7 @@ pub fn by_itself(p: &Closed) -> Option<Closed> {
         class.kind == ClassKind::Class
             && !class.absent
             && !p.created.contains(*c)
+            && !kept.contains(*c)
             && has_fields(c)
             && stays(c)
     };
@@ -207,6 +209,7 @@ pub fn by_itself(p: &Closed) -> Option<Closed> {
         }
     }
     out.exprs = fresh;
+    let emptied = heads.iter().map(ToString::to_string).collect();
     for ((owner, _), m) in &mut out.methods {
         let made = m.kind == MethodKind::Ctor && p.created.contains(owner);
         let mut change = |e: &mut Expr| {
@@ -236,7 +239,7 @@ pub fn by_itself(p: &Closed) -> Option<Closed> {
         };
         m.body.iter_mut().for_each(|b| rewrite_stmts(b, &mut change));
     }
-    Some(out)
+    Some((out, emptied))
 }
 
 /// The methods that the class has from an interface and that something asks an object for that it

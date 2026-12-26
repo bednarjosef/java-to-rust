@@ -189,6 +189,7 @@ use left::Place;
 use oracle::{Answer, Ask};
 use serde::Deserialize;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -636,8 +637,32 @@ fn is_nicer(one: &Output, other: &Output) -> bool {
 /// The program with a struct of its own for each class that is used by itself, and that is also one
 /// of the kinds of objects of an interface.
 fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
-    let by_itself = among::by_itself(p);
-    let p = by_itself.as_ref().unwrap_or(p);
+    let mut kept = BTreeSet::new();
+    loop {
+        let by_itself = among::by_itself(p, &kept);
+        let Some((with, emptied)) = &by_itself else { return parted_of(p, explain).map(|(out, _)| out) };
+        let (out, held) = parted_of(with, explain).unzip();
+        // What the kinds have by themselves is only nicer if most of them are structs of their own.
+        let held = held.unwrap_or_default();
+        let together = |h: &&String| {
+            let mut kinds = 0;
+            let apart = with.made(h).inspect(|_| kinds += 1).filter(|k| held.contains(*k)).count();
+            apart * 2 < kinds
+        };
+        let more: Vec<&String> = emptied.iter().filter(together).collect();
+        if more.is_empty() {
+            return out;
+        }
+        if explain {
+            eprintln!("the kinds stay together: {more:?}");
+        }
+        kept.extend(more.into_iter().cloned());
+    }
+}
+
+/// The program with the structs for these classes, as far as that works out, and which ones have one.
+fn parted_of(p: &specialize::Closed, explain: bool) -> Option<(specialize::Closed, BTreeSet<String>)> {
+    let mut held = BTreeSet::new();
     let mut open = vec![among::alone(p)];
     if open[0].is_empty() {
         return None;
@@ -655,12 +680,13 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
         let from = out.as_ref().unwrap_or(p);
         let with = left::guarded(|| {
             let apart = among::apart(from, &all)?;
-            let held = unions::hold_constants(&apart, &infer::infer(&apart), &all);
-            held.map_err(Refusal::program)
+            let with = unions::hold_constants(&apart, &infer::infer(&apart), &all);
+            with.map_err(Refusal::program)
         });
         match with {
             Ok(with) if infer::infer(&with).errors.is_empty() => {
                 out = Some(with);
+                held.extend(all.enums);
                 continue;
             }
             Err(refusal) if explain => eprintln!("no structs of their own: {:?}\n{refusal}", all.enums),
@@ -672,7 +698,7 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
         }
     }
     out.as_mut().into_iter().for_each(specialize::dissolved);
-    out
+    out.map(|out| (out, held))
 }
 
 /// The program as it was before other ways to keep its objects were tried.
