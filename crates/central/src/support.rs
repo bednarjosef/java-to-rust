@@ -67,6 +67,7 @@ const PARTS: &[Part] = &[
     part("decoded", &["decoded"], &[], file!("decoded")),
     part("property", &["property"], &[], file!("property")),
     part("split_by", &["split_by"], &[], file!("split_by")),
+    part("split_runs", &["split_runs"], &[], file!("split_runs")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
     part("replace_runs", &["replace_runs"], &[], file!("replace_runs")),
@@ -81,6 +82,9 @@ const PARTS: &[Part] = &[
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("normalized", &["normalized"], &[], file!("normalized")),
+    part("way_between", &["way_between"], &[], file!("way_between")),
+    part("names_in", &["names_in"], &[], file!("names_in")),
     part("EqualMap", &["EqualMap"], &[], file!("equal_map")),
     part("EqualSet", &["EqualSet"], &["EqualMap"], file!("equal_set")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
@@ -197,6 +201,9 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("NonZeroU32", "std::num::NonZeroU32"),
         ("Index", "std::ops::Index"),
         ("IndexMut", "std::ops::IndexMut"),
+        ("Component", "std::path::Component"),
+        ("Path", "std::path::Path"),
+        ("PathBuf", "std::path::PathBuf"),
         ("Rc", "std::rc::Rc"),
     ] {
         if crate::generate::mentions(&code.replace("::Display", ""), word) {

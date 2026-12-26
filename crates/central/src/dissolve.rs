@@ -694,7 +694,8 @@ fn is_access(m: &Method, value: &Expr) -> bool {
     plain && weight(m, value) <= 4
 }
 
-/// Whether the value goes through what is in a field: where that is asked for, a loop can say it.
+/// Whether the value goes through what is in a field, or looks through a text with a pattern: where that
+/// is asked for, a loop or a test can say it.
 fn walks(value: &Expr) -> bool {
     matches!(value.ty, Type::Iter(_))
         && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
@@ -702,6 +703,7 @@ fn walks(value: &Expr) -> bool {
             ExprKind::Op(op, args) => op == "list.copy" && pure(&args[0]),
             kind => matches!(kind, ExprKind::Field { .. } | ExprKind::Local(_)) && pure(list),
         })
+        || matches!(&value.kind, ExprKind::Op(name, args) if name == "matcher.new" && args.iter().all(pure))
 }
 
 /// Whether the value goes on only if there is something in the local.
@@ -752,7 +754,9 @@ enum Step<'a> {
     Takes(&'a str, bool),
     /// A function that may run at any time has the parameter in it.
     Keeps(&'a str),
-    /// It reads what other code can change, or can fail.
+    /// It reads what other code can change.
+    Looks,
+    /// It does that, or can fail.
     Reads,
     Acts,
 }
@@ -814,9 +818,8 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
             children(e, &mut |x| parts.push(x), &mut |_| {});
             all(parts, out);
             match kind {
-                ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Index { .. } => {
-                    out.push(Step::Reads)
-                }
+                ExprKind::Field { .. } | ExprKind::Static { .. } => out.push(Step::Looks),
+                ExprKind::Index { .. } => out.push(Step::Reads),
                 ExprKind::Binary { op: BinOp::Div | BinOp::Rem, .. } => out.push(Step::Reads),
                 ExprKind::Cast(_) if !e.ty.is_prim() => out.push(Step::Reads),
                 ExprKind::Concat(_) => out.push(Step::Reads),
@@ -833,6 +836,8 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
                             "array.len"
                                 | "list.get"
                                 | "str.char_at"
+                                | "str.sub"
+                                | "str.sub_from"
                                 | "map.get"
                                 | "map.known"
                                 | "map.has"
@@ -922,7 +927,14 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, 
         let ok = if only_made(a) {
             !before.iter().any(|s| matches!(s, Step::Acts))
         } else {
-            sure && !before.iter().any(|s| matches!(s, Step::Acts | Step::Reads))
+            let mut own = Vec::new();
+            steps(a, true, &mut own);
+            let acts = own.iter().any(|s| matches!(s, Step::Acts));
+            sure && !before.iter().any(|s| match s {
+                Step::Acts | Step::Reads => true,
+                Step::Looks => acts,
+                _ => false,
+            })
         };
         if !ok || !quiet && i > 0 && at < last {
             return false;

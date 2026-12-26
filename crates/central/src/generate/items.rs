@@ -116,11 +116,13 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let call = format!("{name}(");
         after.iter().any(|l| l.code.contains(&call)) || main.contains(&call)
     };
-    let mut first = String::new();
+    let mut first: Vec<Shared> = Vec::new();
     let mut left = String::new();
     // What gets its value later, and whether code has run that could change any.
     let mut late: Vec<&str> = Vec::new();
     let mut open = true;
+    // What the code that is left for later reads.
+    let mut wanted: Vec<&str> = Vec::new();
     for later in &after {
         let Some((name, code)) = &later.of else {
             open = false;
@@ -136,21 +138,43 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
             own.push_str(part);
         }
         let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
-        let whole = open && !mentions(&own, "world") && read.iter().chain([&name.as_str()]).all(known);
+        let whole = open
+            && !mentions(&own, "world")
+            && !wanted.contains(&name.as_str())
+            && read.iter().chain([&name.as_str()]).all(known);
         if !whole {
+            // What it calls can change any of them.
+            open &= !mentions(&own, "world") && read.iter().all(|n| fields.iter().any(|(f, ..)| f == n));
+            wanted.extend(&read);
             late.push(name);
             left.push_str(&later.code);
             continue;
         }
-        for (field, _, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str())) {
+        for (field, ty, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str()))
+        {
             let new = if field == name { &own } else { &*value };
             if new != field {
-                first.push_str(&format!("let {field} = {new};\n"));
+                first.push((field.clone(), ty.clone(), new.clone()));
             }
             value.clone_from(field);
         }
     }
-    (first, fields, left)
+    // A number that a method is called on has to say of what type it is.
+    let asked = |name: &str| {
+        let method = format!("{name}.");
+        first.iter().any(|(_, _, code)| {
+            code.match_indices(&method).any(|(i, m)| {
+                !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+                    && code[i + m.len()..].starts_with(char::is_alphabetic)
+            })
+        })
+    };
+    let lets = first.iter().map(|(name, ty, code)| {
+        let number = code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '_' || c == '.');
+        let ty = if number && asked(name) { format!(": {ty}") } else { String::new() };
+        format!("let {name}{ty} = {code};\n")
+    });
+    (lets.collect(), fields, left)
 }
 
 impl Gen<'_> {
@@ -378,6 +402,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.vacated.clear();
         self.given_up = None;
         self.pre.clear();
         self.top = false;
@@ -1311,6 +1336,10 @@ impl Gen<'_> {
     /// `other`: the name of its parameter, and what reads a copy through it.
     fn of_objects(&mut self, i: usize, method: &str, ret: Ret, other: &str, star: &str) -> String {
         let (owners, all) = self.implementations(i, method);
+        if !all && !owners.is_empty() && matches!(method, "equals/1" | "hashCode/0") {
+            let name = self.plan.families[i].name.clone();
+            self.error(format!("comparing objects of {name}, where not all say what is equal"));
+        }
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
@@ -1594,7 +1623,12 @@ impl Gen<'_> {
             let n = g.f.node(t);
             if let Shape::Class(c) = &n.shape {
                 let family = g.family(c);
-                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                let records = || {
+                    family.members.iter().all(|m| {
+                        g.p.classes[m].kind == ClassKind::Record
+                            && g.p.implementation(m, "equals/1").is_none()
+                    })
+                };
                 // One that has an equality of its own has all of it.
                 return !g.is_exception(c)
                     && !family.members.is_empty()
@@ -2034,8 +2068,9 @@ impl Gen<'_> {
         let mut fields = Vec::new();
         let mut after = Vec::new();
         self.use_what_statics_need();
-        // The code that runs before the static at hand has its value.
+        // The code that runs before the static at hand has its value, and the classes that it is of.
         let mut earlier: Vec<Stmt> = Vec::new();
+        let mut begun: Vec<String> = Vec::new();
         for s in self.p.statics.clone() {
             let key = (s.class.clone(), s.name.clone());
             if !self.statics_used.contains(&key) && s.ty != Type::Void {
@@ -2049,14 +2084,18 @@ impl Gen<'_> {
                 let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
                 after.push(Later { of: None, code: self.stmts(std::slice::from_ref(&run), &Tail::None) });
                 earlier.push(run);
+                begun.push(s.class.clone());
                 continue;
             }
-            let touched = !earlier.is_empty() && self.plan.touches.touched(self.p, &earlier, &key);
+            // As soon as other code looks at a class, all of its statics get their values.
+            let own = begun.iter().any(|c| *c == s.class || self.p.extends(&s.class, c));
+            let touched = own && self.plan.touches.touched(self.p, &earlier, &key);
             let name = self.static_name(&s.class, &s.name);
             if let Some(array) = self.constant(&s.class, &s.name) {
                 let init = s.init.as_ref().expect("a constant has a value");
                 if touched && !s.is_final {
-                    self.error("a static that is read before it has its value");
+                    let of = self.p.classes.get(&s.class).map_or(s.class.as_str(), |c| c.short.as_str());
+                    self.error(format!("`{of}.{}`, which is read before it has its value", s.name));
                 }
                 let name = shout(&name);
                 if let ExprKind::Op(_, args) = &init.kind
@@ -2124,6 +2163,7 @@ impl Gen<'_> {
             } else {
                 if !plain {
                     earlier.push(Stmt { line: 0, kind: StmtKind::Expr(init.clone()) });
+                    begun.push(s.class.clone());
                 }
                 let of = pre.is_empty().then(|| (name.clone(), code.clone()));
                 after.push(Later { of, code: format!("{pre}world.{name} = {code};\n") });

@@ -14,6 +14,25 @@ struct Seen {
     other: bool,
 }
 
+/// What statements do with a text that they are lent, and that something else has by now.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Back {
+    /// They look at it, or end without it.
+    Lost,
+    /// They do nothing about it.
+    Open,
+    /// They give it back.
+    Given,
+    /// They give it back, and what comes after them does not run.
+    Left,
+}
+
+fn uses(e: &Expr, name: &str) -> usize {
+    let mut n = 0;
+    walk_expr(e, &mut |e| n += usize::from(matches!(&e.kind, ExprKind::Local(x) if x == name)), &mut |_| {});
+    n
+}
+
 impl Gen<'_> {
     /// The places that `s` can empty, since one of the statements after it fills them again before
     /// anything reads them.
@@ -21,12 +40,19 @@ impl Gen<'_> {
         let (value, name) = match &s.kind {
             StmtKind::Let { init: Some(e), name, .. } => (e, Some(name)),
             StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) => (&**value, None),
+            StmtKind::Expr(e @ Expr { kind: ExprKind::Call { .. }, .. }) => (e, None),
             _ => return Vec::new(),
         };
         let mut places: Vec<&Expr> = Vec::new();
+        let mut lent: Vec<&Expr> = Vec::new();
         walk_expr(
             value,
             &mut |e| {
+                if let ExprKind::Local(n) = &e.kind
+                    && self.locals.get(n).is_some_and(|l| l.param.is_some() && !l.owned && self.is_text(l.ty))
+                {
+                    lent.push(e);
+                }
                 if matches!(e.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Static { .. })
                 {
                     places.push(e);
@@ -39,7 +65,59 @@ impl Gen<'_> {
         if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. }) = &s.kind {
             places.retain(|p| !self.sees(target, p).other && self.sees(target, p).reads == 0);
         }
-        places.into_iter().cloned().collect()
+        lent.retain(|e| {
+            let ExprKind::Local(n) = &e.kind else { return false };
+            uses(value, n) == 1 && !self.can_stop(value) && self.given_back(n, rest) >= Back::Given
+        });
+        places.into_iter().chain(lent).cloned().collect()
+    }
+
+    /// Whether the statements give the local, which lends a text of the caller, that text back before
+    /// they look at it, wherever they end.
+    fn given_back(&self, n: &str, body: &[Stmt]) -> Back {
+        for (i, s) in body.iter().enumerate() {
+            match &s.kind {
+                StmtKind::Expr(Expr { kind: ExprKind::Op(op, args), .. })
+                    if op == crate::lent_texts::BACK
+                        && matches!(&args[0].kind, ExprKind::Local(x) if x == n) =>
+                {
+                    return if body::diverges(&body[i..]) { Back::Left } else { Back::Given };
+                }
+                StmtKind::If { c, t, e } if uses(c, n) == 0 && !self.can_stop(c) => {
+                    match (self.given_back(n, t), self.given_back(n, e)) {
+                        (Back::Open, Back::Open | Back::Left) | (Back::Left, Back::Open) => {}
+                        (Back::Lost, _) | (_, Back::Lost) | (Back::Open, _) | (_, Back::Open) => {
+                            return Back::Lost;
+                        }
+                        (one, other) => return one.min(other),
+                    }
+                }
+                _ => {
+                    let mut quiet = true;
+                    let mut leaves = false;
+                    walk_stmt(
+                        s,
+                        &mut |e| {
+                            quiet &= !matches!(&e.kind, ExprKind::Local(x) if x == n) && !self.stops(e);
+                        },
+                        &mut |s| {
+                            leaves |= matches!(
+                                s.kind,
+                                StmtKind::Return(_)
+                                    | StmtKind::Break(Some(_))
+                                    | StmtKind::Continue(Some(_))
+                                    | StmtKind::Throw(_)
+                                    | StmtKind::Yield(_)
+                            )
+                        },
+                    );
+                    if !quiet || leaves || matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue(_)) {
+                        return Back::Lost;
+                    }
+                }
+            }
+        }
+        Back::Open
     }
 
     /// The array that `s` copies into another one, if it gets another value before anything looks at
@@ -185,6 +263,55 @@ impl Gen<'_> {
                 StmtKind::Expr(e) => quiet(e),
                 _ => false,
             })
+    }
+
+    /// The place where the statements, which end where they end, give away what is in `place`, if it is
+    /// the last thing that they ask it for: what is there can leave it before they run.
+    pub fn given_away(&self, place: &Expr, first: &[Stmt]) -> Option<ExprId> {
+        if !self.emptied_place(place) {
+            return None;
+        }
+        let (mut quiet, mut goes_on, mut given, mut last) = (true, true, Vec::new(), 0);
+        let is = |e: &Expr| same_spot(e, place);
+        for s in first {
+            walk_stmt(
+                s,
+                &mut |e| {
+                    if is(e) {
+                        last = e.id;
+                        return;
+                    }
+                    quiet &= !self.sees_itself(e, place).other && !self.stops(e);
+                    match &e.kind {
+                        ExprKind::Assign { target, value } => {
+                            quiet &= !reaches_through(place, target);
+                            given.extend(is(value).then_some(value.id));
+                        }
+                        ExprKind::Update { target, .. } => quiet &= !reaches_through(place, target),
+                        ExprKind::Call { args, .. } | ExprKind::New { args, .. } => {
+                            given.extend(args.iter().filter(|a| is(a)).map(|a| a.id));
+                        }
+                        ExprKind::Op(op, args) if crate::touches::changes(op) && !op.starts_with("sb.") => {
+                            given.extend(args.iter().skip(1).filter(|a| is(a)).map(|a| a.id));
+                        }
+                        _ => {}
+                    }
+                },
+                &mut |s| {
+                    goes_on &= !matches!(
+                        s.kind,
+                        StmtKind::Return(_)
+                            | StmtKind::Break(_)
+                            | StmtKind::Continue(_)
+                            | StmtKind::Throw(_)
+                            | StmtKind::Yield(_)
+                            | StmtKind::Loop { .. }
+                            | StmtKind::Each { .. }
+                    )
+                },
+            );
+        }
+        (quiet && goes_on && given == [last]).then_some(last)
     }
 
     /// Whether the place has something to leave behind, and is found without running anything.
@@ -334,8 +461,19 @@ impl Gen<'_> {
         {
             return self.moved_out(inner);
         }
+        if self.parting.contains(&e.id)
+            && let Some(l) = self.alias(e).filter(|l| l.mode == Mode::Own && !l.null)
+        {
+            return Some(Val { mode: Mode::Own, ..self.local_val(&l) });
+        }
         if self.emptied.iter().any(|p| same_spot(p, e)) {
             if let ExprKind::Local(n) = &e.kind {
+                let l = self.locals.get(n)?;
+                if l.param.is_some() && !l.owned && self.is_text(l.ty) {
+                    let v = self.val(e, true);
+                    let code = format!("std::mem::take({})", v.code);
+                    return Some(Val { code, prec: ATOM, mode: Mode::Own, ..v });
+                }
                 return self.moved_local(n);
             }
             let v = self.val(e, true);
@@ -349,6 +487,9 @@ impl Gen<'_> {
             } else {
                 return None;
             };
+            if v.null {
+                self.took.push((e.clone(), code.clone()));
+            }
             return Some(Val { code, prec: ATOM, mode: Mode::Own, ..v });
         }
         let ExprKind::Field { obj, class, name } = &e.kind else { return None };

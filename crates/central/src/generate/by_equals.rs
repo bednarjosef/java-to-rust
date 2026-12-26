@@ -68,7 +68,9 @@ impl Gen<'_> {
         }
         let key = node.args[0];
         let Shape::Class(c) = self.f.shape(key) else { return None };
-        if !self.pooled(c) || node.made.contains(&Made::Tree) || !self.asks_contents(c) {
+        // Some containers go by an order, others by which object it is.
+        let other = [Made::Tree, Made::Identity].iter().any(|made| node.made.contains(made));
+        if other || !self.told_equal(c) {
             return None;
         }
         let keys = self.known.keys.get_or_init(|| keys(self.p, self.f));
@@ -101,50 +103,213 @@ impl Gen<'_> {
         lets
     }
 
-    /// Where the key is in the container.
-    fn place_of_key(&mut self, class: &str, base: &str, key: &Expr, of: Ty) -> Key {
-        let asks = |method: &str| self.p.made(class).all(|c| self.p.implementation(c, method).is_some());
-        if !asks("equals/1") || !asks("hashCode/0") {
-            self.error(format!(
-                "looking for objects of {class}, which several places share, where not all say what is equal"
-            ));
-        }
-        let v = self.val(key, false);
+    /// Where the key is in the container. `goes_in`: it can become one of its keys.
+    fn place_of_key(&mut self, class: &str, base: &str, key: &Expr, of: Ty, goes_in: bool) -> Key {
+        self.need_both(class);
+        let keys = self.f.arg(of, 0);
+        let copy = self.is_copy(keys);
+        let v = match goes_in && !copy {
+            true => {
+                let own = self.own(key, keys);
+                Val { null: self.f.null(keys), ..self.own_val(own, BLOCK, keys) }
+            }
+            false => self.val(key, false),
+        };
         // Whether one of the keys that are there can be the missing one.
-        let null = self.f.null(self.f.arg(of, 0));
+        let null = self.f.null(keys);
         if matches!(key.kind, ExprKind::Null) {
             let find = format!("{base}.find(0, |it| it.is_none())");
             return Key { lets: String::new(), key: "None".into(), find, maybe: None };
         }
         let (mut lets, mut it) = (String::new(), tight(&v.code, v.prec, ATOM));
-        if !is_name(&it) {
+        // One that is not there is lent as what is not there.
+        let lends = v.null && !copy && !goes_in && v.mode != Mode::Ref;
+        if !is_name(&it) || lends {
             let base = match &key.kind {
                 ExprKind::Field { name, .. } => snake(name),
                 _ => snake(&self.p.classes[class].short),
             };
             it = self.free_name(&base);
             self.names_used.insert(it.clone());
-            lets = format!("let {it} = {};\n", v.code);
+            let code = if copy || v.mode == Mode::Own { v.code.clone() } else { self.adapt_ref(&v, v.null) };
+            lets = format!("let {it} = {code};\n");
         }
-        let mut code = self.asks_code(class, &it);
-        let same = if null {
-            let same = self.asks_equals(class, &it, "it", false);
-            if v.null {
-                code = format!("{it}.map_or(0, |{it}| {code})");
-                format!("match ({it}, *it) {{ (Some({it}), Some(it)) => {same}, ({it}, it) => {it} == it }}")
-            } else {
-                format!("it.is_some_and(|it| {same})")
-            }
-        } else {
-            self.asks_equals(class, &it, "*it", false)
-        };
-        let find = format!("{base}.find({code}, |it| {same})");
+        let find = self.finds(class, base, &it, keys, v.null);
         let key = if null && !v.null { format!("Some({it})") } else { it.clone() };
         Key { lets, key, find, maybe: (v.null && !null).then_some(it) }
     }
 
+    /// The call that finds the key of this name in the container, where `missing` says whether the
+    /// name can stand for none.
+    fn finds(&mut self, class: &str, base: &str, it: &str, keys: Ty, missing: bool) -> String {
+        let (copy, null) = (self.is_copy(keys), self.f.null(keys));
+        let mut code = self.asks_code(class, it);
+        let same = if null {
+            let same = self.asks_equals(class, it, "it", false);
+            if missing && copy {
+                code = format!("{it}.map_or(0, |{it}| {code})");
+                format!("match ({it}, *it) {{ (Some({it}), Some(it)) => {same}, ({it}, it) => {it} == it }}")
+            } else if missing {
+                code = format!("{it}.as_ref().map_or(0, |{it}| {code})");
+                format!(
+                    "match (&{it}, it) {{ (Some({it}), Some(it)) => {same}, ({it}, it) => {it}.is_none() && it.is_none() }}"
+                )
+            } else {
+                format!("it{}.is_some_and(|it| {same})", if copy { "" } else { ".as_ref()" })
+            }
+        } else {
+            self.asks_equals(class, it, if copy { "*it" } else { "it" }, false)
+        };
+        format!("{base}.find({code}, |it| {same})")
+    }
+
+    /// Lines that add all that comes from `items`: elements, or pairs of a key and a value.
+    fn adds(&mut self, class: &str, base: &str, of: Ty, items: &str) -> String {
+        let keys = self.f.arg(of, 0);
+        let map = *self.f.shape(of) == Shape::Map;
+        // Names of the loop alone, which others can have after it.
+        let key = self.free_name(&snake(&self.p.classes[class].short));
+        let place = self.free_name("place");
+        let find = self.finds(class, base, &key, keys, self.f.null(keys));
+        let (each, given) = match map {
+            true => (format!("({key}, value)"), format!("{key}, value")),
+            false => (key.clone(), key),
+        };
+        format!("for {each} in {items} {{\nlet {place} = {find};\n{base}.insert({place}, {given});\n}}\n")
+    }
+
+    /// A new container with all that comes from `items`.
+    pub fn all_by_equals(&mut self, class: &str, ty: Ty, items: &str) -> Val {
+        let name = self.equal_container(*self.f.shape(ty) == Shape::Map);
+        let all = self.free_name("all");
+        let adds = self.adds(class, &all, ty, items);
+        self.own_val(format!("{{\nlet mut {all} = {name}::new();\n{adds}{all}\n}}"), BLOCK, ty)
+    }
+
+    /// What is given as a whole: the elements of a list or a set, or the pairs of a map.
+    fn all_of(&mut self, given: &[Expr], ty: Ty) -> String {
+        let elem = self.f.arg(ty, 0);
+        let map = *self.f.shape(ty) == Shape::Map;
+        let mut parts = given;
+        if let [Expr { kind: ExprKind::Items(items), .. }] = given {
+            parts = items;
+        } else if let [one] = given {
+            if map {
+                let m = self.container(one, false);
+                let (k, v) = (self.cloned("k", self.f.arg(m.ty, 0)), self.cloned("v", self.f.arg(m.ty, 1)));
+                return format!("{}.iter().map(|(k, v)| ({k}, {v}))", tight(&m.code, m.prec, ATOM));
+            }
+            if let Some(items) = super::ops::listed(one) {
+                let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
+                return format!("[{}]", items.join(", "));
+            }
+            let from = self.stream_of(one);
+            return self.owned_items(from, elem);
+        }
+        let items: Vec<String> = if map {
+            let value = self.f.arg(ty, 1);
+            parts
+                .chunks(2)
+                .map(|p| format!("({}, {})", self.own(&p[0], elem), self.own(&p[1], value)))
+                .collect()
+        } else {
+            parts.iter().map(|i| self.own(i, elem)).collect()
+        };
+        format!("[{}]", items.join(", "))
+    }
+
+    /// Makes such a container of what another one has, or adds all of that to it.
+    fn many_by_equals(&mut self, e: &Expr, name: &str, args: &[Expr], top: bool) -> Option<Val> {
+        let ty = self.f.of(e);
+        if matches!(name, "set.of" | "map.of") || name.contains(".copy_") || name.ends_with(".frozen_copy") {
+            let class = self.by_equals(ty)?;
+            if args.is_empty() || matches!(args, [Expr { kind: ExprKind::Items(i), .. }] if i.is_empty()) {
+                let name = self.equal_container(name.starts_with("map"));
+                return Some(self.made(format!("{name}::new()"), ty));
+            }
+            let items = self.all_of(args, ty);
+            return Some(self.all_by_equals(&class, ty, &items));
+        }
+        let of = self.f.of(&args[0]);
+        let class = self.by_equals(of)?;
+        self.need_both(&class);
+        if name == "map.merge" {
+            return Some(self.merged(&class, e, args, top));
+        }
+        let mut items = self.all_of(&args[1..], of);
+        let m = self.container(&args[0], true);
+        let base = tight(&m.code, m.prec, ATOM);
+        let mut lets = String::new();
+        if conflicts(&base, &items) {
+            let more = self.free_name("more");
+            self.names_used.insert(more.clone());
+            lets = format!("let {more}: Vec<_> = {items}.collect();\n");
+            items = more;
+        }
+        let adds = self.adds(&class, &base, of, &items);
+        Some(self.own_val(format!("{{\n{lets}{adds}}}"), BLOCK, ty))
+    }
+
+    /// `map.merge(key, value, join)`: the value goes in, or what `join` makes of it and the old one.
+    fn merged(&mut self, class: &str, e: &Expr, args: &[Expr], top: bool) -> Val {
+        let (of, ty) = (self.f.of(&args[0]), self.f.of(e));
+        let vt = self.f.arg(of, 1);
+        let copy = self.is_copy(vt);
+        let given = self.own(&args[2], vt);
+        let m = self.container(&args[0], true);
+        let base = tight(&m.code, m.prec, ATOM);
+        let Key { mut lets, key, find, .. } = self.place_of_key(class, &base, &args[1], of, true);
+        let place = self.found_at(&mut lets, &find);
+        if super::ops::adds(&args[3]) && matches!(self.f.shape(vt), Shape::Prim(Type::I32 | Type::I64)) {
+            let code = format!("*{base}.or_insert_with({place}, {key}, || 0) += {given}");
+            if e.ty == Type::Void || top {
+                let lets = self.before(top, lets);
+                return in_block(&lets, self.own_val(code, 30, ty));
+            }
+        }
+        let (p, made) = self.inline(&args[3], &[(vt, Mode::Ref), (vt, Mode::Ref)], false, Inline::Own);
+        if made.null && !self.f.null(vt) {
+            let code = self.error("merging values, which can take the key out again");
+            return self.own_val(code, ATOM, ty);
+        }
+        let mut names = p.split(", ").map(|n| n.trim_start_matches('&').to_string());
+        let (old, new) = (names.next().unwrap_or("_".into()), names.next().unwrap_or("_".into()));
+        let new = if new == "_" { "new".to_string() } else { new };
+        let (had, lent) = if copy {
+            (format!("Some(&{old})"), String::new())
+        } else {
+            (format!("Some({old})"), format!("let {new} = &{new};\n"))
+        };
+        lets.push_str(&format!("let {new} = {given};\n"));
+        lets.push_str(&format!(
+            "let {new} = match {base}.get({place}) {{\n{had} => {{\n{lent}{}\n}}\nNone => {new},\n}};\n",
+            made.code
+        ));
+        let last = if e.ty == Type::Void || top {
+            format!("{base}.insert({place}, {key}, {new})")
+        } else {
+            format!(
+                "{{\n{base}.insert({place}, {key}, {new}{});\n{new}\n}}",
+                if copy { "" } else { ".clone()" }
+            )
+        };
+        let v = self.own_val(last, ATOM, ty);
+        let lets = self.before(top, lets);
+        in_block(&lets, v)
+    }
+
+    /// All objects of the class can be asked for both.
+    fn need_both(&mut self, class: &str) {
+        let asks = |method: &str| self.p.made(class).all(|c| self.p.implementation(c, method).is_some());
+        if !asks("equals/1") || !asks("hashCode/0") {
+            self.error(format!(
+                "looking for objects of {class}, which several places share, where not all say what is equal"
+            ));
+        }
+    }
+
     /// `it.hash_code(world)`, for a place in a pool.
-    fn asks_code(&mut self, class: &str, it: &str) -> String {
+    pub fn asks_code(&mut self, class: &str, it: &str) -> String {
         let (_, owner) = self.p.targets(class, "hashCode/0").into_iter().next().unwrap_or_default();
         let level = self.world_of(&(owner, "hashCode/0".to_string()));
         format!("{it}.{}", self.text_call(class, "hashCode/0", level))
@@ -164,6 +329,12 @@ impl Gen<'_> {
             self.by_equals(ty)?;
             let name = self.equal_container(name.starts_with("map"));
             return Some(self.made(format!("{name}::new()"), ty));
+        }
+        let many = matches!(name, "map.merge" | "add_all" | "map.put_all" | "set.of" | "map.of")
+            || name.contains(".copy_")
+            || name.ends_with(".frozen_copy");
+        if many {
+            return self.many_by_equals(e, name, args, top);
         }
         let looks = matches!(
             name,
@@ -193,7 +364,8 @@ impl Gen<'_> {
         let own = matches!(name, "map.put" | "map.put_if_absent").then(|| self.own(&args[2], value(self)));
         let m = self.container(&args[0], changes || write && map);
         let base = tight(&m.code, m.prec, ATOM);
-        let Key { mut lets, key, find, maybe } = self.place_of_key(&class, &base, &args[1], of);
+        let goes_in = matches!(name, "map.put" | "map.put_if_absent" | "map.compute_if_absent" | "set.add");
+        let Key { mut lets, key, find, maybe } = self.place_of_key(&class, &base, &args[1], of, goes_in);
         let own = own.map(|own| {
             if crate::infer::pure(&args[2]) {
                 return own;
@@ -239,18 +411,19 @@ impl Gen<'_> {
                 let (p, made) = self.inline(&args[2], &[(kt, Mode::Ref)], false, Inline::Own);
                 let place = self.found_at(&mut lets, &find);
                 if p != "_" && p != key {
-                    lets.push_str(&format!("let {p} = &{key};\n"));
+                    lets.push_str(&match p.strip_prefix('&') {
+                        Some(name) => format!("let {name} = {key};\n"),
+                        None => format!("let {p} = &{key};\n"),
+                    });
                 }
-                let first = if mentions(&made.code, "world") || made.code.contains('?') {
-                    // What makes the value needs what the map is in.
+                let of_key = p != "_" && !self.is_copy(kt) && mentions(&made.code, &p);
+                let first = if of_key || mentions(&made.code, "world") || made.code.contains('?') {
+                    // What makes the value needs what the map is in, or the key.
                     lets.push_str(&format!(
                         "if {place}.is_err() {{\nlet made = {};\n{base}.insert({place}, {key}, made);\n}}\n",
                         made.code
                     ));
-                    let again = self.free_name("place");
-                    self.names_used.insert(again.clone());
-                    lets.push_str(&format!("let {again} = {find};\n"));
-                    format!("{base}.get_mut({again}).unwrap()")
+                    format!("{base}.get_mut({place}.or(Ok({base}.len() - 1))).unwrap()")
                 } else {
                     let make = match made.code.strip_suffix("()") {
                         Some(new) if is_name(&new.replace("::", "_")) => new.to_string(),

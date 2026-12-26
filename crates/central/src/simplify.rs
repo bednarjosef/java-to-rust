@@ -1102,6 +1102,14 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 _ => ExprKind::Cast(Box::new(make(held, e.line, ExprKind::Cast(Box::new(of))))),
             })
         }
+        // Half of a character outside of the first 65,536 is only ever a number.
+        ExprKind::Cast(of)
+            if matches!(e.ty, Type::I32 | Type::I64)
+                && matches!(of.kind, ExprKind::Char(c) if char::from_u32(c).is_none()) =>
+        {
+            let ExprKind::Char(c) = of.kind else { unreachable!("it was one") };
+            Some(ExprKind::Int(c.into()))
+        }
         // `(String) null` only says which method is called.
         ExprKind::Cast(of) if matches!(of.kind, ExprKind::Null) && !e.ty.is_prim() => {
             e.ty = Type::Null;

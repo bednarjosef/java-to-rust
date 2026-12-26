@@ -244,7 +244,7 @@ final class ClassLowering {
                 case "json.array" -> Json.tuple("List", DOCUMENT);
                 case "map.keys" -> Json.tuple("Set", "\"Str\"");
                 case "map.entries" -> Json.tuple("Set", Json.tuple("Entry", "\"Str\"", DOCUMENT));
-                case "path.name" -> Json.tuple("Lib", "\"Path\"");
+                case "path.name", "path.absolute" -> Json.tuple("Lib", "\"Path\"");
                 case "fs.read_text" -> "\"Str\"";
                 case "lines.all" -> Json.tuple("List", "\"Str\"");
                 default -> throw new IllegalStateException(names[i]);
@@ -701,7 +701,7 @@ final class ClassLowering {
     }
 
     /** The locals with what a field held when a statement began. */
-    private final Map<VarSymbol, String> kept = new HashMap<>();
+    private final Map<String, String> kept = new HashMap<>();
     /** What the method calls values of the types that it tests for, where they have no name of their own in the core. */
     private final List<String> tests = new ArrayList<>();
 
@@ -716,17 +716,19 @@ final class ClassLowering {
         if (stays || leads(bare)) {
             return value;
         }
-        boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && TreeInfo.name(f.selected) != null
-                && TreeInfo.name(f.selected).contentEquals("this");
-        if (field && named instanceof VarSymbol v && here != null && !all.statics.sets(here, v)) {
-            if (usedUp(here, e)) {
+        boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && !named.isStatic() && f.selected instanceof JCIdent of
+                && (of.name.contentEquals("this") || of.sym instanceof VarSymbol o && (o.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0
+                        && here != null && o.pos < here.getStartPosition());
+        if (field && named instanceof VarSymbol v && here != null && earlier(here, bare).stream().noneMatch(t -> all.statics.sets(t, v))) {
+            if (usedUp(here, e) && !all.statics.sets(here, v)) {
                 return value;
             }
             // The variable has the same value when the statement begins.
-            String name = kept.get(v);
-            if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(v)) + ","))) {
+            String asked = bare.toString();
+            String name = kept.get(asked);
+            if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(asked)) + ","))) {
                 name = fresh(v.name.toString());
-                kept.put(v, name);
+                kept.put(asked, name);
                 before.add(stmt(e, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", value(bare))));
             }
             return needed(expr(type(type), e, Json.tuple("Local", Json.string(name))), bare);
@@ -769,6 +771,41 @@ final class ClassLowering {
             }
         }.scan(statement);
         return found[0];
+    }
+
+    /** The parts of the statement that run before {@code e}: all of it where some can run again, or {@code e} later. */
+    private static List<JCTree> earlier(JCTree statement, JCTree e) {
+        if (!(statement instanceof JCExpressionStatement || statement instanceof JCVariableDecl || statement instanceof JCReturn
+                || statement instanceof JCThrow || statement instanceof JCIf)) {
+            return List.of(statement);
+        }
+        List<JCTree> out = new ArrayList<>();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            private boolean found;
+
+            @Override
+            public void visitLambda(JCLambda l) {
+                super.visitLambda(l);
+                if (found) {
+                    out.add(statement);
+                }
+            }
+
+            @Override
+            public void scan(JCTree t) {
+                if (t == null || found) {
+                    return;
+                }
+                int inside = out.size();
+                found = t == e;
+                super.scan(t);
+                if (!found) {
+                    out.subList(inside, out.size()).clear();
+                    out.add(t);
+                }
+            }
+        }.scan(statement);
+        return out;
     }
 
     /** Whether the statement always runs {@code e}, once, and code of the program's own before it only in {@code e}. */
@@ -1142,6 +1179,9 @@ final class ClassLowering {
             }
             if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
                 return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
+            }
+            if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.contentEquals("pathSeparator")) {
+                return literal(":", JavaFrontend.symbols.stringType, at);
             }
             if (owner.getQualifiedName().contentEquals("java.io.File") && v.name.toString().startsWith("separator")) {
                 return op(type(v.type), at, v.name.contentEquals("separator") ? "path.separator" : "path.separator_char", List.of());
@@ -1638,6 +1678,12 @@ final class ClassLowering {
     /** What writes a file, by how it is to be opened, and what makes a new directory; or null for anything else. */
     private String file(JCMethodInvocation m, MethodSymbol sym) {
         String name = sym.name.toString();
+        if (m.args.size() == 2 && Set.of("exists", "notExists", "isDirectory", "isRegularFile").contains(name)
+                && TreeInfo.symbol(TreeInfo.skipParens(m.args.get(1))) instanceof VarSymbol v && v.name.contentEquals("NOFOLLOW_LINKS")) {
+            String how = name.equals("isDirectory") ? "_dir" : name.equals("isRegularFile") ? "_file" : "";
+            String there = op("\"Bool\"", m, "fs.itself" + how, List.of(value(m.args.head)));
+            return name.equals("notExists") ? expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", there)) : there;
+        }
         if (name.equals("notExists") && m.args.size() == 1) {
             return expr("\"Bool\"", m, Json.node("Unary", "op", "\"Not\"", "e", op("\"Bool\"", m, "fs.exists", List.of(value(m.args.head)))));
         }
@@ -3073,6 +3119,9 @@ final class ClassLowering {
         }
         if (list) {
             over = items(over, t, f.expr);
+        }
+        if (t.tsym.getQualifiedName().contentEquals("java.nio.file.Path")) {
+            over = op(Json.tuple("List", type(t)), f.expr, "path.names", List.of(over));
         }
         over = snapshot(over, t, f.expr);
         Type element = element(t);

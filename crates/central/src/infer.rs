@@ -947,7 +947,8 @@ impl Infer<'_> {
 
     /// Brings together places that hold unlike values.
     fn refuse(&mut self, text: String, what: String, line: u32) {
-        self.f.errors.push(Place { text, what, methods: vec![self.method.clone()], line });
+        let methods = vec![self.method.clone()];
+        self.f.errors.push(Place { text, what, methods, line, records: Vec::new() });
     }
 
     fn mix(&mut self, a: u32, b: u32) {
@@ -2907,7 +2908,7 @@ impl Infer<'_> {
                 self.mark(r.dynamic);
                 if name == "match.maybe" { self.missing(r) } else { r }
             }
-            "json.get" | "json.get_at" | "path.parent" => {
+            "json.get" | "json.get_at" | "path.parent" | "path.root" => {
                 let r = out(self);
                 self.missing(r)
             }

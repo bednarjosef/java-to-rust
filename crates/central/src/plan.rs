@@ -1202,6 +1202,7 @@ pub fn resizes(op: &str) -> bool {
             | "sb.delete_at"
             | "sb.replace"
             | "sb.push_range"
+            | crate::lent_texts::BACK
             | "iter.remove"
     )
 }

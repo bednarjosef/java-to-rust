@@ -362,7 +362,12 @@ fn made_simple(p: &mut Closed) {
     pass("merged", p, crate::merged::merge);
     pass("locks", p, crate::locks::without);
     pass("markers", p, crate::markers::named);
+    pass("constants", p, crate::markers::enums);
     pass("sorters", p, crate::sorters::sorters);
+    if pass("stand-ins", p, crate::stand_ins::without) {
+        pass("dissolved", p, dissolved);
+    }
+    pass("lent texts", p, crate::lent_texts::improve);
     pass("built", p, crate::built::build);
     pass("causes", p, crate::causes::given);
     pass("matchers", p, crate::matchers::matchers);
@@ -377,6 +382,10 @@ fn made_simple(p: &mut Closed) {
     pass("worded", p, crate::worded::word);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
+    if crate::matchers::any(p) {
+        // What small methods hand on is where it is used now.
+        pass("matchers", p, crate::matchers::matchers);
+    }
     if pass("builders", p, crate::builders::merge) {
         pass("dissolved", p, dissolved);
     }

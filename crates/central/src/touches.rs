@@ -464,7 +464,13 @@ pub fn only_here(p: &Closed, body: &[Stmt], place: &Expr) -> bool {
 
 /// Whether `e` makes an object whose constructors tell nothing else of it.
 fn made_apart(p: &Closed, e: &Expr) -> bool {
-    let (ExprKind::New { ctor, .. }, Type::Class(class, _)) = (&e.kind, &e.ty) else { return false };
+    let (ctor, class) = match (&e.kind, &e.ty) {
+        (ExprKind::New { ctor, .. }, Type::Class(class, _)) => (ctor, class),
+        (ExprKind::Cast(e), _) => return made_apart(p, e),
+        // What a front end has for an object with the same fields as another one.
+        (ExprKind::Call { method, .. }, _) => return method == "<copy>",
+        _ => return false,
+    };
     let mut at = Some((class.clone(), ctor.clone()));
     while let Some(k) = at.take() {
         let Some(m) = p.methods.get(&k) else { return false };

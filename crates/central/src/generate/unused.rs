@@ -870,6 +870,22 @@ impl<'a> Visit<'a> for Calls<'_, 'a> {
     }
 }
 
+/// The stretches of lists that code looks at, from the outside in.
+#[derive(Default)]
+struct Looks<'e>(Vec<&'e syn::ExprIndex>);
+
+impl<'e> Visit<'e> for Looks<'e> {
+    fn visit_expr_index(&mut self, i: &'e syn::ExprIndex) {
+        let whole = |r: &syn::ExprRange| r.start.is_none() && r.end.is_none();
+        if matches!(&*i.index, Expr::Range(r) if !whole(r)) {
+            self.0.push(i);
+        }
+        visit::visit_expr_index(self, i);
+    }
+
+    fn visit_expr_closure(&mut self, _: &'e syn::ExprClosure) {}
+}
+
 /// Leaves out what is worked out for nothing.
 struct Idle<'p, 't, 'e> {
     program: &'p Program<'e>,
@@ -880,6 +896,26 @@ struct Idle<'p, 't, 'e> {
 }
 
 impl Idle<'_, '_, '_> {
+    /// What is left of a value that nothing reads: a look at an element or a stretch of a list, which
+    /// ends the program where there is none. The next statement can do the same.
+    fn failing(&self, e: &Expr, then: &[Stmt]) -> String {
+        let mut looks = Looks::default();
+        looks.visit_expr(e);
+        if let Expr::Index(i) = bare(e) {
+            looks.0.insert(0, i);
+        }
+        let next = then.iter().find(|s| self.less(s, &[]).is_none_or(|new| !new.is_empty()));
+        let next = next.map(|s| s.to_token_stream().to_string()).unwrap_or_default();
+        looks.0.retain(|i| !next.contains(&i.to_token_stream().to_string()));
+        match looks.0.first() {
+            Some(i) => {
+                let lent = if matches!(*i.index, Expr::Range(_)) { "&" } else { "" };
+                format!("_ = {lent}{};", &self.text[at(*i)])
+            }
+            None => String::new(),
+        }
+    }
+
     /// What to write instead of the statement, if it is for nothing.
     fn less(&self, s: &Stmt, then: &[Stmt]) -> Option<String> {
         let quiet = |e: &Expr| self.program.is_quiet(e, self.of);
@@ -898,7 +934,7 @@ impl Idle<'_, '_, '_> {
                     _ => return None,
                 };
                 if quiet(&init.expr) && !self.program.has_end(&init.expr) {
-                    return Some(String::new());
+                    return Some(self.failing(&init.expr, then));
                 }
                 self.program.alone(bare(&init.expr), self.of, self.text).filter(|_| for_nothing)
             }
@@ -916,9 +952,8 @@ impl Idle<'_, '_, '_> {
                 Some(String::new())
             }
             Stmt::Expr(Expr::Path(_) | Expr::Block(_), _) => None,
-            Stmt::Expr(e, Some(_)) => {
-                (quiet(e) && !e.to_token_stream().to_string().contains(". unwrap ()")).then(String::new)
-            }
+            Stmt::Expr(e, Some(_)) => (quiet(e) && !e.to_token_stream().to_string().contains(". unwrap ()"))
+                .then(|| self.failing(e, then)),
             _ => None,
         }
     }
