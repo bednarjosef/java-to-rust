@@ -3318,7 +3318,7 @@ impl Gen<'_> {
     }
 
     /// What an operation gives that looks for nothing where nothing is missing.
-    fn finds_nothing(&mut self, name: &str, args: &[Expr], ty: Ty) -> Option<Val> {
+    pub fn finds_nothing(&mut self, name: &str, args: &[Expr], ty: Ty) -> Option<Val> {
         let [of, Expr { kind: ExprKind::Null, .. }, ..] = args else { return None };
         let of_type = self.f.of(of);
         let part = self.f.arg(of_type, usize::from(name == "map.has_value"));
@@ -5559,6 +5559,17 @@ impl Gen<'_> {
             "str.index_of_from" | "str.last_index_of_from" => {
                 let find = if name == "str.index_of_from" { "index_of_from" } else { "last_index_of_from" };
                 out!("{}", self.searched(find, args))
+            }
+            // `s.substring(0, 4).equalsIgnoreCase("tel:")`
+            "str.starts_with" | "str.ends_with"
+                if let [_, Expr { kind: ExprKind::Str(word), .. }, _] = args =>
+            {
+                let word = word.to_lowercase();
+                if name == "str.ends_with" {
+                    return out!("{}.to_lowercase().ends_with({word:?})", text!(0));
+                }
+                let start = format!("get(..{})", word.len());
+                out!("{}.{start}.is_some_and(|start| start.eq_ignore_ascii_case({word:?}))", text!(0))
             }
             "str.contains" | "str.starts_with" | "str.ends_with" => {
                 let x = self.needle(&args[1]);

@@ -477,6 +477,7 @@ features/TextOrBuffer
 features/TextPartsThatChangeAnObject
 features/TextReadBeforeItChanges
 features/TextStillGrowing
+features/TextsOfFailures
 features/TextsOfOneCharacter
 features/ThenGoesOn
 features/ThreeLevelConstructors
@@ -929,6 +930,7 @@ whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
 whole-program/StacksThatAreEmpty
 whole-program/StartsAndRests
+whole-program/StartsAnyCase
 whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StepsAndTables
