@@ -1367,6 +1367,11 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             {
                 Some(ExprKind::Bool(false))
             }
+            (ExprKind::Int(0), other, BinOp::And) | (other, ExprKind::Int(0), BinOp::And)
+                if e.ty.is_int() && !matches!(other, ExprKind::Call { .. }) && pure(l) && pure(r) =>
+            {
+                Some(ExprKind::Int(0))
+            }
             // `1 + (n - 1)`
             (ExprKind::Int(_), ExprKind::Binary { op: BinOp::Add | BinOp::Sub, l: x, r: n }, BinOp::Add)
                 if e.ty.is_int()

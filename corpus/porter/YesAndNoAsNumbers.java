@@ -65,9 +65,17 @@ public class YesAndNoAsNumbers {
         return bits >> 5 & 1;
     }
 
+    /** Nobody has dug one yet. */
+    static int tunnels() {
+        return 0;
+    }
+
     static int blocked(Field field, Mover mover, int x, int y) {
         if ((field.inside(x, y) & 1) == 0) {
             return 1;
+        }
+        if ((tunnels() & 1) != 0) {
+            return 0;
         }
         return mover.mayCross(field.bits(x, y)) == 0 ? 1 : 0;
     }

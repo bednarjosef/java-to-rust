@@ -394,9 +394,27 @@ impl Numbers {
     }
 }
 
+/// The methods whose results are numbers that the program only compares, or takes bits of.
+fn only_compared(p: &Closed, targets: &Targets) -> HashSet<MethodKey> {
+    let (mut asked, mut calls) = (HashSet::new(), Vec::new());
+    each_expr(p, &mut |e| match &e.kind {
+        ExprKind::Binary { op, l, r } if *op == BinOp::And || op.turned().is_some() => {
+            asked.extend([l.id, r.id]);
+        }
+        ExprKind::Call { .. } if e.ty.is_int() => calls.push(e),
+        _ => {}
+    });
+    let mut out: HashSet<MethodKey> = calls.iter().flat_map(|e| targets.of(e)).collect();
+    for e in calls.into_iter().filter(|e| !asked.contains(&e.id)) {
+        targets.of(e).iter().for_each(|k| _ = out.remove(k));
+    }
+    out
+}
+
 fn inline(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
+    let compared = only_compared(p, &targets);
     let mut short: BTreeMap<MethodKey, Short> = BTreeMap::new();
     for (k, m) in &p.methods {
         let (value, void) = match m.body.as_deref() {
@@ -415,7 +433,7 @@ fn inline(p: &mut Closed) -> bool {
             // What an iterator is asked is known as long as it is a call.
             || crate::nexts::asks(p, k)
             // rustc refuses a division by a zero that it sees.
-            || matches!(value.kind, ExprKind::Int(0))
+            || matches!(value.kind, ExprKind::Int(0)) && !compared.contains(k)
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
                 || walks(value)
                 || times == 1 && weight(m, value) <= 10 && !branches(value))
