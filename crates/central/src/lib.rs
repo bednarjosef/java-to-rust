@@ -133,6 +133,7 @@ mod unrelated;
 mod views;
 mod walks;
 mod whole;
+mod widened;
 mod wrappers;
 
 use hashbrown::HashSet;

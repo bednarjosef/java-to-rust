@@ -851,6 +851,7 @@ whole-program/WaitingLines
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj
+whole-program/WidenedOnTheWay
 whole-program/WorldAsked
 whole-program/WrittenAndRead
 whole-program/WrittenInto

@@ -144,6 +144,9 @@ pub struct Method {
     pub ret: Type,
     pub body: Option<Vec<Stmt>>,
     pub tparams: Vec<String>,
+    /// What the source calls a value of a type that it tests for, where the code has no name for it.
+    #[serde(default)]
+    pub tests: Vec<Param>,
     #[serde(default)]
     pub line: u32,
 }

@@ -3511,7 +3511,17 @@ impl Gen<'_> {
                         return out!("{b}.extend({items})");
                     }
                 }
-                let from = self.stream_of(&args[1]);
+                // What a stream gives needs no list of its own on the way.
+                let from = match &args[1].kind {
+                    ExprKind::Op(n, of) if n == "stream.to_frozen_list" => self.stream_of(&of[0]),
+                    ExprKind::Op(n, of)
+                        if n == "stream.collect"
+                            && matches!(&of[1].kind, ExprKind::Op(n, _) if n == "into.list") =>
+                    {
+                        self.stream_of(&of[0])
+                    }
+                    _ => self.stream_of(&args[1]),
+                };
                 let (b, t) = base!(&args[0], true);
                 if *self.f.shape(t) == Shape::Set {
                     self.need_key(t);

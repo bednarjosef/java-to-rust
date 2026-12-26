@@ -98,6 +98,7 @@ fn declare(p: &mut Closed, names: Vec<String>) {
         ret: of,
         body: Some(Vec::new()),
         tparams: Vec::new(),
+        tests: Vec::new(),
         line: 0,
     };
     p.methods.insert((MARKER.into(), ctor), new);

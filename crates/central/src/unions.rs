@@ -177,13 +177,24 @@ impl<'a> Unions<'a> {
             }
         }
         let mut tests = Tests { u: self, first: Vec::new(), fresh: 0, caught, fields };
+        let mut called = std::mem::take(&mut out.called);
         for (k, m) in &mut out.methods {
             tests.u.method = k.clone();
+            for Param { name, ty } in &m.tests {
+                for u in 0..tests.u.all.len() {
+                    if let [(class, ..)] = &tests.matching(u, ty)[..] {
+                        called.entry((k.clone(), class.clone())).or_insert_with(|| name.clone());
+                    }
+                }
+            }
             if let Some(body) = &mut m.body {
-                tests.names(body);
+                for (class, name) in tests.names(body) {
+                    called.entry((k.clone(), class)).or_insert(name);
+                }
                 tests.stmts(body);
             }
         }
+        out.called = called;
         let mut u = tests.u;
         for (i, places) in u.compared.clone() {
             if u.all[i].members.iter().any(|m| matches!(m.of, Type::Fn(..))) {
@@ -957,6 +968,7 @@ impl<'a> Unions<'a> {
                 ret,
                 body,
                 tparams: Vec::new(),
+                tests: Vec::new(),
                 line: 0,
             };
             let text = "toString/0";
@@ -1062,8 +1074,9 @@ struct Tests<'a> {
 
 impl Tests<'_> {
     /// `o instanceof Double d` gives the value a name of the kind it is found to be. The name goes,
-    /// and what reads it reads the value in `o`, where nothing changes `o`.
-    fn names(&mut self, body: &mut Vec<Stmt>) {
+    /// and what reads it reads the value in `o`, where nothing changes `o`. Gives the names that went,
+    /// each with the class of the family for the kind.
+    fn names(&mut self, body: &mut Vec<Stmt>) -> Vec<(String, String)> {
         let mut names: HashMap<String, (Expr, Type)> = HashMap::new();
         let mut others: Vec<String> = Vec::new();
         let u = &self.u;
@@ -1090,7 +1103,7 @@ impl Tests<'_> {
         );
         names.retain(|n, _| !others.contains(n));
         if names.is_empty() {
-            return;
+            return Vec::new();
         }
         rewrite_stmts(body, &mut |e| match &mut e.kind {
             ExprKind::Is { e: of, .. } => {
@@ -1130,6 +1143,13 @@ impl Tests<'_> {
             }
         }
         unnamed(body, &names);
+        let mut gone: Vec<_> = names.into_iter().collect();
+        gone.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let class = |(name, (of, class)): (String, (Expr, Type))| {
+            let family = self.u.union(&of.ty)?;
+            Some((self.u.member(family, &class), name.split('#').next()?.to_string()))
+        };
+        gone.into_iter().filter_map(class).collect()
     }
 
     fn stmts(&mut self, body: &mut Vec<Stmt>) {

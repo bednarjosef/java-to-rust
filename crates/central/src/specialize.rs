@@ -48,6 +48,8 @@ pub struct Closed {
     pub tied: BTreeSet<(MethodKey, usize)>,
     /// Whether the two questions that iterators are asked have been made one.
     pub asked: bool,
+    /// What a method calls a value of a kind that it tests for: `instanceof Integer count`.
+    pub called: HashMap<(MethodKey, String), String>,
     /// How many places held each such object.
     pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.
@@ -325,6 +327,7 @@ fn close_with(
     pass("formats", p, crate::formats::formats);
     pass("views", p, crate::views::views);
     pass("texts", p, crate::texts::texts);
+    pass("widened", p, crate::widened::widened);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
     pass("opened", p, crate::opened::open);
@@ -636,6 +639,7 @@ impl<'a> Specializer<'a> {
             ret: ty,
             body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(value)) }]),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: 0,
         };
         self.out.methods.insert((owner, method.name.clone()), method);
@@ -674,6 +678,7 @@ impl<'a> Specializer<'a> {
                     ret: Type::Any,
                     body: None,
                     tparams: Vec::new(),
+                    tests: Vec::new(),
                     line: 0,
                 };
                 self.out.methods.insert((class, name), read);
@@ -708,6 +713,7 @@ impl<'a> Specializer<'a> {
                 ret: Type::Str,
                 body: Some(vec![Stmt { line: 0, kind: StmtKind::Return(Some(text)) }]),
                 tparams: Vec::new(),
+                tests: Vec::new(),
                 line: 0,
             };
             self.out.methods.insert((c, made.name.clone()), made);
@@ -930,6 +936,8 @@ impl<'a> Specializer<'a> {
             (None, _) => None,
         };
         self.statics_of(class);
+        let tests = m.tests.iter();
+        let tests = tests.map(|q| Param { ty: self.ty(&q.ty, &subst), ..q.clone() }).collect();
         let closed = Method {
             name,
             short: m.short.clone(),
@@ -938,6 +946,7 @@ impl<'a> Specializer<'a> {
             ret,
             body,
             tparams: Vec::new(),
+            tests,
             line: m.line,
         };
         self.out.methods.insert(at, closed);
@@ -1622,6 +1631,7 @@ impl<'a> Specializer<'a> {
             ret,
             body: Some(body),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: e.line,
         };
         let short = method.split('/').next().unwrap_or(method);

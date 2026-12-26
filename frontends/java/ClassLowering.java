@@ -626,6 +626,8 @@ final class ClassLowering {
 
     /** The locals with what a field held when a statement began. */
     private final Map<VarSymbol, String> kept = new HashMap<>();
+    /** What the method calls values of the types that it tests for, where they have no name of their own in the core. */
+    private final List<String> tests = new ArrayList<>();
 
     /** {@code value}, that of {@code e}, for a function that is made here: worked out now, and not at each call. */
     String once(String value, JCExpression e, Type type) {
@@ -1213,6 +1215,7 @@ final class ClassLowering {
             if (TreeInfo.skipParens(i.expr) instanceof JCIdent id && id.sym instanceof VarSymbol v && locals.containsKey(v)
                     && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0) {
                 locals.put(p.var.sym, locals.get(v));
+                tests.add(param(p.var.name.toString(), type(p.var.type)));
             } else {
                 String name = declare(p.var.sym);
                 before.add(stmt(i, Json.node("Let", "name", Json.string(name), "ty", type(p.var.type), "init", "null")));
@@ -3030,12 +3033,15 @@ final class ClassLowering {
     }
 
     String method(String name, String shortName, String kind, List<String> params, String ret, List<String> body, List<String> tparams, int line) {
-        return Json.object("name", Json.string(name), "short", Json.string(shortName), "kind", Json.string(kind), "params",
+        String method = Json.object("name", Json.string(name), "short", Json.string(shortName), "kind", Json.string(kind), "params",
                 Json.list(params), "ret", ret, "body", body == null ? "null" : Json.list(body), "tparams", Json.strings(tparams),
-                "line", Integer.toString(line));
+                "tests", Json.list(tests), "line", Integer.toString(line));
+        tests.clear();
+        return method;
     }
 
     void reset() {
+        tests.clear();
         kept.clear();
         locals.clear();
         used.clear();

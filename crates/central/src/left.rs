@@ -419,6 +419,7 @@ mod tests {
             ret: Type::Void,
             body: Some(body),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: 2,
         };
         let mut p = Closed::default();
@@ -472,6 +473,7 @@ mod tests {
             ret,
             body: Some(Vec::new()),
             tparams: Vec::new(),
+            tests: Vec::new(),
             line: 3,
         };
         let list = method(Type::List(Box::new(Type::Str)));
