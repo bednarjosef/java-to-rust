@@ -710,7 +710,6 @@ fn stmt_parts<'a>(s: &'a Stmt, f: &mut impl FnMut(Part<'a>)) {
     }
 }
 
-/// Walks every expression and statement under `body`, outermost first.
 /// The lists of statements that are right in the statement.
 pub fn bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     match &mut s.kind {
@@ -729,6 +728,7 @@ pub fn bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
     }
 }
 
+/// Walks every expression and statement under `body`, outermost first.
 pub fn walk<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr), g: &mut dyn FnMut(&'a Stmt)) {
     for s in body {
         walk_stmt(s, f, g);

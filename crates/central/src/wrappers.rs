@@ -144,7 +144,7 @@ fn others(p: &Closed, found: &HashMap<String, Type>) -> HashSet<String> {
             StmtKind::Expr(e) => expected(e, &e.ty),
             _ => {}
         });
-        crate::collections::returned(m, &mut |e| expected(e, &m.ret));
+        crate::copies::returned(m, &mut |e| expected(e, &m.ret));
     }
     for s in &p.statics {
         s.init.iter().for_each(|e| {

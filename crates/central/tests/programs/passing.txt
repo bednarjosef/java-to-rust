@@ -402,6 +402,7 @@ features/SynchronizedInFinally
 features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
+features/TextStillGrowing
 features/TextsOfOneCharacter
 features/ThenGoesOn
 features/ThreeLevelConstructors
@@ -581,6 +582,7 @@ whole-program/LimitsThatAreNone
 whole-program/LinesAndWords
 whole-program/Listeners
 whole-program/ListenersOfUnits
+whole-program/ListsAndSets
 whole-program/ListsFromMaps
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
@@ -666,6 +668,7 @@ whole-program/PickedOnce
 whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlacesOfFiles
+whole-program/PlacesToLook
 whole-program/PlansInUse
 whole-program/PoolRounds
 whole-program/PositionsAndNumbers

@@ -324,6 +324,7 @@ fn close_with(
     pass("chosen", p, crate::chosen::choose);
     pass("formats", p, crate::formats::formats);
     pass("views", p, crate::views::views);
+    pass("texts", p, crate::texts::texts);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
     pass("opened", p, crate::opened::open);
@@ -656,7 +657,8 @@ impl<'a> Specializer<'a> {
                 let mut m = Method { name: key(&name, &targs), tparams: Vec::new(), ..m.clone() };
                 m.ret = self.ty(&m.ret, &subst);
                 m.params.iter_mut().for_each(|q| q.ty = self.ty(&q.ty, &subst));
-                let wide = m.ret == Type::Any || m.params.iter().any(|q| q.ty == Type::Any);
+                let wide = matches!(m.ret, Type::Any | Type::List(_) | Type::Str)
+                    || m.params.iter().any(|q| q.ty == Type::Any);
                 if wide && m.kind == MethodKind::Instance {
                     self.out.methods.entry((class.clone(), m.name.clone())).or_insert(m);
                 }
