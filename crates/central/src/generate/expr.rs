@@ -4243,7 +4243,10 @@ impl Gen<'_> {
         code: String,
         value: &Expr,
     ) -> String {
-        if self.plan.touches.replaces(self.p, value, array) {
+        let body = self.p.methods.get(&self.method).and_then(|m| m.body.as_deref());
+        if self.plan.touches.replaces(self.p, value, array)
+            && !crate::touches::only_here(self.p, body.unwrap_or_default(), array)
+        {
             return self.error("a value stored in a list or an array that working the value out replaces");
         }
         let i = self.index(index);

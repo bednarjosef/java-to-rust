@@ -655,6 +655,7 @@ whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FoundAtStart
 whole-program/FoundOrNoUse
+whole-program/FramesFilled
 whole-program/FunctionsInPlace
 whole-program/FunctionsOfFields
 whole-program/FunctionsOfItsOwn

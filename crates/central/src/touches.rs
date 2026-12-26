@@ -429,6 +429,66 @@ pub fn given_to_others(body: &[Stmt]) -> Places {
     out
 }
 
+/// Whether `place` is a field of an object that the method `body` has made itself, and that nothing
+/// else has got by the time the statement with `place` is done.
+pub fn only_here(p: &Closed, body: &[Stmt], place: &Expr) -> bool {
+    let ExprKind::Field { obj, .. } = &place.kind else { return false };
+    let ExprKind::Local(name) = &obj.kind else { return false };
+    let mut out = false;
+    crate::nexts::lists(body, &mut |list| {
+        let made = list.iter().position(|s| match &s.kind {
+            StmtKind::Let { name: n, init: Some(e), .. } => n == name && made_apart(p, e),
+            _ => false,
+        });
+        for s in made.map_or(&[][..], |at| &list[at + 1..]) {
+            // How often the object is asked for, and how often only for a field.
+            let (mut asked, mut fields, mut here) = (0, 0, false);
+            let of_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if n == name);
+            walk_stmt(
+                s,
+                &mut |e| {
+                    asked += usize::from(of_it(e));
+                    fields += usize::from(matches!(&e.kind, ExprKind::Field { obj, .. } if of_it(obj)));
+                    here |= e.id != 0 && e.id == place.id;
+                },
+                &mut |_| {},
+            );
+            if here || asked > fields {
+                out |= here && asked == fields;
+                return;
+            }
+        }
+    });
+    out
+}
+
+/// Whether `e` makes an object whose constructors tell nothing else of it.
+fn made_apart(p: &Closed, e: &Expr) -> bool {
+    let (ExprKind::New { ctor, .. }, Type::Class(class, _)) = (&e.kind, &e.ty) else { return false };
+    let mut at = Some((class.clone(), ctor.clone()));
+    while let Some(k) = at.take() {
+        let Some(m) = p.methods.get(&k) else { return false };
+        let (mut asked, mut fields) = (0, 0);
+        let this = |e: &Expr| matches!(e.kind, ExprKind::This);
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                asked += usize::from(this(e));
+                fields += usize::from(matches!(&e.kind, ExprKind::Field { obj, .. } if this(obj)));
+            },
+            &mut |s| {
+                if let StmtKind::Construct { on: Type::Class(c, _), ctor, .. } = &s.kind {
+                    at = Some((c.clone(), ctor.clone()));
+                }
+            },
+        );
+        if asked > fields {
+            return false;
+        }
+    }
+    true
+}
+
 /// The methods that running `body` calls itself, those that the library calls for it included.
 pub fn calls(p: &Closed, body: &[Stmt]) -> HashSet<MethodKey> {
     let mut calls = look(p, body).calls;
