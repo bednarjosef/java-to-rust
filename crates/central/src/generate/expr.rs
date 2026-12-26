@@ -2390,20 +2390,8 @@ impl Gen<'_> {
             _ => {}
         }
         let v = self.prim(e);
-        match v.0.as_str() {
-            "true" => ("false".into(), ATOM),
-            "false" => ("true".into(), ATOM),
-            // `unit.kind != UnitKind::Tower`
-            code if matches!(e.kind, ExprKind::Is { .. })
-                && code.matches(" == ").count() == 1
-                && !code.contains(['{', '|'])
-                && !code.contains(" && ")
-                && v.1 < UNARY =>
-            {
-                (code.replace(" == ", " != "), v.1)
-            }
-            code => (format!("!{}", tight(code, v.1, UNARY)), UNARY),
-        }
+        let of_class = matches!(e.kind, ExprKind::Is { .. });
+        not(v, of_class)
     }
 
     fn cast(&mut self, e: &Expr, inner: &Expr, ty: Ty, write: bool) -> Val {
@@ -2485,21 +2473,32 @@ impl Gen<'_> {
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
             let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
             if !all && self.p.untested.contains(&e.id) {
+                // Nothing is tested here: what asks for something of that class finds out.
+                if self.type_name(a) == self.type_name(b) && !self.holds_one(b) {
+                    return self.val(inner, write);
+                }
                 let code =
                     self.error(format!("a cast to a type variable, here {b}, of what may be another class"));
                 return self.own_val(code, ATOM, ty);
             }
             // Reading the value of a member of a union fails if it is another.
             if !all && !self.holds_one(b) {
-                if self.p.failures.get("Cast").is_some_and(|c| {
-                    self.failures.observed.values().any(|o| crate::failures::meant(self.p, c, o))
-                }) {
-                    self.error("a cast inside an expression whose failure is caught");
-                }
+                let failure = self.failure_class("Cast");
+                let fate = self.cast_fate();
+                let seen = self.p.failures.contains_key("Cast") && fate != Fate::End;
                 // It fails here if it does: the loan or the copy that follows is of the right class.
-                let v = self.val(inner, write);
-                if self.is_copy(v.ty) && !v.null {
-                    let it = Local { declared: true, ..Local::new("it", Mode::Own, v.ty) };
+                let mut v = self.val(inner, write);
+                if !v.null && (self.is_copy(v.ty) || seen) {
+                    if v.mode == Mode::Place && !self.is_copy(v.ty) {
+                        let sign = if write { "&mut " } else { "&" };
+                        v.code = format!("{sign}{}", tight(&v.code, v.prec, UNARY));
+                        v.mode = if write { Mode::Mut } else { Mode::Ref };
+                    }
+                    let mode = if self.is_copy(v.ty) { Mode::Own } else { v.mode };
+                    // What has a name needs no other one.
+                    let named = super::ops::is_name(&v.code);
+                    let name = if named { v.code.as_str() } else { "it" };
+                    let it = Local { declared: true, ..Local::new(name, mode, v.ty) };
                     self.locals.insert("it#cast".into(), it);
                     let e = Expr {
                         id: inner.id,
@@ -2507,14 +2506,24 @@ impl Gen<'_> {
                         line: inner.line,
                         kind: ExprKind::Local("it#cast".into()),
                     };
-                    let is = self.is(&e, &to).0;
-                    self.panics = true;
-                    let name = self.p.classes[b].short.clone();
-                    return self.own_val(
-                        format!("{{ let it = {}; assert!({is}, \"not a {name}\"); it }}", v.code),
-                        BLOCK,
-                        ty,
-                    );
+                    let is = self.is(&e, &to);
+                    let test = if seen {
+                        let says = format!("\"{}\"", crate::failures::OTHER_CLASS);
+                        let error = self.library_error(&failure, Some(says));
+                        let fails = self.raise(error, None, fate, false);
+                        format!("if {} {{ {fails} }}", not(is, true).0)
+                    } else {
+                        self.panics = true;
+                        format!("assert!({}, \"not a {}\");", is.0, self.p.classes[b].short)
+                    };
+                    let code = match named {
+                        true => format!("{{ {test} {} }}", v.code),
+                        false => format!("{{ let it = {}; {test} it }}", v.code),
+                    };
+                    return Val { code, prec: BLOCK, mode, null: false, boxed: false, ty };
+                }
+                if seen {
+                    self.error("a cast inside an expression whose failure is caught");
                 }
                 // Where it is the same type in Rust, what asks for something of that class finds out.
                 if self.type_name(a) != self.type_name(b) {
@@ -2949,7 +2958,7 @@ impl Gen<'_> {
         (format!("matches!({code}, {pattern})"), ATOM)
     }
 
-    fn kind_equal(&mut self, class: &str) {
+    pub fn kind_equal(&mut self, class: &str) {
         let i = self.family_index(class);
         self.derives.entry(i).or_default().insert("kind PartialEq");
     }
@@ -3189,6 +3198,13 @@ impl Gen<'_> {
         if is_none(&v.code) {
             return self.own_val("unreachable!()", ATOM, ty);
         }
+        let class = self.failure_class("Null");
+        let fate = self.fate(&class, true);
+        if matches!(fate, Fate::Value | Fate::Carried) && crate::infer::pure(object) {
+            let error = self.library_error(&class, Some("\"a missing value\".to_string()".into()));
+            let code = self.raise(error, None, fate, false);
+            return self.own_val(code.trim_end_matches(';'), BLOCK, ty);
+        }
         let v = self.needed(v, object, false);
         let v = self.solid(v, false);
         // The handle of an object is a value, even where no object is.
@@ -3320,12 +3336,23 @@ impl Gen<'_> {
                 let code = self.error(format!("a call of {class}.{method}, which no object of it has"));
                 return self.own_val(code, ATOM, ty);
             }
+            let mut first = String::new();
             if recv.is_some_and(|r| self.f.null(self.f.of(r))) && !args.iter().all(crate::infer::pure) {
-                let code = self
-                    .error("a call on an object that is always missing, with arguments that do something");
-                return self.own_val(code, ATOM, ty);
+                if !recv.is_some_and(crate::infer::pure) {
+                    let what = "a call on an object that is always missing, with arguments that do something";
+                    let code = self.error(what);
+                    return self.own_val(code, ATOM, ty);
+                }
+                // What is given is worked out before the object turns out to be missing.
+                for a in args.iter().filter(|a| !crate::infer::pure(a)) {
+                    first.push_str(&format!("{};\n", self.effect(a)));
+                }
             }
-            return self.of_nobody(recv, ty);
+            let v = self.of_nobody(recv, ty);
+            if first.is_empty() {
+                return v;
+            }
+            return self.own_val(format!("{{\n{first}{}\n}}", v.code), BLOCK, ty);
         };
         // The object is of the only class that has the method, whatever interface asks for it.
         let known = recv.is_some_and(|r| {
@@ -4250,7 +4277,10 @@ impl Gen<'_> {
         code: String,
         value: &Expr,
     ) -> String {
-        if self.plan.touches.replaces(self.p, value, array) {
+        let body = self.p.methods.get(&self.method).and_then(|m| m.body.as_deref());
+        if self.plan.touches.replaces(self.p, value, array)
+            && !crate::touches::only_here(self.p, body.unwrap_or_default(), array)
+        {
             return self.error("a value stored in a list or an array that working the value out replaces");
         }
         let i = self.index(index);
@@ -4443,6 +4473,12 @@ impl Gen<'_> {
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.element_fate(index);
             if !matches!(fate, Fate::Bare | Fate::End) {
+                if impure
+                    && ty.is_prim()
+                    && let Some(code) = self.update_after(array, index, fate, op, value, at, &ty)
+                {
+                    return code;
+                }
                 let v = self.element(array, index, fate, "at", true);
                 let place = self.free_name("place");
                 let old = v.null.then(|| {
@@ -4484,6 +4520,39 @@ impl Gen<'_> {
         // The object is looked for before the right side is worked out.
         let first = first || impure && v.code.contains('?');
         self.update_place(&v.code, op, value, at, &ty, old, first)
+    }
+
+    /// `let old = at(&totals, i)?; totals[i] = old + self.size(part)?;`: nothing is lent while the right
+    /// side is worked out, which leaves the array and the index as they are.
+    #[allow(clippy::too_many_arguments)]
+    fn update_after(
+        &mut self,
+        array: &Expr,
+        index: &Expr,
+        fate: Fate,
+        op: BinOp,
+        value: &Expr,
+        at: &Type,
+        ty: &Type,
+    ) -> Option<String> {
+        let touches = &self.plan.touches;
+        let stays = |e: &Expr| crate::infer::pure(e) && !touches.ordered(self.p, e, value);
+        if !stays(array) || !stays(index) || touches.replaces(self.p, value, array) || self.holds_parts(array)
+        {
+            return None;
+        }
+        let a = self.container(array, true);
+        let place = tight(&a.code, a.prec, ATOM);
+        let i = self.index(index);
+        if self.f.null(self.f.arg(a.ty, 0)) || conflicts(&format!("{place}["), &i) {
+            return None;
+        }
+        let now = self.element(array, index, fate, "at", false);
+        let old = self.free_name("old");
+        let r = if *ty == Type::Size { self.index_code(value) } else { self.prim(value) };
+        let r = distance(op, ty, value).unwrap_or(r);
+        let code = self.combined(&old, op, r, value, at, ty);
+        Some(format!("{{ let {old} = {}; {place}[{i}] = {code}; }}", now.code))
     }
 
     /// What is in the place `v` before a step that needs it to hold something.
@@ -4954,5 +5023,23 @@ pub fn asked_for(v: &Val, there: bool) -> String {
             let test = if there { "is_some" } else { "is_none" };
             format!("{}.{test}()", tight(&v.code, v.prec, ATOM))
         }
+    }
+}
+
+/// The opposite of a test. `of_class`: it is one of the class of an object.
+fn not((code, prec): (String, u8), of_class: bool) -> (String, u8) {
+    match code.as_str() {
+        "true" => ("false".into(), ATOM),
+        "false" => ("true".into(), ATOM),
+        // `unit.kind != UnitKind::Tower`
+        _ if of_class
+            && code.matches(" == ").count() == 1
+            && !code.contains(['{', '|'])
+            && !code.contains(" && ")
+            && prec < UNARY =>
+        {
+            (code.replace(" == ", " != "), prec)
+        }
+        _ => (format!("!{}", tight(&code, prec, UNARY)), UNARY),
     }
 }

@@ -14,6 +14,7 @@ pub mod certain;
 mod chains;
 pub mod changed;
 mod compared;
+mod cursors;
 pub mod direct;
 pub mod edits;
 mod ends;
@@ -57,6 +58,7 @@ pub mod otherwise;
 pub mod outright;
 pub mod parted;
 pub mod parts;
+pub mod peeks;
 pub mod pieces;
 pub mod plainly;
 mod present;
@@ -386,6 +388,9 @@ pub struct Gen<'a> {
     loose: BTreeSet<String>,
     this: This,
     this_class: String,
+    /// The classes of what the operation that is written looks for in a container, as the program has
+    /// them: several kinds of objects can be of one type in Rust.
+    looked_for: Vec<String>,
     ret: body::Ret,
     around: Vec<Around>,
     /// The locals of the scope of threads that is being written.
@@ -463,8 +468,8 @@ pub struct Gen<'a> {
     given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
-    /// The lists that explicit iterators walk.
-    cursors: HashMap<String, Expr>,
+    /// The iterators that the method walks by hand.
+    cursors: HashMap<String, cursors::Cursor>,
     /// What the loop that is written next is for, and the value that it was written as.
     goal: Option<chains::Goal>,
     worth: Option<chains::Worth>,
@@ -667,6 +672,7 @@ impl<'a> Gen<'a> {
             loose: BTreeSet::new(),
             this: This::None,
             this_class: String::new(),
+            looked_for: Vec::new(),
             ret: body::Ret::Nothing,
             around: Vec::new(),
             inside: HashSet::new(),

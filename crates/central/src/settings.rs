@@ -17,11 +17,11 @@ use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
 /// Something that holds values.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Place {
-    Field(String, String),
-    Local(MethodKey, String),
-    Result(MethodKey),
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Place<'a> {
+    Field(&'a str, &'a str),
+    Local(&'a MethodKey, &'a str),
+    Result(&'a MethodKey),
 }
 
 /// What is known of the values that a place gets: none yet, always this one, this one if any, always
@@ -96,13 +96,13 @@ fn gives(e: &Expr) -> bool {
 struct Flow<'a> {
     p: &'a Closed,
     targets: Targets,
-    holds: HashMap<Place, Holds>,
+    holds: HashMap<Place<'a>, Holds>,
     changed: bool,
-    method: MethodKey,
+    method: &'a MethodKey,
 }
 
-impl Flow<'_> {
-    fn add(&mut self, place: Place, value: Option<Holds>) {
+impl<'a> Flow<'a> {
+    fn add(&mut self, place: Place<'a>, value: Option<Holds>) {
         let Some(value) = value else { return };
         let next = match self.holds.get(&place) {
             None => value,
@@ -119,8 +119,8 @@ impl Flow<'_> {
     }
 
     /// What the expression gives, or `None` as long as nothing is known to come here.
-    fn value(&self, e: &Expr) -> Option<Holds> {
-        let of = |place: Place| self.holds.get(&place).cloned();
+    fn value(&self, e: &'a Expr) -> Option<Holds> {
+        let of = |place: Place<'a>| self.holds.get(&place).cloned();
         let truth =
             |b: bool| Some(Holds::one(Expr { id: 0, ty: Type::Bool, line: e.line, kind: ExprKind::Bool(b) }));
         match &e.kind {
@@ -128,12 +128,14 @@ impl Flow<'_> {
                 Some(Holds::one(e.clone()))
             }
             ExprKind::Char(_) | ExprKind::Str(_) | ExprKind::Enum { .. } => Some(Holds::one(e.clone())),
-            ExprKind::Local(n) => of(Place::Local(self.method.clone(), n.clone())),
-            ExprKind::Field { class, name, .. } => of(Place::Field(class.clone(), name.clone())),
+            ExprKind::Local(n) => of(Place::Local(self.method, n)),
+            ExprKind::Field { class, name, .. } => of(Place::Field(class, name)),
             ExprKind::Call { .. } => {
                 let mut out = None;
-                for k in self.targets.of(e) {
-                    if let Some(v) = of(Place::Result(k)) {
+                for k in self.targets.called(e) {
+                    if let Some((k, _)) = self.p.methods.get_key_value(k)
+                        && let Some(v) = of(Place::Result(k))
+                    {
                         out = Some(out.map_or(v.clone(), |o: Holds| o.or(v)));
                     }
                 }
@@ -168,12 +170,12 @@ impl Flow<'_> {
                 Some(false) => self.value(e),
                 None => {
                     // `x == null ? y : x`
-                    let tested = |x: &Expr, ne: bool| {
+                    let tested = |x: &'a Expr, ne: bool| {
                         matches!(&c.kind, ExprKind::Binary { op, l, r }
                             if *op == (if ne { BinOp::Ne } else { BinOp::Eq })
                                 && matches!(r.kind, ExprKind::Null) && same_place(l, x))
                     };
-                    let part = |x: &Expr, ne: bool| match self.value(x) {
+                    let part = |x: &'a Expr, ne: bool| match self.value(x) {
                         Some(Holds::Perhaps(k)) if tested(x, ne) => Some(Holds::One(k)),
                         Some(_) if tested(x, ne) => Some(Holds::There),
                         v => v,
@@ -184,7 +186,7 @@ impl Flow<'_> {
                     }
                 }
             },
-            ExprKind::Static { class, name } => of(Place::Field(class.clone(), name.clone())),
+            ExprKind::Static { class, name } => of(Place::Field(class, name)),
             ExprKind::Op(op, args) if op == "non_null" || op == "same_value" => match self.value(&args[0])? {
                 Holds::Any if op == "non_null" => Some(Holds::There),
                 Holds::Perhaps(k) if op == "non_null" => Some(Holds::One(k)),
@@ -196,21 +198,21 @@ impl Flow<'_> {
     }
 
     /// What the test answers, if that is known; the outer `None` says that nothing comes here yet.
-    fn answer(&self, c: &Expr) -> Option<Option<bool>> {
+    fn answer(&self, c: &'a Expr) -> Option<Option<bool>> {
         Some(self.value(c)?.truth())
     }
 
-    fn hand(&mut self, to: Vec<MethodKey>, args: &[Expr]) {
+    fn hand(&mut self, to: Vec<MethodKey>, args: &'a [Expr]) {
         for k in to {
-            let Some(m) = self.p.methods.get(&k) else { continue };
+            let Some((k, m)) = self.p.methods.get_key_value(&k) else { continue };
             for (q, a) in m.params.iter().zip(args) {
                 let value = self.value(a);
-                self.add(Place::Local(k.clone(), q.name.clone()), value);
+                self.add(Place::Local(k, &q.name), value);
             }
         }
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::Cond { c, t, e } => {
                 self.expr(c);
@@ -232,14 +234,14 @@ impl Flow<'_> {
             }
             ExprKind::Lambda { params, body, .. } => {
                 for q in params {
-                    self.add(Place::Local(self.method.clone(), q.name.clone()), Some(Holds::Any));
+                    self.add(Place::Local(self.method, &q.name), Some(Holds::Any));
                 }
                 // What a function returns is not what its method does.
-                let returns = self.holds.insert(Place::Result(self.method.clone()), Holds::Any);
+                let returns = self.holds.insert(Place::Result(self.method), Holds::Any);
                 self.stmts(body);
                 match returns {
-                    Some(r) => self.holds.insert(Place::Result(self.method.clone()), r),
-                    None => self.holds.remove(&Place::Result(self.method.clone())),
+                    Some(r) => self.holds.insert(Place::Result(self.method), r),
+                    None => self.holds.remove(&Place::Result(self.method)),
                 };
                 return;
             }
@@ -271,18 +273,18 @@ impl Flow<'_> {
         }
     }
 
-    fn write(&mut self, target: &Expr, value: Option<Holds>) {
+    fn write(&mut self, target: &'a Expr, value: Option<Holds>) {
         match &target.kind {
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
-                self.add(Place::Field(class.clone(), name.clone()), value)
+                self.add(Place::Field(class, name), value)
             }
-            ExprKind::Local(n) => self.add(Place::Local(self.method.clone(), n.clone()), value),
+            ExprKind::Local(n) => self.add(Place::Local(self.method, n), value),
             _ => {}
         }
     }
 
-    fn pattern(&mut self, q: &Pat) {
-        let mut name = |n: &String| self.add(Place::Local(self.method.clone(), n.clone()), Some(Holds::Any));
+    fn pattern(&mut self, q: &'a Pat) {
+        let mut name = |n: &'a String| self.add(Place::Local(self.method, n), Some(Holds::Any));
         match q {
             Pat::Type { bind: Some(n), .. } => name(n),
             Pat::Record { subs, .. } => subs.iter().for_each(|q| self.pattern(q)),
@@ -290,16 +292,16 @@ impl Flow<'_> {
         }
     }
 
-    fn stmts(&mut self, body: &[Stmt]) {
+    fn stmts(&mut self, body: &'a [Stmt]) {
         body.iter().for_each(|s| self.stmt(s));
     }
 
-    fn stmt(&mut self, s: &Stmt) {
+    fn stmt(&mut self, s: &'a Stmt) {
         match &s.kind {
             StmtKind::Let { name, init: Some(e), .. } => {
                 self.expr(e);
                 let value = self.value(e);
-                self.add(Place::Local(self.method.clone(), name.clone()), value);
+                self.add(Place::Local(self.method, name), value);
             }
             StmtKind::If { c, t, e } => {
                 self.expr(c);
@@ -314,25 +316,22 @@ impl Flow<'_> {
             StmtKind::Return(value) => {
                 value.iter().for_each(|e| self.expr(e));
                 let value = value.as_ref().map_or(Some(Holds::Any), |e| self.value(e));
-                self.add(Place::Result(self.method.clone()), value);
+                self.add(Place::Result(self.method), value);
             }
             StmtKind::Construct { args, .. } => {
                 args.iter().for_each(|e| self.expr(e));
                 self.hand(constructs(s).into_iter().collect(), args);
             }
             _ => {
-                let any = match &s.kind {
-                    StmtKind::Each { name, .. } => vec![name.clone()],
-                    StmtKind::Try { resources, catches, .. } => resources
-                        .iter()
-                        .map(|r| &r.name)
-                        .chain(catches.iter().map(|c| &c.name))
-                        .cloned()
-                        .collect(),
+                let any: Vec<&String> = match &s.kind {
+                    StmtKind::Each { name, .. } => vec![name],
+                    StmtKind::Try { resources, catches, .. } => {
+                        resources.iter().map(|r| &r.name).chain(catches.iter().map(|c| &c.name)).collect()
+                    }
                     _ => Vec::new(),
                 };
                 for n in any {
-                    self.add(Place::Local(self.method.clone(), n), Some(Holds::Any));
+                    self.add(Place::Local(self.method, n), Some(Holds::Any));
                 }
                 let (mut exprs, mut stmts) = (Vec::new(), Vec::new());
                 stmt_children(s, &mut |e| exprs.push(e), &mut |s| stmts.push(s));
@@ -344,7 +343,7 @@ impl Flow<'_> {
 }
 
 /// The fields that objects begin with empty.
-fn begin_empty(p: &Closed) -> Vec<(Place, Expr)> {
+fn begin_empty(p: &Closed) -> Vec<(Place<'_>, Expr)> {
     let mut out = Vec::new();
     let mut given: HashMap<&MethodKey, HashSet<String>> = HashMap::new();
     for (k, m) in p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Ctor) {
@@ -356,8 +355,8 @@ fn begin_empty(p: &Closed) -> Vec<(Place, Expr)> {
         given.insert(k, fields.collect());
     }
     for (class, c) in &p.classes {
-        let ctors: Vec<(&MethodKey, &Method)> =
-            p.methods.iter().filter(|(k, m)| k.0 == *class && m.kind == MethodKind::Ctor).collect();
+        let own = p.methods.range((class.clone(), String::new())..).take_while(|(k, _)| k.0 == *class);
+        let ctors: Vec<(&MethodKey, &Method)> = own.filter(|(_, m)| m.kind == MethodKind::Ctor).collect();
         for f in c.fields.iter().filter(|f| !f.is_static) {
             let starts = |(k, m): &(&MethodKey, &Method)| {
                 takes_fields(&k.1)
@@ -365,7 +364,7 @@ fn begin_empty(p: &Closed) -> Vec<(Place, Expr)> {
                     || given[k].contains(&f.name)
             };
             if ctors.is_empty() || !ctors.iter().all(starts) {
-                out.push((Place::Field(class.clone(), f.name.clone()), first_value(&f.ty)));
+                out.push((Place::Field(class, &f.name), first_value(&f.ty)));
             }
         }
     }
@@ -374,8 +373,13 @@ fn begin_empty(p: &Closed) -> Vec<(Place, Expr)> {
 
 /// Puts the settings that are the same everywhere in the places that ask for them.
 pub fn improve(p: &mut Closed) -> bool {
-    let mut f =
-        Flow { p, targets: Targets::new(p), holds: HashMap::new(), changed: false, method: p.entry.clone() };
+    let known = known(p);
+    put(p, &known)
+}
+
+fn known(p: &Closed) -> Known {
+    let nowhere = MethodKey::default();
+    let mut f = Flow { p, targets: Targets::new(p), holds: HashMap::new(), changed: false, method: &p.entry };
     for (place, value) in begin_empty(p) {
         f.add(place, Some(Holds::one(value)));
     }
@@ -383,17 +387,21 @@ pub fn improve(p: &mut Closed) -> bool {
         for q in &c.fields {
             if let Some(e) = &q.init {
                 let value = f.value(e);
-                f.add(Place::Field(name.clone(), q.name.clone()), value);
+                f.add(Place::Field(name, &q.name), value);
             }
             // Others than the program's own code make and read these.
             if c.kind != ClassKind::Class {
-                f.add(Place::Field(name.clone(), q.name.clone()), Some(Holds::Any));
+                f.add(Place::Field(name, &q.name), Some(Holds::Any));
             }
         }
     }
     // What only the library calls gets anything.
     let mut called: HashSet<MethodKey> = HashSet::new();
-    let mut see = |e: &Expr| called.extend(f.targets.of(e));
+    let mut see = |e: &Expr| {
+        for k in f.targets.of(e) {
+            called.insert(k);
+        }
+    };
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
     }
@@ -404,27 +412,26 @@ pub fn improve(p: &mut Closed) -> bool {
     for (k, m) in &p.methods {
         let open = is_fixed(p, k) || UNSAID.contains(&k.1.as_str()) || !called.contains(k);
         for q in m.params.iter().filter(|_| open) {
-            f.add(Place::Local(k.clone(), q.name.clone()), Some(Holds::Any));
+            f.add(Place::Local(k, &q.name), Some(Holds::Any));
         }
         if m.body.is_none() || m.ret == Type::Void {
-            f.add(Place::Result(k.clone()), Some(Holds::Any));
+            f.add(Place::Result(k), Some(Holds::Any));
         }
     }
     for s in &p.statics {
         // One without a first value that is said here can be read before it gets one.
         if s.init.is_none() && !p.given.contains(&(s.class.clone(), s.name.clone())) {
-            f.add(Place::Field(s.class.clone(), s.name.clone()), Some(Holds::one(first_value(&s.ty))));
+            f.add(Place::Field(&s.class, &s.name), Some(Holds::one(first_value(&s.ty))));
         }
     }
-    let nowhere = (String::new(), String::new());
     loop {
         f.changed = false;
-        f.method = nowhere.clone();
+        f.method = &nowhere;
         for s in &p.statics {
             if let Some(e) = &s.init {
                 f.expr(e);
                 let value = f.value(e);
-                f.add(Place::Field(s.class.clone(), s.name.clone()), value);
+                f.add(Place::Field(&s.class, &s.name), value);
             }
         }
         for (name, c) in &p.classes {
@@ -434,15 +441,48 @@ pub fn improve(p: &mut Closed) -> bool {
             }
         }
         for (k, m) in &p.methods {
-            f.method = k.clone();
+            f.method = k;
             f.stmts(m.body.as_deref().unwrap_or_default());
         }
         if !f.changed {
             break;
         }
     }
-    let holds = f.holds;
-    put(p, &holds)
+    Known::new(f.holds)
+}
+
+/// What is known of the fields, by class and name, and of the locals of each method, where that is
+/// something.
+#[derive(Default)]
+struct Known {
+    fields: HashMap<String, HashMap<String, Holds>>,
+    locals: HashMap<MethodKey, HashMap<String, Holds>>,
+}
+
+impl Known {
+    fn new(holds: HashMap<Place, Holds>) -> Known {
+        let mut out = Known::default();
+        for (place, value) in holds.into_iter().filter(|(_, v)| !matches!(v, Holds::Any)) {
+            match place {
+                Place::Field(class, name) => {
+                    out.fields.entry_ref(class).or_default().insert(name.to_string(), value);
+                }
+                Place::Local(k, name) => {
+                    out.locals.entry_ref(k).or_default().insert(name.to_string(), value);
+                }
+                Place::Result(_) => {}
+            }
+        }
+        out
+    }
+
+    fn field(&self, class: &str, name: &str) -> Option<&Holds> {
+        self.fields.get(class)?.get(name)
+    }
+
+    fn local(&self, k: &MethodKey, name: &str) -> Option<&Holds> {
+        self.locals.get(k)?.get(name)
+    }
 }
 
 /// Whether the constant says all by itself where it stands. A number or a text needs its name.
@@ -457,11 +497,13 @@ pub fn encoded<'a>(op: &str, args: &'a [Expr], value: impl Fn(&'a Expr) -> &'a E
         && matches!(args, [_, encoding] if matches!(&value(encoding).kind, ExprKind::Str(s) if matches!(s.as_str(), "UTF-8" | "US-ASCII")))
 }
 
-fn put(p: &mut Closed, holds: &HashMap<Place, Holds>) -> bool {
-    let one = |place: &Place| match holds.get(place) {
-        Some(Holds::One(e)) => Some(&**e),
-        _ => None,
-    };
+fn put(p: &mut Closed, holds: &Known) -> bool {
+    fn one(held: Option<&Holds>) -> Option<&Expr> {
+        match held {
+            Some(Holds::One(e)) => Some(e),
+            _ => None,
+        }
+    }
     let missing = crate::simplify::caught(p, "Null");
     let mut changed = false;
     // Where the program makes several objects of a class, what is the same in all of them is no part
@@ -486,19 +528,19 @@ fn put(p: &mut Closed, holds: &HashMap<Place, Holds>) -> bool {
         // Whether everyone who asks for `obj` finds it there.
         let there = |obj: &Expr| match &obj.kind {
             ExprKind::This | ExprKind::New { .. } => true,
-            ExprKind::Local(n) => holds.get(&Place::Local(k.clone(), n.clone())).is_some_and(Holds::is_there),
+            ExprKind::Local(n) => holds.local(k, n).is_some_and(Holds::is_there),
             ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
-                holds.get(&Place::Field(class.clone(), name.clone())).is_some_and(Holds::is_there)
+                holds.field(class, name).is_some_and(Holds::is_there)
             }
             _ => false,
         };
         let known = |e: &Expr| match &e.kind {
-            ExprKind::Local(n) => one(&Place::Local(k.clone(), n.clone())),
+            ExprKind::Local(n) => one(holds.local(k, n)),
             ExprKind::Field { obj, class, name } if pure(obj) && (!missing || there(obj)) => {
-                one(&Place::Field(class.clone(), name.clone())).filter(|_| !written.contains(&e.id))
+                one(holds.field(class, name)).filter(|_| !written.contains(&e.id))
             }
             ExprKind::Static { class, name } => {
-                one(&Place::Field(class.clone(), name.clone())).filter(|_| !written.contains(&e.id))
+                one(holds.field(class, name)).filter(|_| !written.contains(&e.id))
             }
             _ => None,
         };
@@ -543,9 +585,7 @@ fn put(p: &mut Closed, holds: &HashMap<Place, Holds>) -> bool {
         });
     }
     changed |= !named.is_empty();
-    let value = |(class, name): &(String, String)| {
-        one(&Place::Field(class.clone(), name.clone())).expect("a constant").clone()
-    };
+    let value = |(class, name): &(String, String)| one(holds.field(class, name)).expect("a constant").clone();
     name_constants(p, named, &value);
     changed
 }

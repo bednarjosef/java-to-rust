@@ -192,9 +192,18 @@ impl Drain {
                 let stays = !wanted && stays_with(e, &self.goes_on);
                 self.within(e);
                 e.ty = Type::Stream(Box::new(of.clone()));
+                if wanted {
+                    return;
+                }
                 if stays {
                     self.refuse(e, of);
-                } else if !wanted {
+                } else if let ExprKind::Op(op, args) = &mut e.kind
+                    && op == "stream"
+                    && args[0].ty == Type::List(Box::new(of.clone()))
+                {
+                    *op = "list.copy".into();
+                    e.ty = args[0].ty.clone();
+                } else {
                     self.wrap(e, "stream.to_frozen_list", Type::List(Box::new(of)));
                 }
             }

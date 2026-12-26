@@ -1148,7 +1148,7 @@ impl Gen<'_> {
             && (op == "iter" || op == "deque.iter_back")
             && *self.f.shape(ty) == Shape::Iter
         {
-            return (self.cursor(core, ty, op, &args[0]), 0);
+            return (self.cursor(core, ty, op, &args[0], rest), 0);
         }
         if let Some(code) = self.table(core, e, ty).or_else(|| self.parts(core, e, ty)) {
             return (code, 0);
@@ -1597,6 +1597,22 @@ impl Gen<'_> {
                 let b = self.effect(other);
                 format!("if {} {{ {a}; }} else {{ {b}; }}", c.0)
             }
+            ExprKind::Logic { and, l, r } => {
+                let mut c = if *and { (**l).clone() } else { crate::tidy::not(l) };
+                // What is new in it is a condition, as the whole is.
+                crate::ir::rewrite(&mut c, &mut |part| {
+                    if part.id == 0 {
+                        part.id = e.id;
+                    }
+                });
+                let c = self.cond(&c, r);
+                let then = self.effect(r);
+                self.leave(c.1);
+                match then.is_empty() {
+                    true => self.effect(l),
+                    false => format!("if {} {{ {then}; }}", c.0),
+                }
+            }
             // A number that can be missing has to be there.
             ExprKind::Cast(inner)
                 if matches!(inner.ty, Type::Boxed(_)) && e.ty.is_prim() && self.f.null(self.f.of(inner)) =>
@@ -1768,6 +1784,7 @@ impl Gen<'_> {
         self.top = false;
         let error = self.to_own(v, Some(e), false, true).0;
         let fate = match &e.ty {
+            Type::Class(..) if crate::failures::of_cast(e) => self.cast_fate(),
             Type::Class(c, _) => self.fate(c, false),
             _ => Fate::End,
         };
@@ -3088,7 +3105,7 @@ impl Gen<'_> {
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.
-    fn not_apart(&mut self, t: Ty) {
+    pub fn not_apart(&mut self, t: Ty) {
         if !self.is_copy(t) && !self.is_value(t) {
             match self.sharing(t) {
                 Some(r) => self.d.repair(r),
@@ -3128,10 +3145,7 @@ impl Gen<'_> {
     pub fn catches_machine(&self) -> bool {
         self.failures.observed.iter().any(|(m, around)| {
             ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
-                let sees = |c: &String| {
-                    self.failures.tested.contains(m) && crate::failures::observes(self.p, c, around)
-                        || self.failures.sees(self.p, m, c, around)
-                };
+                let sees = |c: &String| self.failures.takes(self.p, m, c, around);
                 self.p.failures.get(*k).is_some_and(sees)
             })
         })

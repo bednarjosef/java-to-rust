@@ -4,8 +4,6 @@
 use crate::specialize::MethodKey;
 use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::hash::Hash;
 use std::marker::PhantomData;
 use std::thread::LocalKey;
@@ -145,10 +143,9 @@ impl<T: Numbered> Extend<T> for Set<T> {
     }
 }
 
-/// A place for each in an order in which it comes before its callers, but for those that call it back.
+/// All of them in an order in which each comes before its callers, but for those that call it back.
 fn places(callers: &[Vec<usize>]) -> Vec<usize> {
-    let mut places = vec![0; callers.len()];
-    let mut left = callers.len();
+    let mut places = Vec::with_capacity(callers.len());
     let mut seen = vec![false; callers.len()];
     for start in 0..callers.len() {
         if std::mem::replace(&mut seen[start], true) {
@@ -162,18 +159,18 @@ fn places(callers: &[Vec<usize>]) -> Vec<usize> {
                     open.push((caller, 0));
                 }
             } else {
-                left -= 1;
-                places[*i] = left;
+                places.push(*i);
                 open.pop();
             }
         }
     }
+    places.reverse();
     places
 }
 
 /// Adds to what each method does what those do that it calls, and those that they call. `join` adds
-/// the second to the first, and says whether that has changed it.
-pub fn spread<T: Default>(
+/// the second to the first.
+pub fn spread<T: Default + Clone>(
     does: &mut HashMap<MethodKey, T>,
     calls: &HashMap<MethodKey, HashSet<MethodKey>>,
     join: impl Fn(&mut T, &T) -> bool,
@@ -181,31 +178,81 @@ pub fn spread<T: Default>(
     let keys: Vec<MethodKey> = does.keys().cloned().collect();
     let numbers: HashMap<&MethodKey, usize> = keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); keys.len()];
+    let mut called: Vec<Vec<usize>> = vec![Vec::new(); keys.len()];
     for (i, k) in keys.iter().enumerate() {
-        for called in calls.get(k).into_iter().flatten().filter_map(|c| numbers.get(c)) {
-            callers[*called].push(i);
+        for c in calls.get(k).into_iter().flatten().filter_map(|c| numbers.get(c)) {
+            callers[*c].push(i);
+            called[i].push(*c);
         }
-    }
-    let mut all: Vec<T> = keys.iter().map(|k| does.remove(k).unwrap_or_default()).collect();
-    // What is called comes before its callers, so that most of them hear of it only once.
-    let mut open: BinaryHeap<Reverse<(usize, usize)>> =
-        places(&callers).into_iter().enumerate().map(|(i, place)| Reverse((place, i))).collect();
-    let order: Vec<usize> = {
-        let mut order = vec![0; keys.len()];
-        open.iter().for_each(|Reverse((place, i))| order[*i] = *place);
-        order
-    };
-    let mut waits = vec![true; keys.len()];
-    while let Some(Reverse((_, i))) = open.pop() {
-        waits[i] = false;
-        let one = std::mem::take(&mut all[i]);
-        for &caller in callers[i].iter().filter(|c| **c != i) {
-            if join(&mut all[caller], &one) && !std::mem::replace(&mut waits[caller], true) {
-                open.push(Reverse((order[caller], caller)));
-            }
-        }
-        all[i] = one;
     }
     drop(numbers);
+    let mut all: Vec<T> = keys.iter().map(|k| does.remove(k).unwrap_or_default()).collect();
+    // What is called comes before its callers. Those that call each other come together: in the end
+    // they all do the same.
+    let mut group = vec![usize::MAX; keys.len()];
+    for start in places(&callers) {
+        if group[start] != usize::MAX {
+            continue;
+        }
+        group[start] = start;
+        let mut members = vec![start];
+        let mut next = 0;
+        while let Some(&i) = members.get(next) {
+            next += 1;
+            for &c in &called[i] {
+                if group[c] == usize::MAX {
+                    group[c] = start;
+                    members.push(c);
+                }
+            }
+        }
+        let mut one = std::mem::take(&mut all[start]);
+        for &i in &members {
+            if i != start {
+                join(&mut one, &all[i]);
+            }
+            for &c in called[i].iter().filter(|c| group[**c] != start) {
+                join(&mut one, &all[c]);
+            }
+        }
+        for &i in &members[1..] {
+            all[i].clone_from(&one);
+        }
+        all[start] = one;
+    }
     does.extend(keys.into_iter().zip(all));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn those_that_call_each_other_do_the_same() {
+        let key = |n: &str| (n.to_string(), String::new());
+        let of = |all: &[(&str, &[&str])]| -> HashMap<MethodKey, HashSet<MethodKey>> {
+            all.iter().map(|(k, c)| (key(k), c.iter().map(|c| key(c)).collect())).collect()
+        };
+        let calls = of(&[
+            ("main", &["odd", "print"]),
+            ("odd", &["even"]),
+            ("even", &["odd", "half"]),
+            ("half", &["half"]),
+            ("print", &[]),
+        ]);
+        let names = ["main", "odd", "even", "half", "print"];
+        let mut does: HashMap<MethodKey, Vec<&str>> = names.iter().map(|n| (key(n), vec![*n])).collect();
+        spread(&mut does, &calls, |a, b| {
+            let before = a.len();
+            a.extend(b);
+            a.sort_unstable();
+            a.dedup();
+            a.len() > before
+        });
+        assert_eq!(does[&key("main")], ["even", "half", "main", "odd", "print"]);
+        assert_eq!(does[&key("odd")], ["even", "half", "odd"]);
+        assert_eq!(does[&key("even")], ["even", "half", "odd"]);
+        assert_eq!(does[&key("half")], ["half"]);
+        assert_eq!(does[&key("print")], ["print"]);
+    }
 }

@@ -14,8 +14,8 @@ use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
     function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
-    methods, named, one_name, otherwise, outright, parted, pieces, plainly, repeated, root, shorter, spared,
-    stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
+    methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
+    spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -249,6 +249,7 @@ pub fn settle(
     let main = oracle.where_fine(main, &support, &iterated::iterated)?;
     passed_step("iterators");
     let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
+    let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
     let made: Step = &|main, support| Some((maker::made(main, true)?, support));
     let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
     let usual: Step = &|main, support| Some((usual::usual(main)?, support));
@@ -288,6 +289,7 @@ pub fn settle(
         spared,
         added,
         certain,
+        peeks,
         made,
         made_by_steps,
         usual,
@@ -334,7 +336,7 @@ pub fn settle(
     });
     let texts = Texts { main: support.0, support: support.1 };
     passed_step("the format");
-    crate::explained(&format!("the passes took, in seconds: {}", crate::left::took()));
+    crate::passes_took();
     let externs = crate::kinds::externs(&texts.main)?;
     let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
     passed_step("the advice of clippy");
@@ -461,17 +463,17 @@ impl Oracle<'_> {
                 }
             }
             if !decisions.changed {
-                if written.is_err() {
-                    self.refused.replace(decisions.repairs.clone());
-                }
-                let written = written?;
                 if pools(&decisions.repairs) != before {
                     // The text asked for more pools itself: what it decided before that is not what
-                    // it needs now.
+                    // it needs now, nor is what it refused.
                     before = pools(&decisions.repairs);
                     decisions = again(decisions);
                     continue;
                 }
+                if written.is_err() {
+                    self.refused.replace(decisions.repairs.clone());
+                }
+                let written = written?;
                 // A copy that some text asked for can be gone from the last one.
                 let (copied, tried) = (&decisions.copied, &decisions.alone);
                 let alone = |c: &&String| !copied.contains(*c) && !tried.contains(*c);
@@ -1860,7 +1862,7 @@ fn longer(p: &Closed) -> Vec<(String, String)> {
     names.collect()
 }
 
-fn format(text: &str) -> String {
+pub fn format(text: &str) -> String {
     let mut text = formatted(text);
     // What stood in a line that is too long can have others in it that are.
     for _ in 0..3 {
