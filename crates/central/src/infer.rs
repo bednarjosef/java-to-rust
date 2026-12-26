@@ -89,6 +89,8 @@ pub struct Node {
     pub ordered: bool,
     /// Something changes it after it is made.
     pub written: bool,
+    /// Something asks which one it is, and not what is in it: `list == other`.
+    pub told_apart: bool,
     /// Something refuses to change: the program can tell that it is a read-only one.
     pub frozen: bool,
     /// Its elements are in an order of the program's own (a function), not their natural one.
@@ -557,6 +559,7 @@ impl Facts {
             made: BTreeSet::new(),
             ordered: false,
             written: false,
+            told_apart: false,
             frozen: false,
             by: false,
             mixed: false,
@@ -685,6 +688,15 @@ impl Facts {
     pub fn of(&self, e: &Expr) -> Ty {
         let known = self.exprs.get(e.id as usize).copied().flatten();
         known.unwrap_or_else(|| panic!("no type for the expression on line {}: {:?}", e.line, e.kind))
+    }
+
+    /// The same for a place that the program does not name itself, if it is known.
+    pub fn of_place(&self, e: &Expr) -> Option<Ty> {
+        self.exprs.get(e.id as usize).copied().flatten().or_else(|| match &e.kind {
+            ExprKind::Field { class, name, .. } => self.fields.get(&(class.clone(), name.clone())).copied(),
+            ExprKind::Index { array, .. } => self.of_place(array).map(|t| self.arg(t, 0)),
+            _ => None,
+        })
     }
 }
 
@@ -930,6 +942,7 @@ impl Infer<'_> {
         into.made.extend(from.made.iter().copied());
         into.ordered |= from.ordered;
         into.written |= from.written;
+        into.told_apart |= from.told_apart;
         into.frozen |= from.frozen;
         into.by |= from.by;
         self.f.nodes[b as usize].parent = a;
@@ -1627,6 +1640,7 @@ impl Infer<'_> {
                             if let Shape::Class(c) = self.f.shape(t).clone() {
                                 self.f.identity.insert(c);
                             }
+                            self.node(t).told_apart = true;
                         }
                     }
                 }
@@ -1639,6 +1653,16 @@ impl Infer<'_> {
                 self.expr(r);
                 self.known = before;
                 self.forget(&[r]);
+                self.fresh(&e.ty)
+            }
+            // The test goes first: a resource that is missing is not closed.
+            ExprKind::Op(op, args) if op == "close" && args.len() == 2 => {
+                self.expr(&args[1]);
+                let before = self.known.clone();
+                self.learn(narrows(&args[1], true));
+                self.expr(&args[0]);
+                self.known = before;
+                self.forget(&[&args[0]]);
                 self.fresh(&e.ty)
             }
             ExprKind::Cond { c, t, e: other } => {
@@ -2120,6 +2144,17 @@ impl Infer<'_> {
             "task.join" => {
                 let of = self.arg(t[0], 0);
                 self.view(of)
+            }
+            crate::forks::TWO => {
+                let r = out(self);
+                for (i, f) in t.iter().enumerate() {
+                    let made = self.call(*f, &[]);
+                    if e.ty != Type::Void {
+                        let to = self.arg(r, i);
+                        self.flow(made, to);
+                    }
+                }
+                r
             }
             "task.join_all" => {
                 let r = out(self);
@@ -2967,6 +3002,8 @@ impl Infer<'_> {
                 let (a, b) = (self.f.shape(t[0]).clone(), self.f.shape(t[1]).clone());
                 if a == Shape::Unknown || b == Shape::Unknown || a == b {
                     self.alike(t[0], t[1]);
+                } else if matches!((a, b), (Shape::List, Shape::Deque) | (Shape::Deque, Shape::List)) {
+                    self.alike(self.f.arg(t[0], 0), self.f.arg(t[1], 0));
                 }
                 out(self)
             }

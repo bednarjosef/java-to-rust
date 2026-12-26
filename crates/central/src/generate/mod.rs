@@ -121,6 +121,7 @@ pub use expr::{Words, mentions, with};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
+pub use orders::{THEN, compared as steps_of};
 pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
@@ -356,6 +357,8 @@ pub struct Gen<'a> {
     /// Whether a static is a constant, where that has been asked.
     pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
     pub held: std::cell::RefCell<HashMap<(String, String), Option<unchanged::Held>>>,
+    /// The statics that the first value of another one sets.
+    given_at_start: std::cell::OnceCell<HashSet<(String, String)>>,
     /// The names of the statics that are worked out when something first asks for them.
     late: HashSet<String>,
     /// Enums whose constants are listed somewhere.
@@ -676,6 +679,7 @@ impl<'a> Gen<'a> {
             tables: Default::default(),
             constants: Default::default(),
             held: Default::default(),
+            given_at_start: std::cell::OnceCell::new(),
             late: HashSet::new(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),

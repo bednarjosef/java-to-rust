@@ -222,6 +222,18 @@ impl Gen<'_> {
         Val { code, prec: ATOM, mode, null: false, boxed: false, ty: v.ty }
     }
 
+    /// Whether something sees that the object is missing where it can be.
+    pub fn misses(&mut self, e: &Expr) -> bool {
+        if !self.p.needed.contains(&e.id) || !self.f.null(self.f.of(e)) || self.f.narrowed.contains(&e.id) {
+            return false;
+        }
+        let class = self.failure_class("Null");
+        self.doing.push(e.id);
+        let fate = self.fate(&class, true);
+        self.doing.pop();
+        !matches!(fate, Fate::End | Fate::Bare)
+    }
+
     /// The one kind of index that is left to Rust where a guard sees it: what its panic says is
     /// the same for all of them.
     pub fn bare_index(&self) -> Option<String> {

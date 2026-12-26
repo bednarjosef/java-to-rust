@@ -1438,13 +1438,15 @@ impl<'a> Specializer<'a> {
             ExprKind::Assign { target, value } => {
                 ExprKind::Assign { target: b(self, target), value: b(self, value) }
             }
-            ExprKind::Update { target, op, value, at, post } => ExprKind::Update {
-                target: b(self, target),
-                op: *op,
-                value: b(self, value),
-                at: at.clone(),
-                post: *post,
-            },
+            ExprKind::Update { target, op, value, at, post } => {
+                let target = b(self, target);
+                if matches!(target.ty, Type::Boxed(_)) {
+                    // What is counted on has to be there.
+                    self.out.needed.insert(target.id);
+                }
+                let value = b(self, value);
+                ExprKind::Update { target, op: *op, value, at: at.clone(), post: *post }
+            }
             ExprKind::Unary { op, e } => ExprKind::Unary { op: *op, e: b(self, e) },
             ExprKind::Binary { op, l, r } => ExprKind::Binary { op: *op, l: b(self, l), r: b(self, r) },
             ExprKind::Logic { and, l, r } => ExprKind::Logic { and: *and, l: b(self, l), r: b(self, r) },

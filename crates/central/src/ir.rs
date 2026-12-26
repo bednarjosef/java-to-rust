@@ -484,6 +484,7 @@ pub enum ExprKind {
     /// | `matcher.group`, `matcher.named`, `matcher.start`, `matcher.end` | a part of what was found, by its number or name, and where it is |
     /// | `matcher.append`, `matcher.append_rest` | puts the text since the last place into a builder, and what comes in the place; the text after the last |
     /// | `str.compare_ignore_case` | the order of two texts, whatever the case of their letters |
+    /// | `str.distance`, `str.distance_ignore_case` | how far apart the first characters are that differ, or else the lengths |
     /// | `char.digit`, `char.from_digit` | the value of a digit in a base, or -1; the digit of a value |
     /// | `int.text_radix`, `int.octal` | the digits of a number in a base |
     /// | `int.compare_unsigned`, `int.div_unsigned`, `int.rem_unsigned`, `int.text_unsigned`, `int.widen_unsigned` | the same bits taken as a number without a sign |

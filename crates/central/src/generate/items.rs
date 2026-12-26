@@ -179,12 +179,26 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
             })
         })
     };
+    // One that another one counts up on its way.
+    let whole: String = first.iter().map(|(.., code)| format!("{code};\n")).collect();
     let lets = first.iter().map(|(name, ty, code)| {
         let number = code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '_' || c == '.');
         let ty = if number && asked(name) { format!(": {ty}") } else { String::new() };
-        format!("let {name}{ty} = {code};\n")
+        let changes = is_set(&whole, name) || whole.contains(&format!("&mut {name}"));
+        format!("let {}{name}{ty} = {code};\n", if changes { "mut " } else { "" })
     });
     (lets.collect(), fields, left)
+}
+
+/// Whether the code gives the variable another value: `next += 1`.
+fn is_set(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let after = code[at + name.len()..].trim_start();
+        let after = after.trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>']);
+        let before = &code[..at];
+        let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+        whole && !before.ends_with("let ") && after.starts_with("= ")
+    })
 }
 
 impl Gen<'_> {
@@ -2362,7 +2376,7 @@ impl Gen<'_> {
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
-        if code.contains("thread::scope") {
+        if code.contains("thread::scope") || code.contains("rayon::") {
             // Several threads can have it at once.
             code = super::ops::replace_word(&code, "Rc", "Arc");
         }

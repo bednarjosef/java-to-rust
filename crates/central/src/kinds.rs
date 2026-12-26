@@ -84,6 +84,9 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     if text.contains("use unicode_normalization::") {
         out.push(("unicode-normalization", "\"0.1\""));
     }
+    if text.contains("rayon::") {
+        out.push(("rayon", "\"1\""));
+    }
     out
 }
 

@@ -103,7 +103,7 @@ impl AllDeeds {
     /// elements of a list have to keep their positions, but more of them can come behind.
     pub fn still(&self, p: &Closed, f: &Facts, body: &[Stmt], place: &Expr) -> bool {
         let deeds = self.of(&look(p, f, body));
-        let moves = || deeds.any || deeds.moved.contains(&f.root(f.of(place).node));
+        let moves = || deeds.any || f.of_place(place).is_none_or(|t| deeds.moved.contains(&f.root(t.node)));
         deeds.keep(body, place) && !(holds_elements(&place.ty) && moves())
     }
 

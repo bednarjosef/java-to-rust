@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them fails.
 pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 22] = [
+    let steps: [Step; 23] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
@@ -30,6 +30,7 @@ pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool
         ("keepers", crate::keepers::keepers),
         ("literals", literals),
         ("whole", crate::whole::objects),
+        ("stateless", crate::stateless::without),
         ("parameters", parameters),
         ("constants", constants),
         ("fields", fields),

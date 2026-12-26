@@ -234,6 +234,11 @@ A part that is made for one object and stays with it is known by that object
 ([`paired.rs`](../crates/central/src/paired.rs)), if others keep it too or are handed both: where a grid
 lists the views of its units and an aim is at a view, they have the units, `units[at].view.x`, and each
 unit owns its view.
+A queue whose order looks at something beside its elements, as the nodes of a graph go by `dist[node]`, has
+that in each of them ([`carried.rs`](../crates/central/src/carried.rs)):
+`open.push(Reverse((dist[node], node)))`. A text that an object
+keeps to go through it letter by letter is a list of its letters
+([`lettered.rs`](../crates/central/src/lettered.rs)), if it can have others than those of ASCII.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is

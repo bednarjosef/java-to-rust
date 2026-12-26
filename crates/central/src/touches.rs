@@ -920,6 +920,15 @@ pub fn fresh(e: &Expr) -> bool {
     }
 }
 
+/// What a new container is made of: how long it is, what it has at first, or another one.
+pub fn made_of(e: &Expr) -> Option<&[Expr]> {
+    match &e.kind {
+        ExprKind::Op(_, args) if fresh(e) => Some(args),
+        ExprKind::NewArray(sizes) | ExprKind::Items(sizes) => Some(sizes),
+        _ => None,
+    }
+}
+
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
     const READERS: [&str; 77] = [

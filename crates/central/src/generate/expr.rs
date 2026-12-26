@@ -389,6 +389,8 @@ impl Gen<'_> {
             ExprKind::Update { target, op, value, at, post } => {
                 let code = self.update(target, *op, value, at);
                 let v = self.val(target, false);
+                // There is a number, if it is counted up.
+                let v = self.solid(v, false);
                 let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");
@@ -480,6 +482,10 @@ impl Gen<'_> {
                 self.top = top;
                 let v = self.op(e, name, args, write);
                 self.top = false;
+                // A list that is made here goes where its kind lives.
+                if v.mode == Mode::Own && v.code.ends_with(".collect::<Vec<_>>()") && self.pooled_node(v.ty) {
+                    return self.made(v.code, v.ty);
+                }
                 if takes_element(name) && matches!(v.mode, Mode::Own | Mode::Place) && self.f.null(v.ty) {
                     Val { boxed: self.in_box(v.ty, v.null), ..v }
                 } else {
@@ -535,6 +541,9 @@ impl Gen<'_> {
     pub fn element(&mut self, items: &Expr, index: &Expr, fate: Fate, get: &'static str, write: bool) -> Val {
         let a = self.container(items, write);
         let at = self.index(index);
+        if !write && let Some(v) = self.part_of_text(items, &a, index, &at, fate) {
+            return v;
+        }
         let v = if a.code.starts_with("self.") && self.writes_this(index) {
             // `self.rows[self.next()]`: the object changes before anything of it is lent.
             let name = self.free_name("at");
@@ -557,6 +566,35 @@ impl Gen<'_> {
             Mode::Ref => Val { code: format!("*{}", v.code), prec: UNARY, ..v },
             _ => Val { mode: Mode::Ref, ..v },
         }
+    }
+
+    /// `line.split(',').nth(2).unwrap()`, for one of the parts that nobody has a list of.
+    fn part_of_text(&mut self, e: &Expr, a: &Val, index: &Expr, at: &str, fate: Fate) -> Option<Val> {
+        let parts = super::ops::parts_of_text(e, &a.code)?;
+        let elem = self.f.arg(a.ty, 0);
+        let class = self.failure_class("ArrayIndex");
+        let ends = matches!(fate, Fate::Bare | Fate::End);
+        if self.f.null(elem) || !ends && self.is_told(&class) {
+            return None;
+        }
+        let option = if matches!(index.kind, ExprKind::Int(0)) {
+            // The first part is there, whatever is at the end.
+            let whole = parts.rfind(".trim_end_matches(").and_then(|from| {
+                let rest = &parts[from + ".trim_end_matches".len()..];
+                let (mark, rest) = rest.split_at(closing(rest)? + 1);
+                (rest.strip_prefix(".split") == Some(mark)).then(|| format!("{}{rest}", &parts[..from]))
+            });
+            format!("{}.next()", whole.as_deref().unwrap_or(parts))
+        } else {
+            format!("{parts}.nth({at})")
+        };
+        let code = if ends {
+            self.panics = true;
+            format!("{option}.unwrap()")
+        } else {
+            self.or_failure(option, fate, &class, None)
+        };
+        Some(Val { code, prec: ATOM, mode: Mode::Ref, ty: elem, null: false, boxed: false })
     }
 
     fn element_at(&mut self, a: Val, at: String, fate: Fate, get: &'static str, write: bool) -> Val {
@@ -1239,8 +1277,9 @@ impl Gen<'_> {
     fn as_constant(&self, class: &str, name: &str) -> Option<bool> {
         let s = self.p.statics.iter().find(|s| s.class == class && s.name == name)?;
         let init = &*self.with_constants(s.init.as_ref()?);
+        let key = (class.to_string(), name.to_string());
         if !s.is_final
-            && self.plan.does.values().any(|d| d.assigns.contains(&(class.to_string(), name.to_string())))
+            && (self.plan.does.values().any(|d| d.assigns.contains(&key)) || self.given_at_start(&key))
         {
             return None;
         }
@@ -1958,7 +1997,7 @@ impl Gen<'_> {
         match self.f.shape(t) {
             Shape::Class(c) if !self.is_exception(c) => Some(Repair::Pool(self.family(c).name.clone())),
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
-                if self.d.changes(self.f, t) {
+                if self.d.one(self.f, t) {
                     Some(Repair::PoolNode(self.f.root(t.node)))
                 } else {
                     self.f
@@ -3537,12 +3576,42 @@ impl Gen<'_> {
             });
             // Or a number that is asked of it: `reverse(&mut list, 0, list.len())`.
             let asked = !path(given) && self.is_copy(self.f.of(&args[i])) && crate::infer::pure(&args[i]);
-            if beside && (path(given) || asked) && args[..i].iter().all(crate::infer::pure) {
-                let named = if asked { &codes[i].0 } else { given.rsplit('.').next().unwrap_or("value") };
+            // Or a new one that is as long: `sort(&mut list, &mut vec![0; list.len()])`.
+            let made = !path(given)
+                && crate::touches::made_of(&args[i]).is_some_and(|of| of.iter().all(crate::infer::pure));
+            if beside && (path(given) || asked || made) && args[..i].iter().all(crate::infer::pure) {
+                let named =
+                    if path(given) { given.rsplit('.').next().unwrap_or("value") } else { &codes[i].0 };
                 let name = self.free_name(named);
                 self.names_used.insert(name.clone());
-                first.push_str(&format!("let {name} = {};\n", codes[i].1));
-                codes[i].1 = name;
+                let lent = ["&mut ", "&"].into_iter().find(|l| made && given.starts_with(l)).unwrap_or("");
+                let word = if lent == "&mut " { "mut " } else { "" };
+                let whole = if lent.is_empty() { &codes[i].1 } else { &given[lent.len()..] };
+                first.push_str(&format!("let {word}{name} = {whole};\n"));
+                codes[i].1 = format!("{lent}{name}");
+            }
+        }
+        // Java works out what is given before the object turns out to be missing.
+        if let Some(r) = recv
+            && self.misses(r)
+        {
+            for i in 0..codes.len() {
+                if self.plan.touches.quiet(self.p, &args[i], &[]) {
+                    continue;
+                }
+                if !crate::infer::pure(r) || self.plan.touches.ordered(self.p, r, &args[i]) {
+                    let what = "a call on an object that can be missing, where what it is given changes it";
+                    let code = self.error(what);
+                    return self.own_val(code, ATOM, ty);
+                }
+                let (mark, given) = super::chains::marked(&codes[i].1);
+                let lent = ["&mut ", "&"].into_iter().find(|l| given.starts_with(l)).unwrap_or("");
+                let (mark, given) = (mark.to_string(), given[lent.len()..].to_string());
+                let name = self.free_name(&codes[i].0);
+                self.names_used.insert(name.clone());
+                let word = if lent == "&mut " { "mut " } else { "" };
+                first.push_str(&format!("let {word}{name} = {given};\n"));
+                codes[i].1 = format!("{mark}{lent}{name}");
             }
         }
         if top {
@@ -3994,7 +4063,13 @@ impl Gen<'_> {
             }
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
-                let short = spoken(&short, params);
+                let ordered = self.p.implementation(&k.0, "compareTo/1").is_some();
+                let short = match (spoken(&short, params), params) {
+                    // Whatever has an order has methods of these names, and Rust takes those.
+                    (s, 1) if ordered && s == "max" => "larger".to_string(),
+                    (s, 1) if ordered && s == "min" => "smaller".to_string(),
+                    (s, _) => s,
+                };
                 // Of those that one type has for its kinds, what they do comes first:
                 // `update_tower(..)`, but `tower_height()`.
                 let does = params > 0 || self.p.methods[k].ret == Type::Void;
@@ -4691,7 +4766,9 @@ impl Gen<'_> {
             if at == ty {
                 (code.to_string(), prec)
             } else {
-                (format!("{} as {}", tight(code, prec, AS), super::prim(at)), AS)
+                // A character is a whole number first.
+                let first = if *ty == Type::Char && at.is_float() { "u32 as " } else { "" };
+                (format!("{} as {first}{}", tight(code, prec, AS), super::prim(at)), AS)
             }
         };
         // The next letter.
@@ -4707,6 +4784,9 @@ impl Gen<'_> {
         let v = self.arithmetic(op, left, r, at, value, &old, t);
         if at == ty {
             v.code
+        } else if *ty == Type::Char && at.is_float() {
+            let whole = format!("{} as i32", tight(&v.code, v.prec, AS));
+            self.char_from(None, (whole, AS)).0
         } else if *ty == Type::Char {
             self.char_from(None, (v.code, v.prec)).0
         } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {

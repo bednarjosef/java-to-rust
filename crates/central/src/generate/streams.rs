@@ -91,6 +91,10 @@ impl Gen<'_> {
         if let ExprKind::Op(name, args) = &e.kind {
             match name.as_str() {
                 "list.view" | "same_value" => return self.source(&args[0]),
+                // What is only gone over is the array itself.
+                "array.to_list" if args.len() == 1 && matches!(args[0].kind, ExprKind::Local(_)) => {
+                    return self.source(&args[0]);
+                }
                 "regex.split" | "regex.split_limit" => return self.split_items(name, args, ty),
                 "str.split" => {
                     let elem = self.f.arg(ty, 0);
