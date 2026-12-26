@@ -1048,6 +1048,22 @@ impl Look<'_> {
         })
     }
 
+    /// `let before = std::mem::take(&mut self.stack);` leaves an empty one: `self.stack = Vec::new();`
+    /// after it says nothing new.
+    fn emptied(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
+        let [Stmt::Local(l), Stmt::Expr(Expr::Assign(a), Some(_)), ..] = &b.stmts[n..] else { return None };
+        let place = match &*l.init.as_ref()?.expr {
+            Expr::Call(c) if self.at(&*c.func).ends_with("mem::take") && super::shorter::is_empty(&a.right) => {
+                self.at(&c.args[0]).strip_prefix("&mut ")?
+            }
+            Expr::MethodCall(m) if m.method == "take" && m.args.is_empty() && is_name(&a.right, "None") => {
+                self.at(&*m.receiver)
+            }
+            _ => return None,
+        };
+        (is_quiet(&a.left) && self.at(&*a.left) == place).then(|| vec![(at(&b.stmts[n + 1]), String::new())])
+    }
+
     /// Leaves out a container that things are only put into.
     fn unread(&self, b: &Block, n: usize) -> Option<Vec<(At, String)>> {
         let Stmt::Local(l) = &b.stmts[n] else { return None };
@@ -1375,7 +1391,7 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_block(&mut self, b: &'a Block) {
         for (n, s) in b.stmts.iter().enumerate() {
             let new = self.at_once(b, n).or_else(|| self.unread(b, n)).or_else(|| self.in_its_place(b, n));
-            let new = new.or_else(|| self.summed(b, n)).or_else(|| self.handed_on(b, n));
+            let new = new.or_else(|| self.summed(b, n)).or_else(|| self.handed_on(b, n)).or_else(|| self.emptied(b, n));
             let new = new.or_else(|| {
                 // A list that is made right before is left to the loop behind it.
                 (n + 1 < b.stmts.len()).then(|| self.extended(b, n + 1)).flatten()
@@ -1529,6 +1545,16 @@ mod tests {
         let new = "const N: i32 = 3;\nfn f(x: i32) {\ng(N >= x);\n}\n";
         assert_eq!(plainly(text).as_deref(), Some(new));
         becomes("g(ptr::eq(&o.rows, &o.rows), ptr::eq(k, m));", "g(true, ptr::eq(k, m));");
+    }
+
+    #[test]
+    fn what_is_taken_leaves_nothing() {
+        becomes(
+            "let old = std::mem::take(&mut o.rows);\no.rows = Vec::new();\ng(old, o);",
+            "let old = std::mem::take(&mut o.rows);\ng(old, o);",
+        );
+        becomes("let old = o.next.take();\no.next = None;\ng(old, o);", "let old = o.next.take();\ng(old, o);");
+        stays("let old = std::mem::take(&mut o.rows);\no.cells = Vec::new();\ng(old, o);");
     }
 
     #[test]
