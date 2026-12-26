@@ -105,6 +105,7 @@ mod oracle;
 mod ordered;
 mod other;
 mod outset;
+mod paired;
 mod parts;
 mod passed;
 mod patterns;
@@ -792,6 +793,9 @@ fn accepted(
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     if let Some(with) = left::tried("renewed", || renewed::improve(&closed)).flatten() {
+        closed = with;
+    }
+    if let Some(with) = left::tried("paired", || paired::improve(&closed)).flatten() {
         closed = with;
     }
     if let Some(with) = left::tried("belongs", || belongs::improve(&closed)).flatten() {

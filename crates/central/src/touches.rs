@@ -770,6 +770,31 @@ pub fn told_whole(p: &Closed) -> Option<HashSet<String>> {
     Some(found.iter().flat_map(|c| p.made(c).chain([c])).cloned().collect())
 }
 
+/// The classes of the objects that the library makes a text of or compares, as a whole. Where they can
+/// be of any type, what the records hold is among them.
+pub fn seen_whole(p: &Closed) -> HashSet<String> {
+    let mut types: HashSet<&Type> = HashSet::new();
+    crate::dissolve::each_expr(p, &mut |e| match &e.kind {
+        ExprKind::Concat(args) => types.extend(args.iter().map(|a| &a.ty)),
+        ExprKind::Op(name, args) if !silent(name) => types.extend(args.iter().map(|a| &a.ty)),
+        _ => {}
+    });
+    types.retain(|t| holds_objects(t));
+    let mut out = HashSet::new();
+    let mut vague = false;
+    for t in types {
+        match reached(p, HashSet::from_iter([t])) {
+            Some(found) => out.extend(found),
+            None => vague = true,
+        }
+    }
+    let records = p.classes.values().filter(|c| vague && c.kind == ClassKind::Record);
+    for t in records.flat_map(|c| &c.fields).map(|f| &f.ty) {
+        out.extend(reached(p, HashSet::from_iter([t])).into_iter().flatten());
+    }
+    out
+}
+
 /// The classes of what is in values of the types. `None` where that can be anything.
 fn reached(p: &Closed, types: HashSet<&Type>) -> Option<HashSet<String>> {
     let mut work: Vec<Type> = types.into_iter().cloned().collect();

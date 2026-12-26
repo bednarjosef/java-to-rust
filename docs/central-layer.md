@@ -230,6 +230,10 @@ A record that is made anew with most of what the old one had is changed instead
 ([`renewed.rs`](../crates/central/src/renewed.rs)), if the field that gets it is the only holder of the old
 one: `unit = new Unit(unit.name(), unit.route(), speed)` is `self.unit.speed = speed`, and the route has
 one owner.
+A part that is made for one object and stays with it is known by that object
+([`paired.rs`](../crates/central/src/paired.rs)), if others keep it too or are handed both: where a grid
+lists the views of its units and an aim is at a view, they have the units, `units[at].view.x`, and each
+unit owns its view.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
