@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,373 of 1,897 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,383 of 1,907 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 524 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
@@ -57,10 +57,7 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 
 | Branch | What it has | State |
 |---|---|---|
-| `borrowing-structs` | short-lived objects that borrow, `struct Words<'a>`, and `Rc` for shared settings | 3 commits; the second was tested with `porter`, the last (`-> Steps<'_>`) was not |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
-
-`borrowing-structs` goes first, since `reads-like-rust` touches the look of everything.
 
 ## Wrong results that are known
 
