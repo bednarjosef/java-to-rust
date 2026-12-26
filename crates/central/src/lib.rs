@@ -390,9 +390,9 @@ impl Output {
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
         added, alike, apart, asides, assured, attempted, cases, caught, certain, chained, changed, direct,
-        fields, flat, function_names, gathered, guards, itself, locks, lone, looked, lookups, maker, matched,
-        maybe, one_name, otherwise, peeks, pieces, placed, plainly, repeated, shorter, spared, steady,
-        stripped, sure, tails, through, twins, unlocked, unused, usual, walked, which, whole,
+        fields, flat, function_names, gathered, guards, heads, itself, locks, lone, looked, lookups, maker,
+        matched, maybe, one_name, otherwise, peeks, pieces, placed, plainly, repeated, shorter, spared,
+        steady, stripped, sure, tails, through, twins, unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -403,6 +403,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "chained" => chained::chained(text),
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
+        "heads" => heads::heads(text),
         "itself" => itself::itself(text, &none).map(|(new, _)| new),
         "lent" => steady::lent(text, &none),
         "maybe" => maybe::maybe(text),
