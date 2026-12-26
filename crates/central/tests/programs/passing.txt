@@ -230,6 +230,7 @@ features/GivenForNothing
 features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
+features/HalvesOfCharacters
 features/HeapArrayBoundsGuards
 features/HeldInBranches
 features/Hello
