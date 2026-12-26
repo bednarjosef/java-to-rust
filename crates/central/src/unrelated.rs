@@ -559,41 +559,54 @@ impl<'a> Flow<'a> {
     /// Follows the objects until each place has all that can come to it.
     fn solve(&mut self) {
         let mut open: Vec<usize> = (0..self.kinds.len()).collect();
-        let mut done: HashSet<(usize, usize)> = HashSet::new();
+        // What each place had when it was last looked at, and how many calls and ways it had then:
+        // the same again leads nowhere new.
+        let mut past: Vec<(Kinds, usize, usize)> = Vec::new();
+        // The methods that the calls are known to run.
+        let mut runs: HashSet<(usize, MethodKey)> = HashSet::new();
         while let Some(n) = open.pop() {
+            past.resize_with(self.kinds.len().max(past.len()), Default::default);
+            let (known, calls, ways) = std::mem::take(&mut past[n]);
+            let all = self.kinds[n].clone();
+            let new: Vec<usize> = all.difference(&known).copied().collect();
             for i in 0..self.called[n].len() {
                 let call = self.called[n][i];
-                for c in self.kinds[n].clone() {
-                    if !done.insert((call, c)) {
-                        continue;
-                    }
+                let kinds = if i < calls { new.clone() } else { all.iter().copied().collect() };
+                for c in kinds {
                     let Call { class, method, direct, args, gives } = &self.calls[call];
                     let of = if *direct { class.as_str() } else { self.classes[c] };
                     let Some(owner) = self.p.implementation(of, method) else { continue };
                     let (k, args, gives) = ((owner, method.clone()), args.clone(), *gives);
                     let before = self.kinds.len();
-                    self.hand(&k, &args, Some(gives));
+                    if runs.insert((call, k.clone())) {
+                        self.hand(&k, &args, Some(gives));
+                        open.extend(args.into_iter().flatten());
+                    }
                     let this = self.at(Place::This(k));
                     self.kinds[this].insert(c);
                     open.extend(before..self.kinds.len());
-                    open.extend(args.into_iter().flatten());
                     open.push(this);
                     let result = self.result(&(self.owners[this].clone()));
                     open.push(result);
                 }
             }
-            for (to, class) in self.ways[n].clone() {
-                let new: Vec<usize> = self.kinds[n]
-                    .iter()
-                    .filter(|c| !self.kinds[to].contains(*c))
-                    .filter(|c| class.as_ref().is_none_or(|of| self.p.extends(self.classes[**c], of)))
-                    .copied()
-                    .collect();
-                if !new.is_empty() {
-                    self.kinds[to].extend(new);
-                    open.push(to);
+            let others = std::mem::take(&mut self.ways[n]);
+            for (i, (to, class)) in others.iter().enumerate() {
+                let more = |c: &usize| {
+                    !self.kinds[*to].contains(c)
+                        && class.as_ref().is_none_or(|of| self.p.extends(self.classes[*c], of))
+                };
+                let more: Vec<usize> = match i < ways {
+                    true => new.iter().copied().filter(more).collect(),
+                    false => all.iter().copied().filter(more).collect(),
+                };
+                if !more.is_empty() {
+                    self.kinds[*to].extend(more);
+                    open.push(*to);
                 }
             }
+            past[n] = (all, self.called[n].len(), others.len());
+            self.ways[n] = others;
         }
     }
 }
