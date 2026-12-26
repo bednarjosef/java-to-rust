@@ -97,7 +97,8 @@ impl Known<'_> {
         let Type::Class(c, _) = &recv.ty else { return None };
         let fits = method == "equals/1"
             && !matches!(recv.kind, ExprKind::This)
-            && matches!(&args[0].ty, Type::Class(other, _) if other == c)
+            && (matches!(&args[0].ty, Type::Class(other, _) if other == c)
+                || matches!(args[0].kind, ExprKind::Null))
             && !self.facts.null(self.facts.of(recv))
             && self.p.targets(c, method).iter().all(|(_, owner)| self.refusing.contains(owner))
             && self.all_have(c);

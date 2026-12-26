@@ -1,5 +1,6 @@
 # The programs of corpus/features and corpus/whole-program that do as Java does.
 features/AmbiguousLiteralMethod
+features/AnonymousClassPlaces
 features/AnonymousClasses
 features/AnonymousSubclasses
 features/AnonymousSuperParameterNames
@@ -123,6 +124,7 @@ features/DateLikeHierarchies
 features/DefaultBodiesForEachClass
 features/DefaultMethodPassesThis
 features/Dispatch
+features/DispatchParameterNamedO
 features/DivisionAndRemainder
 features/DivisionByZero
 features/DollarEnumConstants
@@ -150,6 +152,7 @@ features/EnumValueOfNullName
 features/Enums
 features/EnumsImplementingInterfaces
 features/EnvironmentVariables
+features/EqualToItselfAmongOthers
 features/EqualToWhatMayBeMissing
 features/EqualsArgumentEffects
 features/EqualsIgnoreCaseThrowingReceiver
@@ -166,6 +169,7 @@ features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
+features/FieldsOfTheSameName
 features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
@@ -228,6 +232,7 @@ features/InnerClasses
 features/InnerClassesOfGenericsAndEnums
 features/InnerIterators
 features/InnerSubclassesOfGenericClasses
+features/InnerSuperclassesWithExplicitOuters
 features/InstanceOf
 features/InstanceOfComparable
 features/IntArithmetic
@@ -254,6 +259,7 @@ features/LocalMemberClasses
 features/LocalNullPointerMessages
 features/LocalTypesInBlocks
 features/LocalsDeclaredInsideTry
+features/LocalsInCatchAllTries
 features/LocalsSetInLoopsAndTries
 features/LocalsSharedByCases
 features/LongArithmetic
@@ -305,6 +311,7 @@ features/NullStringsAndArraysCaught
 features/NullableCallArgument
 features/NullableClosureArguments
 features/NullableEagerStatic
+features/NullableEnumAppend
 features/NullableEnumConditional
 features/NullableEnumConstantComparison
 features/NullableFieldReadAndMoveInCall
@@ -339,6 +346,7 @@ features/PatternsOnResultsOfCalls
 features/PrimitiveStatics
 features/ProvenClassTests
 features/PublicCloneOfDates
+features/QualifiedInnerCreation
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
 features/QuietInitializerCalls
@@ -347,6 +355,7 @@ features/RangeAnalysisLoops
 features/RangeDivisionAtZero
 features/RangeDivisionByZero
 features/RealGenericFailures
+features/RecordInstanceOf
 features/RecordNullComponentEquals
 features/Records
 features/RepeatedElementReads
@@ -413,6 +422,7 @@ features/TableWithOwnRows
 features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
+features/TextReadBeforeItChanges
 features/TextsOfOneCharacter
 features/ThreeLevelConstructors
 features/ThrowAndCatch

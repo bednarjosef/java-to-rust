@@ -654,16 +654,22 @@ impl Gen<'_> {
             _ => {
                 let next = if exits.next { Tail::Next } else { Tail::None };
                 code.push_str(&self.stmts(body, &next));
+                let mut now = Vec::new();
                 for core in &exits.first {
                     let l = self.locals[core].clone();
                     if l.mode != Mode::Own && !self.is_copy(l.ty) {
                         self.d.repair(Repair::Own(self.method.clone(), core.clone()));
                     }
+                    // The code knows by now that it is there.
+                    now.push(match self.narrow.get(core) {
+                        Some(there) if l.null && !there.null => format!("Some({})", there.rust),
+                        _ => l.rust.clone(),
+                    });
                     first.push((l.rust, self.ty(l.ty)));
                 }
-                let given = match &first[..] {
+                let given = match &now[..] {
                     [] => exits.other(&Exit::On),
-                    names => one_or_all(names.iter().map(|n| n.0.as_str())),
+                    now => one_or_all(now.iter().map(String::as_str)),
                 };
                 code.push_str(&format!("Ok({given})\n"));
             }

@@ -17,6 +17,7 @@ mod afresh;
 mod again;
 mod ahead;
 mod aliases;
+mod alone;
 mod always;
 mod among;
 mod apart;
@@ -78,9 +79,11 @@ mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod selfsame;
 mod sentinels;
 mod settings;
 mod settled;
+mod shadowed;
 mod shifted;
 mod shortcuts;
 mod simplify;
@@ -582,6 +585,8 @@ fn accepted(
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     constants::improve(&mut closed);
+    shadowed::improve(&mut closed);
+    alone::improve(&mut closed);
     drained::improve(&mut closed);
     ahead::improve(&mut closed);
     made::improve(&mut closed);

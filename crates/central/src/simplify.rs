@@ -19,15 +19,17 @@ pub fn simplify(p: &mut Closed) {
     let strict = strict(p);
     let none = HashSet::new();
     let changing = crate::tested::changing(p);
+    let itself = finding(p);
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     let fixed = crate::subjects::fixed(p);
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
+        let of = Of::method(&k, &itself);
         crate::again::again(&p.methods[&k].params, &mut body);
         crate::early::early(&mut body);
         crate::shifted::shifted(&mut body);
         crate::subjects::subjects(&mut body, &fixed);
-        rewrite_stmts(&mut body, &mut |e| expr(p, &strict, k.1 == "equals/1", e));
+        rewrite_stmts(&mut body, &mut |e| expr(p, &strict, of, e));
         chains(if missing { &p.needed } else { &none }, &mut body);
         crate::tested::usual(&mut body);
         crate::tested::ends(&mut body);
@@ -54,7 +56,7 @@ pub fn simplify(p: &mut Closed) {
     }
     let mut statics = std::mem::take(&mut p.statics);
     for init in statics.iter_mut().filter_map(|s| s.init.as_mut()) {
-        rewrite(init, &mut |e| expr(p, &strict, false, e));
+        rewrite(init, &mut |e| expr(p, &strict, Of::Other, e));
     }
     p.statics = statics;
     crate::tidy::tidy(p);
@@ -64,7 +66,7 @@ pub fn simplify(p: &mut Closed) {
 
 /// Gives each expression a number of its own: new ones have none, and a copy has that of the one it
 /// was made from, of which other things can be known where that is.
-fn number(p: &mut Closed) {
+pub fn number(p: &mut Closed) {
     let mut next = p.exprs;
     let mut taken = vec![false; next as usize + 1];
     taken[0] = true;
@@ -815,6 +817,31 @@ fn of_this(p: &Closed, e: &Expr) -> Option<Type> {
     Some(Type::Class(class.clone(), Vec::new()))
 }
 
+/// What the method is whose code an expression is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Of {
+    Other,
+    Equals,
+    /// An `equals` that need not ask whether it is given its own object.
+    EqualsItself,
+}
+
+impl Of {
+    fn method(k: &MethodKey, itself: &HashSet<MethodKey>) -> Of {
+        match k.1 == "equals/1" {
+            true if itself.contains(k) => Of::EqualsItself,
+            true => Of::Equals,
+            false => Of::Other,
+        }
+    }
+}
+
+/// Each `equals` that need not ask whether it is given its own object.
+fn finding(p: &Closed) -> HashSet<MethodKey> {
+    let equals = p.methods.keys().filter(|k| k.1 == "equals/1");
+    equals.filter(|k| crate::selfsame::finds_itself(p, k, 0)).cloned().collect()
+}
+
 /// The classes whose `equals` finds nothing equal that is not of their own.
 fn strict(p: &Closed) -> BTreeSet<String> {
     let other = |e: &mut Expr| {
@@ -840,7 +867,7 @@ fn unequal(p: &Closed, turned: &dyn Fn(&mut Expr)) -> BTreeSet<String> {
             if matches!(&e.kind, ExprKind::Local(n) if n == param) {
                 turned(e);
             }
-            expr(p, &BTreeSet::new(), true, e);
+            expr(p, &BTreeSet::new(), Of::EqualsItself, e);
         });
         stmts(&mut body);
         let no = |e: &Expr| matches!(e.kind, ExprKind::Bool(false));
@@ -900,14 +927,13 @@ fn tests_there(f: &Expr) -> bool {
     };
     matches!(&of.kind, ExprKind::Local(n) if *n == params[0].name)
 }
-
-fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
+pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, .. } if matches!(of.kind, ExprKind::Null) => Some(ExprKind::Bool(false)),
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
             // Every object that can be there is one.
             // `equals` is also given what is not of its class.
-            None if !equals && every(p, &of.ty, class) => {
+            None if within == Of::Other && every(p, &of.ty, class) => {
                 let null = make(Type::Null, e.line, ExprKind::Null);
                 Some(ExprKind::Binary { op: BinOp::Ne, l: Box::new(take(of)), r: Box::new(null) })
             }
@@ -936,6 +962,11 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 _ if held == of.ty => ExprKind::Cast(Box::new(of)),
                 _ => ExprKind::Cast(Box::new(make(held, e.line, ExprKind::Cast(Box::new(of))))),
             })
+        }
+        // `(String) null` only says which method is called.
+        ExprKind::Cast(of) if matches!(of.kind, ExprKind::Null) && !e.ty.is_prim() => {
+            e.ty = Type::Null;
+            Some(ExprKind::Null)
         }
         // `double tenth = 0.1f;` is not a tenth, but the `float` next to it.
         ExprKind::Cast(of) if of.ty == Type::F32 && e.ty == Type::F64 => match &of.kind {
@@ -1050,7 +1081,8 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         }
         // `getClass() != other.getClass()`: `equals` is also given what is of another class.
         ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r }
-            if equals && (of_this(p, l).is_some() && classed(r) || of_this(p, r).is_some() && classed(l)) =>
+            if within != Of::Other
+                && (of_this(p, l).is_some() && classed(r) || of_this(p, r).is_some() && classed(l)) =>
         {
             let (class, of) = match of_this(p, l) {
                 Some(class) => (class, r),
@@ -1083,7 +1115,9 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 (ExprKind::Null, _) if never(r) => Some(true),
                 (_, ExprKind::Null) if never(l) => Some(true),
                 // `if (this == other) return true;`, before a comparison that finds the same.
-                (ExprKind::This, ExprKind::Local(_)) | (ExprKind::Local(_), ExprKind::This) if equals => {
+                (ExprKind::This, ExprKind::Local(_)) | (ExprKind::Local(_), ExprKind::This)
+                    if within == Of::EqualsItself =>
+                {
                     Some(false)
                 }
                 (ExprKind::Op(a, x), ExprKind::Op(b, y))
@@ -1094,6 +1128,13 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                         _ if is(p, &x[0].ty, &y[0].ty) == Some(false) => Some(false),
                         _ => None,
                     }
+                }
+                _ if !matches!(l.ty, Type::F32 | Type::F64)
+                    && pure(l)
+                    && pure(r)
+                    && crate::fill::same(l, r) =>
+                {
+                    Some(true)
                 }
                 _ => None,
             };
@@ -1323,13 +1364,14 @@ pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
     }
     let mut out = p.clone();
     let strict = strict(p);
+    let itself = finding(p);
     for k in some {
         let body = out.methods.get_mut(k)?.body.as_mut()?;
         rewrite_stmts(body, &mut |e| {
             if let Some(known) = answer(k, e) {
                 e.kind = known;
             }
-            expr(p, &strict, k.1 == "equals/1", e);
+            expr(p, &strict, Of::method(k, &itself), e);
         });
         stmts(body);
     }
@@ -1377,7 +1419,7 @@ fn missing(test: &Expr, is: bool, body: &mut Vec<Stmt>) {
 }
 
 /// Takes the branches whose condition is known, and drops what follows an end.
-fn stmts(body: &mut Vec<Stmt>) {
+pub fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut left = std::mem::take(body).into_iter();
     while let Some(mut s) = left.next() {

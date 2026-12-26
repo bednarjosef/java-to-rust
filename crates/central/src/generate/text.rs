@@ -1387,7 +1387,14 @@ pub fn told(text: &str, codes: &[&str]) -> String {
 
 /// Whether the text is one that a container lends.
 fn lends_part(e: &Expr) -> bool {
-    let ExprKind::Op(name, _) = &e.kind else { return false };
+    let (name, args) = match &e.kind {
+        ExprKind::Op(name, args) => (name, args),
+        ExprKind::Field { .. } => return e.ty == Type::Str,
+        _ => return false,
+    };
+    if name.starts_with("str.sub") || name == "str.trim" {
+        return matches!(args[0].kind, ExprKind::Field { .. }) || lends_part(&args[0]);
+    }
     let Some((of, what)) = name.split_once('.') else { return false };
     let what = what.split('_').next().unwrap_or(what);
     e.ty == Type::Str

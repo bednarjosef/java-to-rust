@@ -1155,19 +1155,14 @@ impl Gen<'_> {
             }
             arms.push((pattern, code));
         }
-        if !all && matches!(method, "equals/1" | "hashCode/0") {
-            // Every object has the method.
-            self.error(format!(
-                "{} of a class that leaves it to Object, among others that have their own",
-                method.split('/').next().unwrap_or(method)
-            ));
-        }
-        if !all {
-            // Every object has these, also one whose class leaves them as they are.
-            if ["equals/1", "hashCode/0"].contains(&method) {
-                self.error(format!(
-                    "{method} of a class that leaves it to Object, next to one that does not"
-                ));
+        if !all && method == "hashCode/0" {
+            // Any number does for an object that is equal to itself only.
+            let number = if family.storage == Storage::Pooled { "self.0 as i32," } else { "0," };
+            arms.push(("_".into(), number.into()));
+        } else if !all {
+            if method == "equals/1" {
+                // Every object has it.
+                self.error("equals of a class that leaves it to Object, among others that have their own");
             }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
@@ -2069,6 +2064,7 @@ impl Gen<'_> {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
         let uses = self.uses(&code);
+        let code = super::hidden::by_whole_names(code, &crate::support::names(&self.helpers));
         format!("{uses}{code}")
     }
 

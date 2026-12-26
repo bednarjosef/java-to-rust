@@ -20,6 +20,7 @@ pub mod flat;
 mod given;
 pub mod guards;
 pub mod hashes;
+mod hidden;
 pub mod holders;
 pub mod ids;
 mod items;

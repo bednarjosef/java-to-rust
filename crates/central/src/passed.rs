@@ -65,6 +65,10 @@ pub fn groups(p: &Closed) -> BTreeMap<MethodKey, MethodKey> {
     }
     for key in &named {
         let (class, method) = key;
+        // A class's constructor is not one of its subclass.
+        if method.starts_with('<') {
+            continue;
+        }
         for (_, owner) in p.targets(class, method).into_iter().chain(own_body(p, class, method)) {
             let (a, b) = (root(&parent, key), root(&parent, &(owner, method.clone())));
             if a != b {

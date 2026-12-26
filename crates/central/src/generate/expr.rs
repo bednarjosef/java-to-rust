@@ -1683,7 +1683,11 @@ impl Gen<'_> {
                     (false, _, true) => ".to_vec()",
                     _ => ".clone()",
                 };
-                return self.wrap_null(format!("{base}{how}"), ATOM, (v.null, false), (null, boxed), v.ty);
+                // `text[1..].to_string()`, for what lends `&text[1..]`.
+                let lent = base.strip_prefix("(&").and_then(|b| b.strip_suffix(')'));
+                let lent = lent.filter(|b| !opt && !b.starts_with("mut ") && receiver(b) == *b);
+                let code = format!("{}{how}", lent.unwrap_or(&base));
+                return self.wrap_null(code, ATOM, (v.null, false), (null, boxed), v.ty);
             }
         };
         self.wrap_null(code, prec, (v.null, v.boxed), (null, boxed), v.ty)
@@ -1901,7 +1905,12 @@ impl Gen<'_> {
     /// What a call that changes the world is given of it: a value of its own, as nothing can be lent
     /// of the world meanwhile.
     pub fn apart_from_world(&mut self, v: Val) -> Val {
-        if v.mode == Mode::Own || self.is_copy(v.ty) || !mentions(&v.code, "world") {
+        if mentions(&v.code, "world") { self.own_now(v) } else { v }
+    }
+
+    /// The value as it is now, whatever becomes of where it is from.
+    fn own_now(&mut self, v: Val) -> Val {
+        if v.mode == Mode::Own || self.is_copy(v.ty) {
             return v;
         }
         if !self.is_value(v.ty) {
@@ -1956,6 +1965,13 @@ impl Gen<'_> {
             return format!("&{items}");
         }
         code
+    }
+
+    /// A loan of a text as it is now, where what is worked out after it can change it.
+    fn lend_copy(&mut self, e: &Expr, to: Ty) -> String {
+        let v = self.val(e, false);
+        let v = self.own_now(v);
+        self.adapt_ref(&v, self.f.null(to))
     }
 
     pub fn adapt_mut(&mut self, v: Val, null: bool) -> String {
@@ -3132,7 +3148,12 @@ impl Gen<'_> {
             } else {
                 let exclusive = self.d.mutable_params.contains(&at);
                 let changing = level == 2 || args[i + 1..].iter().any(|a| self.changes_world(a));
-                self.lend_beside(a, to, exclusive, changing)
+                let stale = !exclusive
+                    && self.is_text(to)
+                    && args[i + 1..]
+                        .iter()
+                        .any(|b| self.changes_things(b) && self.plan.touches.ordered(self.p, a, b));
+                if stale { self.lend_copy(a, to) } else { self.lend_beside(a, to, exclusive, changing) }
             };
             codes.push((snake(p.name.split('#').next().unwrap_or("value")), code));
         }
