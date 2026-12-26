@@ -2689,6 +2689,8 @@ impl Gen<'_> {
                 Expr { kind: ExprKind::Binary { op: BinOp::Ne, l: l.clone(), r: r.clone() }, ..c.clone() };
             return self.conditional(&c, other, t, ty, write);
         }
+        // The value that a name in the test has, for a test that is written once more.
+        let offered = self.offered.clone();
         let test = self.cond(c, t);
         let null = self.f.null(ty);
         // One that what is known of the objects decides.
@@ -2704,6 +2706,7 @@ impl Gen<'_> {
             if let (ExprKind::Bool(x), ExprKind::Bool(y)) = (&t.kind, &other.kind)
                 && x != y
             {
+                self.offered = offered;
                 let v = if *x { self.prim(c) } else { self.negated(c) };
                 return self.own_val(v.0, v.1, ty);
             }
@@ -2715,6 +2718,7 @@ impl Gen<'_> {
                 && !test.0.contains("let ")
             {
                 let number = super::prim(number);
+                self.offered = offered;
                 let v = if *x == 1 { self.prim(c) } else { self.negated(c) };
                 return self.own_val(format!("{number}::from({})", v.0), ATOM, ty);
             }
@@ -2762,6 +2766,7 @@ impl Gen<'_> {
         let b = self.val(other, write);
         if a_temp || temp(self, &b, other) {
             // One side is made here, so both are values of their own.
+            self.offered = offered;
             let test = self.cond(c, t);
             let dynamic = self.f.dynamic(ty);
             let a = self.own_as(t, null, dynamic);

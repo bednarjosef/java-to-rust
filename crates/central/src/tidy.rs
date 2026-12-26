@@ -192,11 +192,22 @@ fn expr(e: &mut Expr) {
         }
         // `c ? true : d` is `c || d`.
         ExprKind::Cond { c, t, e: other } => {
+            let logic = |and: bool, l: Expr, r: &Expr| ExprKind::Logic {
+                and,
+                l: Box::new(l),
+                r: Box::new(r.clone()),
+            };
             let kind = match (&t.kind, &other.kind) {
                 (ExprKind::Bool(true), ExprKind::Bool(false)) => {
                     Some(std::mem::replace(&mut c.kind, ExprKind::Null))
                 }
                 (ExprKind::Bool(false), ExprKind::Bool(true)) => Some(not(c).kind),
+                (ExprKind::Bool(true), _) if other.ty == Type::Bool => {
+                    Some(logic(false, (**c).clone(), other))
+                }
+                (ExprKind::Bool(false), _) if other.ty == Type::Bool => Some(logic(true, not(c), other)),
+                (_, ExprKind::Bool(false)) if t.ty == Type::Bool => Some(logic(true, (**c).clone(), t)),
+                (_, ExprKind::Bool(true)) if t.ty == Type::Bool => Some(logic(false, not(c), t)),
                 _ => None,
             };
             if let Some(kind) = kind {
