@@ -657,7 +657,37 @@ fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, st
 /// Those of the methods that the library runs for values of these types, and for what is in them.
 /// `None` where they can be of any type.
 fn run_for(p: &Closed, types: HashSet<&Type>, methods: &[&'static str]) -> Option<HashSet<MethodKey>> {
-    let mut out = HashSet::new();
+    let targets = |c: &String, method: &str| -> Vec<MethodKey> {
+        p.targets(c, method).into_iter().map(|(_, o)| (o, method.to_string())).collect()
+    };
+    let classes = reached(p, types)?;
+    Some(classes.iter().flat_map(|c| methods.iter().flat_map(move |m| targets(c, m))).collect())
+}
+
+/// The classes of the objects that the library may compare, or make a text of, as a whole. `None` where
+/// they can be of any type.
+pub fn taken_whole(p: &Closed) -> Option<HashSet<String>> {
+    let mut types: HashSet<&Type> = HashSet::new();
+    crate::dissolve::each_expr(p, &mut |e| match &e.kind {
+        ExprKind::Concat(args) => types.extend(args.iter().map(|a| &a.ty)),
+        ExprKind::Op(name, args) if !silent(name) && name != "call" => {
+            for a in args {
+                match &a.ty {
+                    // Only its keys are looked for.
+                    Type::Map(key, _) if name.starts_with("map.") => _ = types.insert(key),
+                    ty => _ = types.insert(ty),
+                }
+            }
+        }
+        _ => {}
+    });
+    types.retain(|t| holds_objects(t));
+    let found = reached(p, types)?;
+    Some(found.iter().flat_map(|c| p.made(c).chain([c])).cloned().collect())
+}
+
+/// The classes of what is in values of the types. `None` where that can be anything.
+fn reached(p: &Closed, types: HashSet<&Type>) -> Option<HashSet<String>> {
     let mut work: Vec<Type> = types.into_iter().cloned().collect();
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(t) = work.pop() {
@@ -668,9 +698,6 @@ fn run_for(p: &Closed, types: HashSet<&Type>, methods: &[&'static str]) -> Optio
                 if p.made(&c).next().is_none() && p.has_objects(&c) {
                     return None;
                 }
-                for method in methods {
-                    out.extend(p.targets(&c, method).into_iter().map(|(_, o)| (o, method.to_string())));
-                }
                 // A record is compared, and told, by its parts.
                 let records = p.made(&c).filter(|c| p.classes[*c].kind == ClassKind::Record);
                 work.extend(records.flat_map(|c| &p.classes[c].fields).map(|f| f.ty.clone()));
@@ -679,7 +706,7 @@ fn run_for(p: &Closed, types: HashSet<&Type>, methods: &[&'static str]) -> Optio
             _ => {}
         }
     }
-    Some(out)
+    Some(seen)
 }
 
 /// Whether `one` gives another value to a local that `other` reads.

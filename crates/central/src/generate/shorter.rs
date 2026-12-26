@@ -3,7 +3,7 @@
 //! `f().expect("no x")` for `let Some(x) = f() else { panic!("no x") };`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, goes_first, is_name, times};
+use super::syntax::{all_functions, arguments, bare, goes_first, is_name, times, times_alone};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -261,6 +261,31 @@ impl Look<'_> {
         is.then(|| vec![(at(&*init.expr).end..at(&pair[1]).end, code())])
     }
 
+    /// `if x.done.is_some() { x.done.clone().unwrap()(y); }`: `if let Some(done) = x.done.clone() { done(y); }`.
+    fn present(&self, i: &syn::ExprIf) -> Option<Vec<(At, String)>> {
+        let Expr::MethodCall(test) = &*i.cond else { return None };
+        if test.method != "is_some" || !is_steady(&test.receiver) {
+            return None;
+        }
+        let Expr::Field(f) = &*test.receiver else { return None };
+        let syn::Member::Named(name) = &f.member else { return None };
+        let place = self.at(&*test.receiver);
+        let mut uses = Taken { of: self.text, place, by: &["clone"], found: Vec::new() };
+        uses.visit_stmt(i.then_branch.stmts.first()?);
+        let [found] = &uses.found[..] else { return None };
+        let block = &i.then_branch;
+        let all = self.text[at(block)].matches(place).count();
+        if all != 1 || times_alone(block.to_token_stream(), name) > 0 {
+            return None;
+        }
+        let name = name.to_string().trim_end_matches('_').to_string();
+        let name = syn::parse_str::<syn::Ident>(&name).ok()?;
+        Some(vec![
+            (at(&*i.cond), format!("let Some({name}) = {place}.clone()")),
+            (found.clone(), name.to_string()),
+        ])
+    }
+
     /// `if x.is_none() { x = Some(Vec::new()); } x.as_mut().unwrap().push(1);`:
     /// `x.get_or_insert_with(Vec::new).push(1);`.
     fn first_made(&self, pair: &[Stmt]) -> Option<Vec<(At, String)>> {
@@ -278,13 +303,16 @@ impl Look<'_> {
             return None;
         }
         let value = some.args.first()?;
-        let mut uses = Taken { of: self.text, place, found: Vec::new() };
+        let mut uses = Taken { of: self.text, place, by: &["as_mut", "as_ref"], found: Vec::new() };
         uses.visit_stmt(next);
         let [found] = &uses.found[..] else { return None };
         // Nothing else has to do with it there.
         let (last, code) = (place.rsplit('.').next()?, next.to_token_stream());
         let last = syn::parse_str::<syn::Ident>(last).ok()?;
-        if times(code, &last) != 1 || !goes_first(next, found) {
+        // `let names = self.names.as_mut().unwrap();`
+        let named =
+            matches!(next, Stmt::Local(syn::Local { pat: Pat::Ident(name), .. }) if name.ident == last);
+        if times(code, &last) != 1 + usize::from(named) || !goes_first(next, found) {
             return None;
         }
         let made = maker(value).map_or_else(|| format!("|| {}", self.at(value)), |m| self.at(m).to_string());
@@ -319,10 +347,22 @@ fn fits_closure(e: &Expr) -> bool {
     !leaves.0
 }
 
-/// The places where what is at `place` is taken out to be changed.
+/// Whether the expression is a place that is the same each time.
+fn is_steady(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(f) => is_steady(&f.base),
+        Expr::Index(i) => is_steady(&i.expr) && is_steady(&i.index),
+        _ => false,
+    }
+}
+
+/// The places where the program asks for what is at `place`.
 struct Taken<'t> {
     of: &'t str,
     place: &'t str,
+    /// The methods that lead to it.
+    by: &'t [&'t str],
     found: Vec<At>,
 }
 
@@ -330,7 +370,7 @@ impl<'a> Visit<'a> for Taken<'_> {
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         if m.method == "unwrap"
             && let Expr::MethodCall(way) = &*m.receiver
-            && way.method == "as_mut"
+            && self.by.iter().any(|by| way.method == by)
             && &self.of[at(&*way.receiver)] == self.place
         {
             self.found.push(at(m));
@@ -368,6 +408,12 @@ impl<'a> Visit<'a> for Look<'_> {
             if let Expr::ForLoop(f) = e {
                 self.visit_block(&f.body);
             }
+            return;
+        }
+        if let Expr::If(i) = e
+            && let Some(new) = self.present(i)
+        {
+            self.found.extend(new);
             return;
         }
         if let Expr::If(i) = e
@@ -516,6 +562,14 @@ mod tests {
     }
 
     #[test]
+    fn a_function_that_can_be_missing_is_called_if_it_is_there() {
+        let text = "fn f(&mut self, t: usize) {\nif self.states[t].on_done.is_some() {\nself.states[t].on_done.clone().unwrap()(t, self);\n}\n}\n";
+        let new = "fn f(&mut self, t: usize) {\nif let Some(on_done) = self.states[t].on_done.clone() {\non_done(t, self);\n}\n}\n";
+        assert_eq!(shorter(text).as_deref(), Some(new));
+        assert_eq!(shorter(&text.replace("(t, self)", "(on_done, self)")), None);
+    }
+
+    #[test]
     fn what_is_made_when_it_is_needed_is_made_there() {
         let text = "fn f(&mut self) {\nif self.names.is_none() {\nself.names = Some(Vec::new());\n}\nself.names.as_mut().unwrap().push(1);\n}\n";
         let new = "fn f(&mut self) {\nself.names.get_or_insert_with(Vec::new).push(1);\n}\n";
@@ -525,5 +579,8 @@ mod tests {
             shorter(&format!("{head}{}}}\n", text.replace("push(1)", "push(self.names.len())"))),
             None
         );
+        let text = "fn f(&mut self) -> &T {\nif self.t.is_none() {\nself.t = Some(T::of(1));\n}\nlet t = self.t.as_ref().unwrap();\nt\n}\n";
+        let new = "fn f(&mut self) -> &T {\nself.t.get_or_insert_with(|| T::of(1))\n}\n";
+        assert_eq!(shorter(&format!("{head}{text}}}\n")), Some(format!("{head}{new}}}\n")));
     }
 }

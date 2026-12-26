@@ -255,7 +255,7 @@ fn as_list(e: &mut Expr) {
 }
 
 /// What the method gives, but for what functions in it give.
-fn returned(m: &Method, f: &mut dyn FnMut(&Expr)) {
+pub fn returned(m: &Method, f: &mut dyn FnMut(&Expr)) {
     fn stmt(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
         if let StmtKind::Return(Some(e)) = &s.kind {
             f(e);

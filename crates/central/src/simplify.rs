@@ -20,40 +20,39 @@ pub fn simplify(p: &mut Closed) {
     let none = HashSet::new();
     let changing = crate::tested::changing(p);
     let itself = finding(p);
-    let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     let fixed = crate::subjects::fixed(p);
-    for k in keys {
-        let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
-        let of = Of::method(&k, &itself);
-        crate::again::again(&p.methods[&k].params, &mut body);
-        crate::early::early(&mut body);
-        crate::shifted::shifted(&mut body);
-        crate::subjects::subjects(&mut body, &fixed);
-        rewrite_stmts(&mut body, &mut |e| expr(p, &strict, of, e));
-        chains(if missing { &p.needed } else { &none }, &mut body);
-        crate::tested::usual(&mut body);
-        crate::tested::ends(&mut body);
-        if p.methods[&k].kind != MethodKind::Ctor {
-            crate::tested::tested(&changing, &mut body);
+    crate::bodies::rewrite(p, |p, k, body| {
+        let m = &p.methods[k];
+        let of = Of::method(k, &itself);
+        let constructor = m.kind == MethodKind::Ctor;
+        crate::cached::cached(body);
+        crate::again::again(&m.params, body);
+        crate::early::early(body);
+        crate::shifted::shifted(body);
+        crate::subjects::subjects(body, &fixed);
+        rewrite_stmts(body, &mut |e| expr(p, &strict, of, e));
+        chains(if missing { &p.needed } else { &none }, body);
+        crate::tested::usual(body);
+        crate::tested::ends(body);
+        if !constructor {
+            crate::tested::tested(&changing, body);
         }
-        crate::laid::laid(p, &mut body);
-        stmts(&mut body);
-        let mut names = crate::tidy::names(&p.methods[&k].params, &body);
-        crate::sunk::sink(&mut body, &mut names);
+        crate::laid::laid(p, body);
+        stmts(body);
+        let mut names = crate::tidy::names(&m.params, body);
+        crate::sunk::sink(body, &mut names);
         Casts { p, known: Vec::new(), there: None, checks: Vec::new(), caught, names: &mut names }
-            .stmts(&mut body);
+            .stmts(body);
         let mut types: HashMap<String, Type> =
-            p.methods[&k].params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
-        one_name(&p.needed, &mut body, &mut types);
-        let constructor = p.methods[&k].kind == MethodKind::Ctor;
-        let mut names = crate::tidy::names(&p.methods[&k].params, &body);
-        crate::apart::apart(constructor, &mut names, &mut body);
-        crate::fill::fill(p, constructor, &mut body);
+            m.params.iter().map(|q| (q.name.clone(), q.ty.clone())).collect();
+        one_name(&p.needed, body, &mut types);
+        let mut names = crate::tidy::names(&m.params, body);
+        crate::apart::apart(constructor, &mut names, body);
+        crate::fill::fill(p, constructor, body);
         if constructor {
-            crate::apart::fields(&mut names, &mut body);
+            crate::apart::fields(&mut names, body);
         }
-        p.methods.get_mut(&k).expect("a key").body = Some(body);
-    }
+    });
     let mut statics = std::mem::take(&mut p.statics);
     for init in statics.iter_mut().filter_map(|s| s.init.as_mut()) {
         rewrite(init, &mut |e| expr(p, &strict, Of::Other, e));
@@ -1032,6 +1031,10 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Int(text.chars().count() as i64))
         }
+        ExprKind::Op(name, args) if name == "str.is_empty" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Bool(text.is_empty()))
+        }
         // The size of an array that is written out.
         ExprKind::Op(name, args)
             if matches!(name.as_str(), "len" | "array.len")
@@ -1294,6 +1297,7 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
             }
             _ => None,
         },
+        ExprKind::Logic { l, r, .. } if pure(l) && crate::cached::same_test(l, r) => Some(take(l).kind),
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),

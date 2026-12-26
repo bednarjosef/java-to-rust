@@ -4,7 +4,7 @@
 //! variable, and every call of a method knows the implementations it can reach.
 
 use crate::ir::*;
-use crate::left::pass;
+use crate::left::{pass, step};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -271,23 +271,37 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     pass("unrelated", p, crate::unrelated::apart);
     pass("joined", p, crate::joined::join);
     pass("gathered", p, crate::gathered::gather);
+    if pass("common", p, crate::common::common) {
+        pass("dissolved", p, dissolved);
+    }
     Ok(s.out)
 }
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
 pub fn dissolved(p: &mut Closed) {
-    let simplify = |p: &mut Closed| pass("simplify", p, crate::simplify::simplify);
-    if pass("settings", p, crate::settings::improve) {
-        simplify(p);
+    let before = p.clone();
+    // What fails does not run again: the others start again from what is known to be whole.
+    while dissolved_once(p).is_none() {
+        p.clone_from(&before);
     }
-    for round in 1..=12 {
-        if !crate::dissolve::dissolve(p) && !pass("settings", p, crate::settings::improve) {
+}
+
+fn dissolved_once(p: &mut Closed) -> Option<()> {
+    let simplify = |p: &mut Closed| step("simplify", p, crate::simplify::simplify);
+    let settings = |p: &mut Closed| step("settings", p, crate::settings::improve);
+    if settings(p)? {
+        simplify(p)?;
+    }
+    let mut idle = HashSet::new();
+    for round in 1..=30 {
+        if !crate::dissolve::dissolve(p, &mut idle)? && !settings(p)? {
             break;
         }
         crate::passed_step(&format!("    dissolved, round {round}"));
-        simplify(p);
+        simplify(p)?;
         crate::passed_step("    simplified");
     }
+    Some(())
 }
 
 pub fn key(name: &str, args: &[Type]) -> String {

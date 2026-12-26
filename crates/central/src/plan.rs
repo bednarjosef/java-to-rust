@@ -518,6 +518,7 @@ impl Plan {
                 Form::Struct
             } else if (written || shared && !apart(p, f, &classes, &members))
                 && (alike || parts && shared || kind == ClassKind::Exception)
+                || alike && members.len() >= crate::common::KINDS
             {
                 Form::Flat
             } else {

@@ -147,7 +147,8 @@ of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
 
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
-subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list
+subclasses is an `enum`, and what all kinds of a thing have stands beside the kind
+([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
 are behind an `Rc`. Only those that several places hold and change go to a list of their own, and are
@@ -169,7 +170,10 @@ they did are its methods, and nobody holds or hands on any of them. If that stru
 do with nothing else ([`parted.rs`](../crates/central/src/generate/parted.rs)): `self.clock.minute` and
 `self.clock.text()`. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
-whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with,
+whether one of them is there yet keeps the answer, `loaded: bool`, if nothing else is left of the object
+([`tokens.rs`](../crates/central/src/tokens.rs)). What is made when it is asked for first is tested for
+once, however often the original did so for its threads
+([`cached.rs`](../crates/central/src/cached.rs)). The struct is called after the object that `main` works with,
 or else after the one that the most places held, and is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows

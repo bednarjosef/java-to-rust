@@ -23,11 +23,14 @@ mod among;
 mod apart;
 mod asked;
 mod begun;
+mod bodies;
 mod bounds;
 mod built;
+mod cached;
 mod characters;
 mod chosen;
 mod collections;
+mod common;
 mod constants;
 mod construct;
 mod counts;
@@ -82,6 +85,7 @@ mod positions;
 mod printing;
 mod ranges;
 mod selfsame;
+mod same;
 mod sentinels;
 mod settings;
 mod settled;
@@ -102,6 +106,7 @@ mod there;
 mod thrown;
 mod tidy;
 mod titles;
+mod tokens;
 mod touches;
 mod trim;
 mod turned;
@@ -493,6 +498,29 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
     out
 }
 
+/// The program as it was before other ways to keep its objects were tried.
+struct First {
+    program: specialize::Closed,
+    /// What has turned out not to be needed since: it is taken away when someone asks for the program,
+    /// which few do.
+    less: Vec<Less>,
+}
+
+type Less = Box<dyn Fn(&mut specialize::Closed)>;
+
+impl First {
+    fn get(&mut self) -> &specialize::Closed {
+        for less in std::mem::take(&mut self.less) {
+            less(&mut self.program);
+        }
+        &self.program
+    }
+
+    fn without(&mut self, less: impl Fn(&specialize::Closed) -> Option<specialize::Closed> + 'static) {
+        self.less.push(Box::new(move |p| *p = less(p).unwrap_or_else(|| p.clone())));
+    }
+}
+
 /// The program in the first way to keep its objects that Rust accepts.
 fn accepted(
     program: &ir::Program,
@@ -513,6 +541,7 @@ fn accepted(
         passed_step("what there is one of");
     }
     let mut closed = first.clone();
+    let mut first = First { program: first, less: Vec::new() };
     let (mut known, mut wanted) = (HashSet::new(), Vec::new());
     let mut followed = false;
     loop {
@@ -553,17 +582,20 @@ fn accepted(
                     return if tries.follow(known, &mut next, methods) { Answer::Later } else { Answer::No };
                 }
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
-                Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
+                Ask::Pool(family, methods) => tries.instead(first.get(), &closed, &facts, family, methods),
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
                 Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
-            if next.is_some() {
-                let less = match ask {
-                    Ask::Unread(fields) => dissolve::without(&first, fields),
-                    Ask::Unasked(looked_at, asked) => dissolve::unasked(&first, looked_at, asked),
-                    _ => None,
-                };
-                first = less.unwrap_or_else(|| first.clone());
+            match ask {
+                Ask::Unread(fields) if next.is_some() => {
+                    let fields = fields.to_vec();
+                    first.without(move |p| dissolve::without(p, &fields));
+                }
+                Ask::Unasked(looked_at, asked) if next.is_some() => {
+                    let (looked_at, asked) = (looked_at.clone(), asked.clone());
+                    first.without(move |p| dissolve::unasked(p, &looked_at, &asked));
+                }
+                _ => {}
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
@@ -574,7 +606,8 @@ fn accepted(
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())
         {
-            left::leave(&mut first, refusal.places());
+            let places = refusal.places().to_vec();
+            first.less.push(Box::new(move |p| _ = left::leave(p, &places)));
             if options.explain {
                 eprintln!("left open in a large program:\n{refusal}");
             }
@@ -587,7 +620,7 @@ fn accepted(
             (Ok(Some(done)), _) => return Ok(done),
             (_, Some(next)) => (closed, followed) = (next, true),
             // Rust may still take the program as it was.
-            (Err(_), None) if tries.give_up() => closed = first.clone(),
+            (Err(_), None) if tries.give_up() => closed = first.get().clone(),
             (Err(e), None) => return Err(e),
             (Ok(None), None) => unreachable!("another way was found"),
         }
