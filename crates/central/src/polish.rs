@@ -461,6 +461,9 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
 fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
     let report = report(directory, texts, externs)?;
     let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
+    // An `else` after a `return` can go, and so can the `return` before an `else`, but not both.
+    let mut elses = Vec::new();
+    let mut returns = false;
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
         if d["level"] == "error" {
@@ -514,8 +517,15 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 }
             });
             changes.push(Change(parts));
+            returns |= lint == "needless_return";
+            if lint == "redundant_else" {
+                elses.push(out.changes.len() - 1);
+            }
             break;
         }
+    }
+    for i in elses.into_iter().rev().filter(|_| returns) {
+        out.changes.remove(i);
     }
     Some(out)
 }
