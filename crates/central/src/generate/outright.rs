@@ -1,6 +1,8 @@
 //! What is there gets a name. Where code tests whether something is there and then takes it out each
 //! time that it needs it, the test does both, `if let Some(engine) = &mut self.engine`, and where it
 //! takes the same thing out again and again, it does so once: `let engine = self.engine.as_mut().unwrap();`.
+//! So does what only one kind of a thing has, which a function finds, where code knows the kind: the arm
+//! of a `match` names it, `Kind::Wall(wall) => wall.cracks += 1`, or a test, or a `let`.
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, names_in, parsed};
@@ -21,7 +23,7 @@ const CHANGING: &str = " push push_back push_front push_str pop pop_back pop_fro
 /// begins and ends with a mark, by which [`refuses`] finds it again.
 pub fn outright(text: &str, refused: &HashSet<usize>) -> Option<String> {
     let file = parsed(text)?;
-    let mut changing = Changing::default();
+    let mut changing = Changing { kinds: kinds(&file), ..Changing::default() };
     for (_, _, sig, _) in all_functions(&file) {
         let name = sig.ident.to_string();
         let lends = |t: &syn::Type| matches!(t, syn::Type::Reference(r) if r.mutability.is_some());
@@ -43,12 +45,13 @@ pub fn outright(text: &str, refused: &HashSet<usize>) -> Option<String> {
         edits: Edits::new(text),
         swaps: Vec::new(),
         words: HashSet::new(),
-        given: HashMap::new(),
+        given: Vec::new(),
         done: HashSet::new(),
+        seen: HashSet::new(),
         found: false,
     };
     for (_, _, sig, block) in all_functions(&file) {
-        if !text[at(block)].contains("unwrap()") {
+        if changing.kinds.is_empty() && !text[at(block)].contains("unwrap()") {
             continue;
         }
         step.words.clear();
@@ -115,6 +118,75 @@ struct Changing {
     /// Those that change something else that they are given.
     given: HashSet<String>,
     known: HashSet<String>,
+    /// Those that give what only one kind of a thing has, and the same to change it: `wall_mut`.
+    kinds: HashMap<String, Kind>,
+}
+
+/// What a function finds that gives what only one kind of a thing has.
+struct Kind {
+    /// The function that lends it without a change.
+    name: String,
+    changes: bool,
+    /// The pattern for the kind, without what is in it: `EntityKind::Wall`.
+    path: String,
+    /// The thing has a field that says what kind it is of, and is not the kind itself.
+    beside: bool,
+}
+
+/// The functions of the program that do nothing but find what only one kind of a thing has.
+fn kinds(file: &syn::File) -> HashMap<String, Kind> {
+    let mut out: HashMap<String, Kind> = HashMap::new();
+    let mut others: HashSet<String> = HashSet::new();
+    for (of, _, sig, block) in all_functions(file) {
+        let name = sig.ident.to_string();
+        match kind(&of, &name, block).filter(|_| sig.inputs.len() == 1) {
+            // Two of one name say nothing about what they are called on.
+            Some(kind) => {
+                if let Some(other) = out.insert(name.clone(), kind)
+                    && other.path != out[&name].path
+                {
+                    others.insert(name);
+                }
+            }
+            None => _ = others.insert(name),
+        }
+    }
+    let both = |k: &Kind| others.contains(&k.name) || others.contains(&format!("{}_mut", k.name));
+    out.retain(|_, k| !both(k));
+    out
+}
+
+/// `match &self.kind { EntityKind::Wall(wall) => wall, _ => unreachable!() }`
+fn kind(of: &str, name: &str, block: &Block) -> Option<Kind> {
+    let [Stmt::Expr(Expr::Match(m), None)] = &block.stmts[..] else { return None };
+    let [one, other] = &m.arms[..] else { return None };
+    let syn::Pat::TupleStruct(p) = &one.pat else { return None };
+    let bound = match p.elems.first()? {
+        syn::Pat::Ident(i) if p.elems.len() == 1 && i.by_ref.is_none() => &i.ident,
+        _ => return None,
+    };
+    let fails = matches!(&*other.body, Expr::Macro(m) if m.mac.path.is_ident("unreachable"));
+    if !fails
+        || !matches!(&other.pat, syn::Pat::Wild(_))
+        || !super::syntax::is_name(&one.body, &bound.to_string())
+    {
+        return None;
+    }
+    let about = match &*m.expr {
+        Expr::Reference(r) => &*r.expr,
+        e => e,
+    };
+    let beside = match about {
+        Expr::Field(f) if super::syntax::is_name(&f.base, "self") => {
+            matches!(&f.member, syn::Member::Named(n) if n == "kind").then_some(true)?
+        }
+        e if super::syntax::is_name(e, "self") => false,
+        _ => return None,
+    };
+    let path = p.path.to_token_stream().to_string().replace(' ', "");
+    let path = path.strip_prefix("Self::").map(|v| format!("{of}::{v}")).unwrap_or(path);
+    let bare = name.strip_suffix("_mut");
+    Some(Kind { name: bare.unwrap_or(name).to_string(), changes: bare.is_some(), path, beside })
 }
 
 /// How code takes out what is there.
@@ -126,6 +198,8 @@ enum Way {
     Lent,
     /// `x.as_deref().unwrap()`
     Deref,
+    /// `x.wall()`, for what only a wall has.
+    Kind,
 }
 
 struct Use<'t> {
@@ -180,6 +254,10 @@ impl<'a> Place<'a> {
             },
             _ => return None,
         };
+        Place::called(text, e, name)
+    }
+
+    fn called(text: &'a str, e: &Expr, name: String) -> Option<Place<'a>> {
         let mut depends = Vec::new();
         let (chain, _) = parts(e, &mut depends)?;
         Some(Place { text: &text[at(e)], chain, depends, name })
@@ -213,6 +291,11 @@ fn parts(e: &Expr, depends: &mut Vec<Chain>) -> Option<(Chain, bool)> {
         }
         _ => None,
     }
+}
+
+/// What the uses of what only the kind has go by, of the thing at the place.
+fn kind_at(place: &str, name: &str) -> String {
+    format!("{}.{name}", place.split_whitespace().collect::<String>())
 }
 
 /// Whether one of the places is in the other.
@@ -260,7 +343,7 @@ impl<'t> Look<'t> {
 
     /// A place that is read, or changed when the code gets to `changes`.
     fn place(&mut self, e: &Expr, changes: Option<usize>, mut outer: Chain) {
-        if taken(e).is_some() {
+        if taken(e).is_some() || self.kind(e).is_some() {
             return self.visit_expr(e);
         }
         match e {
@@ -282,6 +365,16 @@ impl<'t> Look<'t> {
             }
             _ => self.visit_expr(e),
         }
+    }
+
+    /// The place of the thing in `self.entities[id].wall()`, how to say what is asked for, and
+    /// whether to change it.
+    fn kind(&self, e: &Expr) -> Option<(Place<'t>, String, bool)> {
+        let Expr::MethodCall(c) = e else { return None };
+        let kind = self.changing.kinds.get(&c.method.to_string()).filter(|_| c.args.is_empty())?;
+        let place = Place::called(self.text, &c.receiver, kind.name.clone())?;
+        let what = kind_at(place.text, &kind.name);
+        Some((place, what, kind.changes))
     }
 
     fn access(&mut self, chain: Chain, writes: bool, when: usize) {
@@ -313,6 +406,12 @@ impl<'a> Visit<'a> for Look<'_> {
             let of = (p.text.split_whitespace().collect(), way);
             let within = self.within.clone();
             self.found.uses.push(Use { of, place: p, changes, all: at(e), sure: self.sure, within });
+            return;
+        }
+        if let Some((place, what, changes)) = self.kind(e) {
+            place.depends.iter().for_each(|d| self.access(d.clone(), false, at(e).start));
+            let (all, within) = (at(e), self.within.clone());
+            self.found.uses.push(Use { of: (what, Way::Kind), place, changes, all, sure: self.sure, within });
             return;
         }
         let end = at(e).end;
@@ -417,11 +516,13 @@ struct Step<'a, 't> {
     edits: Edits<'t>,
     /// Tests whose two sides change places: all of each, its new head, and the sides.
     swaps: Vec<(At, String, At, At)>,
-    /// The names in the function, and those that are given in it.
+    /// The names in the function, and those that are given in it, with what for and where they hold.
     words: HashSet<String>,
-    given: HashMap<String, (String, Way)>,
+    given: Vec<(String, (String, Way), At)>,
     /// Where the uses start that have a name already.
     done: HashSet<usize>,
+    /// Where the matches start that have been looked at.
+    seen: HashSet<usize>,
     found: bool,
 }
 
@@ -458,22 +559,30 @@ impl Step<'_, '_> {
         all.then_some((uses.len(), changes))
     }
 
-    /// The name for what is at the place.
-    fn name(&mut self, place: &Place, of: &(String, Way)) -> Option<String> {
+    /// The name for what is at the place, which holds in the code at `scope`. `known`: whether that
+    /// code has the name for something else.
+    fn name(
+        &mut self,
+        place: &Place,
+        of: &(String, Way),
+        scope: At,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
         if place.is_local() {
             return Some(place.name.clone());
         }
         let root = place.chain.first().filter(|r| *r != "self" && r.len() + place.name.len() < 24);
         let long = root.map(|r| format!("{r}_{}", place.name));
         for name in std::iter::once(place.name.clone()).chain(long) {
-            match self.given.get(&name) {
-                Some(other) if other != of => {}
-                Some(_) => return Some(name),
-                None if self.words.contains(&name) => {}
-                None => {
-                    self.given.insert(name.clone(), of.clone());
+            let meets = |a: &At| a.start < scope.end && scope.start < a.end;
+            let mut others = self.given.iter().filter(|g| g.0 == name && meets(&g.2)).peekable();
+            if others.peek().is_some() {
+                if others.all(|g| g.1 == *of) {
                     return Some(name);
                 }
+            } else if !known(&name) {
+                self.given.push((name.clone(), of.clone(), scope));
+                return Some(name);
             }
         }
         None
@@ -499,7 +608,7 @@ impl Step<'_, '_> {
 
     /// The names for a list of statements, and then those for what is in them.
     fn block(&mut self, b: &Block) {
-        if !self.text[at(b)].contains("unwrap()") {
+        if self.changing.kinds.is_empty() && !self.text[at(b)].contains("unwrap()") {
             return;
         }
         let code: Vec<Found> =
@@ -513,6 +622,7 @@ impl Step<'_, '_> {
                 names.push((i, u));
             }
         }
+        let words = std::cell::OnceCell::new();
         for (i, u) in names {
             if self.done.contains(&u.all.start) || self.refused.contains(&u.all.start) {
                 continue;
@@ -526,22 +636,29 @@ impl Step<'_, '_> {
             if times < often(u.of.1, place) || place.is_local() && later() {
                 continue;
             }
-            let Some(name) = self.name(place, &u.of) else { continue };
+            let known =
+                |name: &str| words.get_or_init(|| words_of(&b.stmts))[i..].iter().any(|w| w.contains(name));
+            let scope = at(&b.stmts[i]).start..at(b).end;
+            let Some(name) = self.name(place, &u.of, scope, &known) else { continue };
             let (begins, ends) = marks(u.all.start);
             let how = match (u.of.1, changes) {
-                (Way::Out, _) => "",
-                (Way::Lent, false) => ".as_ref()",
-                (Way::Lent, true) => ".as_mut()",
-                (Way::Deref, false) => ".as_deref()",
-                (Way::Deref, true) => ".as_deref_mut()",
+                (Way::Out, _) => ".unwrap()",
+                (Way::Lent, false) => ".as_ref().unwrap()",
+                (Way::Lent, true) => ".as_mut().unwrap()",
+                (Way::Deref, false) => ".as_deref().unwrap()",
+                (Way::Deref, true) => ".as_deref_mut().unwrap()",
+                (Way::Kind, _) => &format!(".{}{}()", place.name, if changes { "_mut" } else { "" }),
             };
             let start = at(&b.stmts[i]).start;
-            self.edits.put(start..start, format!("let {name} = {begins}{}{how}.unwrap();\n", place.text));
+            self.edits.put(start..start, format!("let {name} = {begins}{}{how};\n", place.text));
             let end = at(&b.stmts[j]).end;
             self.edits.put(end..end, ends);
             self.put(&code[i..=j], &u.of.clone(), &name);
         }
-        for s in &b.stmts {
+        for (i, s) in b.stmts.iter().enumerate() {
+            if let Stmt::Expr(Expr::Match(m), _) = s {
+                self.arms(m, Some(&b.stmts[i + 1..]));
+            }
             Inside(self).visit_stmt(s);
         }
     }
@@ -564,7 +681,10 @@ impl Step<'_, '_> {
         if place.is_local() && code.iter().any(|f| f.mentions(&place)) {
             return None;
         }
-        let name = self.name(&place, &of)?;
+        let words = std::mem::take(&mut self.words);
+        let name = self.name(&place, &of, 0..self.text.len(), &|name| words.contains(name));
+        self.words = words;
+        let name = name?;
         self.put(code, &of, &name);
         let (from, how) = match (way, changes) {
             (Way::Out, _) => ("", ""),
@@ -572,6 +692,7 @@ impl Step<'_, '_> {
             (Way::Lent, true) => ("&mut ", ""),
             (Way::Deref, false) => ("", ".as_deref()"),
             (Way::Deref, true) => ("", ".as_deref_mut()"),
+            (Way::Kind, _) => return None,
         };
         Some(format!("let Some({name}) = {}{from}{}{how}", marks(key).0, place.text))
     }
@@ -618,6 +739,189 @@ impl Step<'_, '_> {
         }
     }
 
+    /// Names what only the kind has in the code that follows a pattern for it, as far as nothing is in
+    /// the way: the name, whether something is changed through it, and the last piece of code that has it.
+    /// `about`: how the code calls the thing.
+    fn of_kind(
+        &mut self,
+        about: Place<'_>,
+        path: &str,
+        code: &[Found],
+        (scope, words): (At, &HashSet<String>),
+    ) -> Option<(String, bool, usize)> {
+        let kind = self.changing.kinds.values().find(|k| k.path == path && !k.changes)?;
+        let mut place = Place { name: kind.name.clone(), ..about };
+        let of = (kind_at(place.text, &kind.name), Way::Kind);
+        if kind.beside && !place.text.ends_with(']') {
+            // The rest of the thing is not lent with it.
+            place.chain.push("kind".to_string());
+        }
+        let ends = (0..code.len()).rev().filter(|j| code[*j].uses.iter().any(|u| u.of == of));
+        let fits = |j: usize| Some((j, self.fits(&code[..=j], &place, &of)?.1));
+        let (j, changes) = ends.into_iter().find_map(fits)?;
+        if place.is_local() && code.iter().any(|f| f.mentions(&place)) {
+            return None;
+        }
+        let name = self.name(&place, &of, scope, &|name| words.contains(name))?;
+        self.put(&code[..=j], &of, &name);
+        Some((name, changes, j))
+    }
+
+    /// `match self.entities[id].kind { Kind::Wall(_) => .. }`, where the arm asks for what a wall has.
+    /// `after`: what follows the match, if it is a statement.
+    fn arms(&mut self, m: &syn::ExprMatch, after: Option<&[Stmt]>) {
+        self.seen.insert(at(m).start);
+        let about = match &*m.expr {
+            Expr::Reference(r) => &*r.expr,
+            e => e,
+        };
+        // Without any names in the patterns it is all the same how the match gets the thing.
+        let plain = m.arms.iter().all(|a| a.guard.is_none() && paths(&a.pat).is_some());
+        let mut kinds = m.arms.iter().filter_map(|a| paths(&a.pat)).flatten();
+        let Some(base) = kinds.find_map(|k| self.base(about, &k)).filter(|_| plain) else { return };
+        let words: Vec<HashSet<String>> = m.arms.iter().map(|a| words_in(&a.body)).collect();
+        let lent = after.and_then(|after| self.lent(m, base, after, &words));
+        let mut any = None;
+        for (a, words) in m.arms.iter().zip(&words) {
+            let (key, all) = (at(&a.pat).start, paths(&a.pat).unwrap_or_default());
+            let [path] = &all[..] else { continue };
+            if self.refused.contains(&key) {
+                continue;
+            }
+            let mut stmts = block_of(&a.body).unwrap_or_default();
+            let mut place = Place::called(self.text, base, String::new());
+            if let Some((name, all, _)) = &lent
+                && let Some(first) = stmts.first().filter(|s| all.contains(&at(*s)))
+            {
+                let start = at(first).start + self.text[at(first)].find(name).unwrap_or(0);
+                let text = &self.text[start..start + name.len()];
+                place =
+                    Some(Place { text, chain: vec![name.clone()], depends: Vec::new(), name: String::new() });
+                stmts = &stmts[1..];
+            }
+            let look = |f: &dyn Fn(&mut Look<'_>)| Look::found(self.text, self.changing, |l| f(l));
+            let code: Vec<Found> = match block_of(&a.body) {
+                Some(_) => stmts.iter().map(|s| look(&|l| l.visit_stmt(s))).collect(),
+                None => vec![look(&|l| l.visit_expr(&a.body))],
+            };
+            let Some(place) = place else { continue };
+            let scope = (at(&*a.body), words);
+            let Some((name, changes, last)) = self.of_kind(place, path, &code, scope) else { continue };
+            let (begins, ends) = marks(key);
+            self.edits.put(at(&a.pat), format!("{path}({begins}{name})"));
+            let end = stmts.get(last).map_or(at(&*a.body).end, |s| at(s).end);
+            self.edits.put(end..end, ends);
+            *any.get_or_insert(false) |= changes;
+        }
+        let Some(changes) = any else { return };
+        let loan = |changes: bool| if changes { "&mut " } else { "&" };
+        let Some((name, all, changed)) = lent else {
+            self.edits.put(at(&*m.expr), format!("{}{}", loan(changes), &self.text[at(about)]));
+            return;
+        };
+        let (start, of) = (at(m).start, &self.text[at(base)]);
+        self.edits.put(start..start, format!("let {name} = {}{of};\n", loan(changes || changed)));
+        let kind = &self.text[at(base).end..at(about).end];
+        // A name for a loan is that loan already.
+        let loan = if kind.is_empty() { "" } else { loan(changes) };
+        self.edits.put(at(&*m.expr), format!("{loan}{name}{kind}"));
+        for mut first in all {
+            first.end += usize::from(self.text[first.end..].starts_with('\n'));
+            self.edits.put(first, "");
+        }
+    }
+
+    /// The name that arms give the thing as they begin, `let entity = &mut self.entities[id];`, where
+    /// all of them can have it: those statements, and whether one of them changes the thing.
+    fn lent(
+        &self,
+        m: &syn::ExprMatch,
+        base: &Expr,
+        after: &[Stmt],
+        words: &[HashSet<String>],
+    ) -> Option<(String, Vec<At>, bool)> {
+        let of: String = self.text[at(base)].split_whitespace().collect();
+        let (mut name, mut all, mut changed) = (None, Vec::new(), false);
+        let mut others = Vec::new();
+        for (a, words) in m.arms.iter().zip(words) {
+            let first = block_of(&a.body).and_then(|b| b.first());
+            let Some((n, changes)) = first.and_then(|s| loan(self.text, s, &of)) else {
+                others.push(words);
+                continue;
+            };
+            if name.get_or_insert_with(|| n.clone()) != &n {
+                return None;
+            }
+            all.push(at(first?));
+            changed |= changes;
+        }
+        let name = name?;
+        let elsewhere = others.iter().any(|w| w.contains(&name))
+            || words_of(after).iter().any(|w| w.contains(&name))
+            || of == name;
+        (!elsewhere).then_some((name, all, changed))
+    }
+
+    /// The thing whose kind is asked about, by a pattern with this path.
+    fn base<'e>(&self, about: &'e Expr, path: &str) -> Option<&'e Expr> {
+        let kind = self.changing.kinds.values().find(|k| k.path == path)?;
+        match about {
+            _ if !kind.beside => Some(about),
+            Expr::Field(f) if matches!(&f.member, syn::Member::Named(n) if n == "kind") => Some(&f.base),
+            _ => None,
+        }
+    }
+
+    /// `if matches!(self.entities[id].kind, Kind::Wall(_)) { .. }`, where the code in there asks for what
+    /// a wall has.
+    fn is_kind(&mut self, cond: &Expr, then: &Block) {
+        let mut all = Vec::new();
+        conditions(cond, &mut all);
+        for (i, c) in all.iter().enumerate() {
+            let key = at(*c).start;
+            let found = match c {
+                Expr::Macro(m) if m.mac.path.is_ident("matches") => {
+                    m.mac.parse_body_with(|p: syn::parse::ParseStream| {
+                        let about: Expr = p.parse()?;
+                        p.parse::<syn::Token![,]>()?;
+                        Ok((about, syn::Pat::parse_multi(p)?))
+                    })
+                }
+                Expr::Let(l) => Ok(((*l.expr).clone(), (*l.pat).clone())),
+                _ => continue,
+            };
+            let Ok((about, pat)) = found else { continue };
+            let about = match &about {
+                Expr::Reference(r) => &*r.expr,
+                e => e,
+            };
+            let kinds = paths(&pat).unwrap_or_default();
+            let [path] = &kinds[..] else { continue };
+            let Some(base) = self.base(about, path).filter(|_| !self.refused.contains(&key)) else {
+                continue;
+            };
+            let look = |f: &dyn Fn(&mut Look<'_>)| Look::found(self.text, self.changing, |l| f(l));
+            let code: Vec<Found> = (all[i + 1..].iter().map(|c| look(&|l| l.visit_expr(c))))
+                .chain(then.stmts.iter().map(|s| look(&|l| l.visit_stmt(s))))
+                .collect();
+            let Some(place) = Place::called(self.text, base, String::new()) else { continue };
+            let mut words = HashSet::new();
+            all[i + 1..].iter().for_each(|c| names_in(c.to_token_stream(), &mut words));
+            names_in(then.to_token_stream(), &mut words);
+            let scope = (at(*c).end..at(then).end, &words);
+            let Some((name, changes, last)) = self.of_kind(place, path, &code, scope) else { continue };
+            let (begins, ends) = marks(key);
+            let loan = if changes { "&mut " } else { "&" };
+            let new = format!("let {path}({begins}{name}) = {loan}{}", &self.text[at(about)]);
+            self.edits.put(at(*c), new);
+            let end = match (last + 1).checked_sub(all.len() - i) {
+                Some(n) => at(&then.stmts[n]).end,
+                None => at(all[i + 1 + last]).end,
+            };
+            self.edits.put(end..end, ends);
+        }
+    }
+
     /// `if engine.is_none() { .. } else { .. }`, the other way around.
     fn turned(&mut self, test: &syn::ExprIf) {
         let Some(e) = asks(&test.cond, "is_none") else { return };
@@ -637,6 +941,26 @@ impl Found<'_> {
     /// Whether the code asks for the place in another way than by taking out what is there.
     fn mentions(&self, place: &Place) -> bool {
         self.accesses.iter().any(|a| meet(&a.chain, &place.chain))
+    }
+}
+
+/// The kinds that a pattern is for, if it gives nothing a name; none for one that is for all.
+fn paths(p: &syn::Pat) -> Option<Vec<String>> {
+    let path = |p: &syn::Path| Some(vec![p.to_token_stream().to_string().replace(' ', "")]);
+    match p {
+        syn::Pat::Wild(_) => Some(Vec::new()),
+        syn::Pat::Path(p) => path(&p.path),
+        syn::Pat::TupleStruct(t)
+            if t.elems.iter().all(|e| matches!(e, syn::Pat::Wild(_) | syn::Pat::Rest(_))) =>
+        {
+            path(&t.path)
+        }
+        syn::Pat::Struct(s) if s.fields.is_empty() => path(&s.path),
+        syn::Pat::Or(o) => {
+            let all: Option<Vec<_>> = o.cases.iter().map(paths).collect();
+            Some(all?.concat())
+        }
+        _ => None,
     }
 }
 
@@ -669,11 +993,47 @@ pub fn leaves(b: &Block) -> bool {
     }
 }
 
+/// The names in each of the statements.
+fn words_of(stmts: &[Stmt]) -> Vec<HashSet<String>> {
+    stmts.iter().map(words_in).collect()
+}
+
+fn words_in(code: &impl ToTokens) -> HashSet<String> {
+    let mut words = HashSet::new();
+    names_in(code.to_token_stream(), &mut words);
+    words
+}
+
+fn block_of(e: &Expr) -> Option<&[Stmt]> {
+    match e {
+        Expr::Block(b) if b.label.is_none() => Some(&b.block.stmts),
+        _ => None,
+    }
+}
+
+/// `let entity = &mut self.entities[id];`: the name, and whether it is to change it.
+fn loan(text: &str, s: &Stmt, of: &str) -> Option<(String, bool)> {
+    let Stmt::Local(syn::Local { pat: syn::Pat::Ident(name), init: Some(init), .. }) = s else { return None };
+    let Expr::Reference(r) = &*init.expr else { return None };
+    let same = text[at(&*r.expr)].split_whitespace().collect::<String>() == of;
+    (same && init.diverge.is_none() && name.mutability.is_none() && name.by_ref.is_none())
+        .then(|| (name.ident.to_string(), r.mutability.is_some()))
+}
+
 /// Finds the tests and the lists of statements in a statement.
 struct Inside<'s, 'a, 't>(&'s mut Step<'a, 't>);
 
 impl<'e> Visit<'e> for Inside<'_, '_, '_> {
+    fn visit_expr_match(&mut self, m: &'e syn::ExprMatch) {
+        // One that is a statement has been looked at.
+        if !self.0.seen.contains(&at(m).start) {
+            self.0.arms(m, None);
+        }
+        visit::visit_expr_match(self, m);
+    }
+
     fn visit_expr_if(&mut self, i: &'e syn::ExprIf) {
+        self.0.is_kind(&i.cond, &i.then_branch);
         self.0.test(&i.cond, &i.then_branch);
         self.0.turned(i);
         visit::visit_expr_if(self, i);
@@ -732,6 +1092,42 @@ mod tests {
         let expected =
             "if let Some(engine) = &self.engine {\nself.way = engine.power;\n} else {\nself.way = 0;\n}\n";
         assert_eq!(new(code), expected);
+    }
+
+    #[test]
+    fn a_kind_has_the_name_that_the_code_gives_it() {
+        let kinds = "struct Thing {\nkind: Kind,\nx: i32,\n}\n\nimpl Thing {\n\
+             fn wall(&self) -> &Wall {\nmatch &self.kind {\nKind::Wall(wall) => wall,\n_ => unreachable!(),\n}\n}\n\n\
+             fn wall_mut(&mut self) -> &mut Wall {\nmatch &mut self.kind {\nKind::Wall(wall) => wall,\n_ => unreachable!(),\n}\n}\n}\n";
+        let new = |body: &str| {
+            let text = format!("{kinds}\nfn run(things: &mut Vec<Thing>, i: usize) {{\n{body}}}\n");
+            let new = unmarked(&outright(&text, &HashSet::new()).unwrap_or(text));
+            let (_, body) = new.split_once("i: usize) {\n").expect("the function is there");
+            body.strip_suffix("}\n").expect("it ends").to_string()
+        };
+        let code = "match things[i].kind {\nKind::Wall(_) => {\nthings[i].wall_mut().cracks += 1;\n\
+                    things[i].x += things[i].wall().cracks;\nthings.pop();\nthings[i].wall_mut().cracks = 0;\n}\n_ => things.clear(),\n}\n";
+        let expected = "match &mut things[i].kind {\nKind::Wall(wall) => {\nwall.cracks += 1;\n\
+                        things[i].x += wall.cracks;\nthings.pop();\nthings[i].wall_mut().cracks = 0;\n}\n_ => things.clear(),\n}\n";
+        assert_eq!(new(code), expected);
+        let code = "if matches!(things[i].kind, Kind::Wall(_)) && i > 0 {\nprintln!(\"{}\", things[i].wall().cracks);\n}\n";
+        let expected =
+            "if let Kind::Wall(wall) = &things[i].kind && i > 0 {\nprintln!(\"{}\", wall.cracks);\n}\n";
+        assert_eq!(new(code), expected);
+        let code = "things[i].wall_mut().cracks += 1;\nthings[i].wall_mut().seen = true;\nthings[i].x = 0;\n";
+        let expected =
+            "let wall = things[i].wall_mut();\nwall.cracks += 1;\nwall.seen = true;\nthings[i].x = 0;\n";
+        assert_eq!(new(code), expected);
+        let code = "if i > 0 {\nthings[i].wall_mut().cracks += 1;\n}\n";
+        assert_eq!(new(code), code);
+        let code = "match things[i].kind {\nKind::Wall(_) => {\nlet thing = &mut things[i];\n\
+                    thing.wall_mut().cracks += 1;\nthing.x = 0;\n}\n_ => things.clear(),\n}\n";
+        let expected = "let thing = &mut things[i];\nmatch &mut thing.kind {\nKind::Wall(wall) => {\n\
+                        wall.cracks += 1;\nthing.x = 0;\n}\n_ => things.clear(),\n}\n";
+        assert_eq!(new(code), expected);
+        // The name is somebody else's after that.
+        let more = format!("{code}thing.x = 1;\n");
+        assert!(new(&more).starts_with("match things[i].kind"));
     }
 
     #[test]
