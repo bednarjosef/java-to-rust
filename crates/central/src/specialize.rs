@@ -261,6 +261,7 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.order_statics();
     s.out.exprs = s.next;
     let p = &mut s.out;
+    pass("locks", p, crate::locks::without);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
     pass("matchers", p, crate::matchers::matchers);

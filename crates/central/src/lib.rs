@@ -71,6 +71,7 @@ mod layout;
 pub mod left;
 mod lent;
 mod letters;
+mod locks;
 mod loose;
 mod made;
 mod matchers;

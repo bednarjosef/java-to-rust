@@ -582,6 +582,7 @@ whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
 whole-program/LocalsUsedAgain
+whole-program/LockedFormats
 whole-program/LocksAndReferences
 whole-program/LookedUpInTables
 whole-program/LoopsAsValues
