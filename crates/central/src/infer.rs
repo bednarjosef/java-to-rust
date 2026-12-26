@@ -1782,6 +1782,13 @@ impl Infer<'_> {
                 }
                 out
             }
+            // What a `try` closes is tested first, and none of it has happened yet where the body runs.
+            ExprKind::Op(name, args) if name == "close" => {
+                let known = self.known.clone();
+                args.iter().rev().for_each(|a| _ = self.expr(a));
+                self.known = known;
+                self.fresh(&e.ty)
+            }
             ExprKind::Op(name, args) => {
                 let sources = self.leave_order(e, name, args);
                 // Values of any types side by side, each for itself.
