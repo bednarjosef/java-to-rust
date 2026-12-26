@@ -9,7 +9,7 @@ use super::shorter::only;
 use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, parsed, times};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
@@ -42,11 +42,11 @@ fn once(text: &str) -> Option<String> {
     }
     let mut edits = Edits::new(text);
     let mut any = false;
-    let whole_clones = all_functions(&file).all(|f| f.2.ident != "clone");
+    let own: HashSet<String> = all_functions(&file).map(|f| f.2.ident.to_string()).collect();
     for (of, _, sig, block) in all_functions(&file) {
         let locals = Locals::new(&of, sig, block);
         let found = Vec::new();
-        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, whole_clones, found };
+        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, own: &own, found };
         look.visit_block(block);
         look.last(sig, block);
         any |= !look.found.is_empty();
@@ -90,8 +90,8 @@ struct Look<'t> {
     locals: &'t Locals<'t>,
     /// The constants that are whole numbers.
     numbers: &'t HashMap<String, i128>,
-    /// The program has no `clone` of its own, which could leave something out.
-    whole_clones: bool,
+    /// The names of the program's own functions.
+    own: &'t HashSet<String>,
     found: Vec<(At, String)>,
 }
 
@@ -140,6 +140,39 @@ pub fn is_quiet(e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Where the values go in a text that is filled in, one for each. `None`, where some have a place by
+/// a number or a name.
+fn places(form: &str, given: &[&Expr]) -> Option<Vec<At>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = form[from..].find(['{', '}', '\\']).map(|i| i + from) {
+        let rest = &form[i..];
+        if rest.starts_with("{{") || rest.starts_with("}}") {
+            from = i + 2;
+            continue;
+        }
+        if rest.starts_with("\\u{") {
+            from = i + rest.find('}')? + 1;
+            continue;
+        }
+        if rest.starts_with('\\') {
+            from = i + 2;
+            continue;
+        }
+        let end = i + rest.find('}')? + 1;
+        let (name, how) = form[i + 1..end - 1].split_once(':').unwrap_or((&form[i + 1..end - 1], ""));
+        if name.starts_with(|c: char| c.is_ascii_digit()) || how.contains(['$', '*']) {
+            return None;
+        }
+        if name.is_empty() {
+            out.push(i..end);
+        }
+        from = end;
+    }
+    let named = given.iter().any(|e| matches!(e, Expr::Assign(_)));
+    (!named && out.len() == given.len()).then_some(out)
 }
 
 /// Whether there is a pattern in the condition.
@@ -440,7 +473,13 @@ impl Look<'_> {
         let name = super::shorter::some_name(&l.pat)?;
         let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
         let (yes, no) = (only(&i.then_branch)?, only(&other.block)?);
+        let there = match bare(no) {
+            Expr::Reference(r) => &r.expr,
+            e => e,
+        };
+        let plain = matches!(there, Expr::Path(_) | Expr::Lit(_)) && !super::syntax::is_name(there, "None");
         let how = match bare(yes) {
+            yes if plain && super::syntax::is_name(yes, &name) => "unwrap_or",
             Expr::Call(c)
                 if matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Some"))
                     && matches!(c.args.first(), Some(a) if super::syntax::is_name(a, &name)) =>
@@ -457,6 +496,17 @@ impl Look<'_> {
             Expr::MethodCall(_) | Expr::Call(_) => true,
             _ => false,
         };
+        if how == "unwrap_or" {
+            // `&String` would do for `&str` as what a way gives, and not here.
+            let loan = match bare(no) {
+                Expr::Lit(l) => matches!(l.lit, syn::Lit::Str(_)),
+                e => self.types.of(e, self.locals).is_none_or(|t| matches!(t, syn::Type::Reference(_))),
+            };
+            let text = matches!(on, Expr::MethodCall(m)
+                if ["strip_prefix", "strip_suffix", "as_deref"].iter().any(|n| m.method == n));
+            let fits = owned && (text || !loan);
+            return fits.then(|| format!("{}.unwrap_or({})", self.at(on), self.at(no)));
+        }
         let fits = owned
             && matches!(bare(no), Expr::MethodCall(_) | Expr::Call(_))
             && super::shorter::fits_closure(no)
@@ -480,6 +530,9 @@ impl Look<'_> {
             return Some(format!("if {a} || {b} {}{rest}", self.at(&i.then_branch)));
         }
         let Expr::Block(other) = &**other else { return None };
+        if other.block.stmts.is_empty() && !matches!(i.then_branch.stmts.last(), Some(Stmt::Expr(_, None))) {
+            return Some(format!("if {} {}", self.at(&*i.cond), self.at(&i.then_branch)));
+        }
         let (yes, no) = (only(&i.then_branch)?, only(&other.block)?);
         match (truth(yes), truth(no)) {
             (Some(true), Some(false)) => return Some(self.at(&*i.cond).to_string()),
@@ -523,7 +576,8 @@ impl Look<'_> {
         let Expr::MethodCall(m) = e else { return None };
         let from = self.at(&*m.receiver);
         let held = [".borrow", ".lock(", ".read(", ".write("].iter().any(|h| from.contains(h));
-        let copy = m.method == "clone" && self.whole_clones || m.method == "to_vec";
+        // A `clone` of the program's own could leave something out.
+        let copy = m.method == "clone" && !self.own.contains("clone") || m.method == "to_vec";
         (copy && m.args.is_empty() && !held).then_some(&*m.receiver)
     }
 
@@ -543,6 +597,83 @@ impl Look<'_> {
         (form.value() == "{}" && !code.contains(['\n', '?'])).then(|| format!("{one}.to_string()"))
     }
 
+    /// What a macro is given that shows a text, with the texts in it that `format!` would make first:
+    /// `println!("[{x}]")`, for `println!("{}", format!("[{x}]"))`.
+    fn spliced(&self, m: &syn::Macro) -> Option<String> {
+        const SHOW: [&str; 9] =
+            ["print", "println", "eprint", "eprintln", "write", "writeln", "format", "panic", "assert"];
+        if !SHOW.iter().any(|s| m.path.is_ident(s)) {
+            return None;
+        }
+        let args = arguments(m)?;
+        let (n, form) = args.iter().enumerate().find_map(|(n, e)| Some((n, self.form(e)?)))?;
+        let given = &args[n + 1..];
+        let holes = places(form, given)?;
+        let (k, inner) = given.iter().enumerate().find_map(|(k, e)| {
+            let e = if let Expr::Reference(r) = e { &*r.expr } else { e };
+            let Expr::Macro(inner) = e else { return None };
+            (inner.mac.path.is_ident("format") && form[holes[k].clone()] == *"{}").then_some((k, &inner.mac))
+        })?;
+        let all = arguments(inner)?;
+        let (first, more) = all.split_first()?;
+        let inside = self.form(first)?;
+        places(inside, more)?;
+        let new = format!("{}{inside}{}", &form[..holes[k].start], &form[holes[k].end..]);
+        let mut out: Vec<String> = args[..n].iter().map(|e| self.at(*e).to_string()).collect();
+        out.push(format!("\"{new}\""));
+        out.extend(given[..k].iter().chain(more).chain(&given[k + 1..]).map(|e| self.at(*e).to_string()));
+        Some(out.join(", "))
+    }
+
+    /// What is between the quotes of a text.
+    fn form(&self, e: &Expr) -> Option<&str> {
+        let Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(_), .. }) = e else { return None };
+        self.at(e).strip_prefix('"')?.strip_suffix('"')
+    }
+
+    /// The steps before a list that is only made to go over it, where it makes no difference whether
+    /// all of them are taken first.
+    fn steps<'e>(&self, m: &'e syn::ExprMethodCall) -> Option<&'e Expr> {
+        let Expr::MethodCall(list) = &*m.receiver else { return None };
+        let kind = &list.turbofish.as_ref()?.args;
+        let is_list = kind.len() == 1 && self.at(kind).starts_with("Vec<");
+        if m.method != "into_iter" || list.method != "collect" || !is_list {
+            return None;
+        }
+        struct Acts<'l>(&'l HashSet<String>, bool);
+        impl<'a> Visit<'a> for Acts<'_> {
+            fn visit_expr(&mut self, e: &'a Expr) {
+                const ACTS: [&str; 9] =
+                    ["borrow_mut", "lock", "set", "push", "insert", "remove", "pop", "next", "take"];
+                self.1 |= match e {
+                    Expr::Assign(_) | Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_) => true,
+                    Expr::Binary(b) => is_assignment(&b.op),
+                    Expr::Reference(r) => r.mutability.is_some(),
+                    Expr::MethodCall(m) => {
+                        let one = m.method == "take" && !m.args.is_empty();
+                        self.0.contains(&m.method.to_string()) || !one && ACTS.iter().any(|a| m.method == a)
+                    }
+                    Expr::Call(c) => match &*c.func {
+                        Expr::Path(p) => {
+                            p.path.segments.last().is_none_or(|s| self.0.contains(&s.ident.to_string()))
+                        }
+                        _ => true,
+                    },
+                    Expr::Macro(m) => !["format", "matches", "vec"].iter().any(|n| m.mac.path.is_ident(n)),
+                    _ => false,
+                };
+                visit::visit_expr(self, e);
+            }
+
+            fn visit_macro(&mut self, m: &'a syn::Macro) {
+                arguments(m).into_iter().flatten().for_each(|a| self.visit_expr(a));
+            }
+        }
+        let mut acts = Acts(self.own, false);
+        acts.visit_expr(&list.receiver);
+        (!acts.1).then_some(&*list.receiver)
+    }
+
     /// `x.clamp(1, 9)`, for `x.min(9).max(1)`; and `matches!(x, "a" | "b")`, for a set that is made to
     /// look for `x` in it.
     fn called(&self, m: &syn::ExprMethodCall) -> Option<String> {
@@ -556,6 +687,40 @@ impl Look<'_> {
         {
             let clone = if copied.method == "cloned" { ".clone()" } else { "" };
             return Some(format!("{}[{}]{clone}", self.at(&*get.receiver), self.at(&get.args[0])));
+        }
+        if let Some(before) = self.steps(m) {
+            return Some(self.at(before).to_string());
+        }
+        // `line.split(',').count()`, for a list that is only made to say how long it is
+        if m.method == "len"
+            && let Expr::MethodCall(all) = &*m.receiver
+            && all.method == "collect"
+            && all.turbofish.as_ref().is_some_and(|t| self.at(t).starts_with("::<Vec<"))
+        {
+            let parts = match &*all.receiver {
+                Expr::MethodCall(own)
+                    if own.method == "map"
+                        && matches!(
+                            self.at(&own.args),
+                            "String::from" | "str::to_string" | "str::to_owned"
+                        ) =>
+                {
+                    &own.receiver
+                }
+                _ => &all.receiver,
+            };
+            return Some(format!("{}.count()", self.at(&**parts)));
+        }
+        // `rows.get(name).cloned().unwrap_or_default()`, for a copy of what is there or of nothing
+        if m.method == "to_vec"
+            && let Expr::MethodCall(or) = &*m.receiver
+            && or.method == "unwrap_or"
+            && self.at(&or.args) == "&[]"
+            && let Expr::MethodCall(map) = &*or.receiver
+            && map.method == "map"
+            && self.at(&map.args) == "Vec::as_slice"
+        {
+            return Some(format!("{}.cloned().unwrap_or_default()", self.at(&*map.receiver)));
         }
         const ASKS: [&str; 9] = [
             "len",
@@ -1028,6 +1193,7 @@ impl<'a> Visit<'a> for Look<'_> {
         let new = match e {
             Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
             Expr::If(i) => self.chosen(i),
+            Expr::Paren(p) if let Expr::If(i) = &*p.expr => self.or_other(i),
             Expr::MethodCall(m) => self.called(m),
             // `rows.clone()[n]`
             Expr::Index(i) if let Some(rows) = self.copied(&i.expr) => {
@@ -1067,6 +1233,12 @@ impl<'a> Visit<'a> for Look<'_> {
                 {
                     Some(vec![(at(s), String::new())])
                 }
+                // `text.push_str("");`
+                Stmt::Expr(Expr::MethodCall(m), Some(_))
+                    if m.method == "push_str" && self.at(&m.args) == "\"\"" && is_quiet(&m.receiver) =>
+                {
+                    Some(vec![(at(s), String::new())])
+                }
                 _ => None,
             });
             if let Some(new) = new {
@@ -1078,7 +1250,25 @@ impl<'a> Visit<'a> for Look<'_> {
     }
 
     fn visit_macro(&mut self, m: &'a syn::Macro) {
+        if let Some(new) = self.spliced(m) {
+            self.found.push((at(&m.tokens), new));
+            return;
+        }
         arguments(m).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e));
+    }
+
+    /// `for &x in all.values()`, for `for x in all.values().copied()`.
+    fn visit_expr_for_loop(&mut self, l: &'a syn::ExprForLoop) {
+        if let (Pat::Ident(p), Expr::MethodCall(m)) = (&*l.pat, &*l.expr)
+            && p.mutability.is_none()
+            && m.method == "copied"
+        {
+            self.found.push((at(p), format!("&{}", p.ident)));
+            self.found.push((at(&l.expr), self.at(&*m.receiver).to_string()));
+            self.visit_block(&l.body);
+            return;
+        }
+        visit::visit_expr_for_loop(self, l);
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
@@ -1122,6 +1312,56 @@ mod tests {
     fn copies_that_are_only_asked() {
         becomes("g(rows.clone()[2] + rows[0].clone().len());", "g(rows[2] + rows[0].len());");
         stays("let more = rows.clone();\ng(rows.borrow().clone().len());");
+    }
+
+    #[test]
+    fn a_text_within_a_text() {
+        becomes("println!(\"{}\", format!(\"[{}]\", x + 1));", "println!(\"[{}]\", x + 1);");
+        becomes(
+            "write!(k, \"{x} {} {{{}}} {:?}\", y, format!(\"{y}-{:2}{}\", x + 1, d), k).unwrap();",
+            "write!(k, \"{x} {} {{{y}-{:2}{}}} {:?}\", y, x + 1, d, k).unwrap();",
+        );
+        stays("println!(\"{:9}\", format!(\"[{}]\", x + 1));");
+        stays("println!(\"{0} {0}\", format!(\"[{}]\", x + 1));");
+    }
+
+    #[test]
+    fn a_list_in_the_middle_of_a_chain() {
+        becomes(
+            "g(k.chars().take(2).collect::<Vec<_>>().into_iter().map(|c| h(c)).max());",
+            "g(k.chars().take(2).map(|c| h(c)).max());",
+        );
+        stays("g(k.chars().map(|c| f(c)).collect::<Vec<_>>().into_iter().map(|c| h(c)).max());");
+        becomes("for c in rows.values().copied() {\ng(c);\n}", "for &c in rows.values() {\ng(c);\n}");
+        becomes(
+            "for c in rows.get(k).map(Vec::as_slice).unwrap_or(&[]).to_vec() {\ng(c);\n}",
+            "for c in rows.get(k).cloned().unwrap_or_default() {\ng(c);\n}",
+        );
+    }
+
+    #[test]
+    fn nothing_is_put_behind_a_text() {
+        becomes(
+            "fn f(n: i32, s: &mut String) { if n > 1 { s.push('x'); } else { s.push_str(\"\"); } }",
+            "fn f(n: i32, s: &mut String) { if n > 1 { s.push('x'); } }",
+        );
+    }
+
+    #[test]
+    fn a_list_that_is_only_counted() {
+        becomes(
+            "fn f(s: &str) -> usize { s.split(',').map(String::from).collect::<Vec<_>>().len() }",
+            "fn f(s: &str) -> usize { s.split(',').count() }",
+        );
+        stays("fn f(s: &str) -> usize { s.chars().collect::<HashSet<_>>().len() }");
+    }
+
+    #[test]
+    fn what_is_there_or_another() {
+        becomes(
+            "fn f(s: &str) -> &str { if let Some(rest) = s.strip_prefix('+') { rest } else { s } }",
+            "fn f(s: &str) -> &str { s.strip_prefix('+').unwrap_or(s) }",
+        );
     }
 
     #[test]
