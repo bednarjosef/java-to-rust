@@ -437,6 +437,7 @@ features/WrittenInto
 features/YieldThroughFinally
 projects/library
 projects/protected_accessors
+whole-program/AboutTheMachine
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection

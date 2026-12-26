@@ -3236,6 +3236,9 @@ impl Gen<'_> {
             let code = self.op_effect(e, name, args);
             return self.own_val(format!("{{ {code}; }}"), BLOCK, ty);
         }
+        if let Some(test) = super::library::made_for(name, args) {
+            return out!("{test}");
+        }
         if name.starts_with("stream.") {
             self.beside_steps(args);
         }
@@ -6078,6 +6081,22 @@ impl Gen<'_> {
             }
             "sys.exit" => out!("{}({})", self.exit(), self.prim(&args[0]).0),
             "sys.env" => Val { null: true, ..out!("std::env::var({}).ok()", self.text_of(&args[0])) },
+            "sys.known" => {
+                let asked = if let ExprKind::Str(s) = &args[0].kind { s.as_str() } else { "" };
+                if let Some(place) = super::library::known_place(e) {
+                    self.panics |= place.ends_with(".unwrap()");
+                    return out!("{place}.display().to_string()");
+                }
+                match asked {
+                    // The words that Java has for them.
+                    "os.name" => {
+                        let names = r#""linux" => "Linux", "macos" => "Mac OS X", "windows" => "Windows", name => name"#;
+                        let code = format!("match std::env::consts::OS {{ {names} }}");
+                        Val { mode: Mode::Ref, ..self.own_val(code, BLOCK, ty) }
+                    }
+                    _ => out!("{}", self.error(format!("the property {asked}"))),
+                }
+            }
             "sys.newline" => out!("\"\\n\""),
             crate::made::MADE => out!("()"),
             crate::made::PLACE => {

@@ -294,11 +294,16 @@ impl Gen<'_> {
         let own = |g: &Self, code: String| g.own_val(code, ATOM, ty);
         match name {
             "path.of" => {
-                let first = self.text_of(&args[0]);
+                let known = known_place(&args[0]);
+                self.panics |= known.is_some_and(|k| k.ends_with(".unwrap()"));
+                let first = known.map_or_else(|| self.text_of(&args[0]), str::to_string);
                 let several = !matches!(args.get(1).map(|a| &a.kind), None | Some(ExprKind::Items(_)))
                     || matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Items(v)) if !v.is_empty());
-                let mut code =
-                    if several { format!("Path::new({first})") } else { format!("PathBuf::from({first})") };
+                let mut code = match several {
+                    _ if known.is_some() => first,
+                    true => format!("Path::new({first})"),
+                    false => format!("PathBuf::from({first})"),
+                };
                 let more = args[1..].iter().flat_map(|a| match &a.kind {
                     ExprKind::Items(items) | ExprKind::NewArray(items) => items.iter(),
                     _ => std::slice::from_ref(a).iter(),
@@ -789,6 +794,46 @@ impl Gen<'_> {
     pub fn library_has(&self, shape: &Shape, what: &str) -> bool {
         let Shape::Lib(name) = shape else { return true };
         crate::kinds::kind(name).is_some_and(|k| what == "Eq" || k.traits.contains(&what))
+    }
+}
+
+/// The directory that a program asks its machine for, as a path.
+pub fn known_place(e: &Expr) -> Option<&'static str> {
+    let ExprKind::Op(op, args) = &e.kind else { return None };
+    let ExprKind::Str(asked) = &args.first().filter(|_| op == "sys.known")?.kind else { return None };
+    Some(match asked.as_str() {
+        "user.dir" => "std::env::current_dir().unwrap()",
+        "user.home" => "std::env::home_dir().unwrap()",
+        "java.io.tmpdir" => "std::env::temp_dir()",
+        _ => return None,
+    })
+}
+
+/// `System.getProperty("os.name").toLowerCase().contains("win")`: which system the program is made for.
+pub fn made_for(op: &str, args: &[Expr]) -> Option<&'static str> {
+    let [of, Expr { kind: ExprKind::Str(part), .. }] = args else { return None };
+    let (of, lower) = match &of.kind {
+        ExprKind::Op(name, of) if name == "str.lower" => (&of[0], true),
+        _ => (of, false),
+    };
+    let ExprKind::Op(known, asked) = &of.kind else { return None };
+    if known != "sys.known" || !matches!(&asked[0].kind, ExprKind::Str(s) if s == "os.name") {
+        return None;
+    }
+    let holds = |name: &str| {
+        let name = if lower { name.to_lowercase() } else { name.to_string() };
+        match op {
+            "str.contains" => name.contains(part.as_str()),
+            "str.starts_with" => name.starts_with(part.as_str()),
+            "equals" => name == *part,
+            _ => false,
+        }
+    };
+    match ["Windows", "Mac OS X", "Linux"].map(holds) {
+        [true, false, false] => Some("cfg!(windows)"),
+        [false, true, false] => Some("cfg!(target_os = \"macos\")"),
+        [false, false, true] => Some("cfg!(target_os = \"linux\")"),
+        _ => None,
     }
 }
 

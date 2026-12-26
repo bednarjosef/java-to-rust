@@ -2385,6 +2385,11 @@ impl Infer<'_> {
                 }
                 r
             }
+            "sys.known" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                r
+            }
             "found.text" | "match.text" | "match.maybe" => {
                 let r = out(self);
                 self.edge(t[0].wide, r.wide);
