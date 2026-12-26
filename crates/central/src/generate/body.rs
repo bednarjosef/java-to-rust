@@ -299,6 +299,7 @@ impl Gen<'_> {
             let given_up = std::mem::replace(&mut self.given_up, left);
             let whole = self.chain(&body[i], rest, tail);
             let whole = whole
+                .or_else(|| Some((self.leaves_if(&body[i])?, 0)))
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
                 .or_else(|| self.taken_at_once(&body[i], rest, tail))
                 .or_else(|| self.sign(&body[i], rest, tail))

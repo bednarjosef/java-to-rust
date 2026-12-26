@@ -213,15 +213,20 @@ impl Look<'_, '_> {
             _ => adds,
         };
         if let Expr::Range(r) = bare(&l.expr)
-            && let (Some(from), Some(to), syn::RangeLimits::HalfOpen(_)) = (&r.start, &r.end, &r.limits)
+            && let (Some(from), Some(to)) = (&r.start, &r.end)
+            && let Some(more) = match (self.at(&**from), &r.limits) {
+                ("0", syn::RangeLimits::HalfOpen(_)) | ("1", syn::RangeLimits::Closed(_)) => Some(""),
+                ("0", syn::RangeLimits::Closed(_)) => Some(" + 1"),
+                _ => None,
+            }
             && new.of == "Vec"
-            && matches!(&*l.pat, Pat::Wild(_))
-            && self.at(&**from) == "0"
+            && matches!(&*l.pat, Pat::Wild(_) | Pat::Ident(_))
             && adds.names.is_empty()
             && is_still(adds.value)
-            && let Some(n) = new.room.or(Some(&**to).filter(|to| self.is_count(to)))
+            && let Some((n, more)) =
+                new.room.map(|n| (n, "")).or(Some((&**to, more)).filter(|(to, _)| self.is_count(to)))
         {
-            let value = format!("vec![{}; {}]", self.at(adds.value), self.at(n));
+            let value = format!("vec![{}; {}{more}]", self.at(adds.value), self.at(n));
             return Some(self.starts(new, &value, "", last));
         }
         if !new.room.is_none_or(is_plain) {

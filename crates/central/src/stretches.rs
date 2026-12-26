@@ -193,7 +193,7 @@ fn calm(e: &Expr) -> bool {
 }
 
 /// Calls `f` on every list of statements.
-fn each_list(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+pub fn each_list(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     f(body);
     for s in body {
         own_bodies(s, &mut |b| each_list(b, f));

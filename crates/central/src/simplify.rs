@@ -22,6 +22,7 @@ pub fn simplify(p: &mut Closed) {
     let itself = finding(p);
     let fixed = crate::subjects::fixed(p);
     let waits = crate::stretches::waits(p);
+    let threads = crate::walked::threads(p);
     crate::bodies::rewrite(p, |p, k, body| {
         let m = &p.methods[k];
         let of = Of::method(k, &itself);
@@ -50,6 +51,10 @@ pub fn simplify(p: &mut Closed) {
         one_name(&p.needed, body, &mut types);
         let mut names = crate::tidy::names(&m.params, body);
         crate::apart::apart(constructor, &mut names, body);
+        crate::peeked::peeked(body, missing);
+        if !threads {
+            crate::walked::walked(body);
+        }
         if !waits {
             crate::stretches::stretches(body);
         }

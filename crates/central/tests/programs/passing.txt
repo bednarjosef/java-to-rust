@@ -720,6 +720,7 @@ whole-program/LoopsOverElements
 whole-program/LoopsOverFixedArrayFields
 whole-program/LoopsOverWhatChanges
 whole-program/LoopsThatMakeTexts
+whole-program/LoopsThatOnlyLook
 whole-program/LoopsThatTestAfterwards
 whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
@@ -877,6 +878,7 @@ whole-program/Summaries
 whole-program/SwitchOnBoxes
 whole-program/TablesFilledAtStart
 whole-program/TablesSideBySide
+whole-program/TakenAndWalkedOnce
 whole-program/TakenAtOnce
 whole-program/TestsForThere
 whole-program/TestsThatFail

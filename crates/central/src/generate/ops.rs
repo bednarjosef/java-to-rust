@@ -6651,6 +6651,21 @@ impl Gen<'_> {
         }
         let t = self.f.of(of);
         let elem = self.f.arg(t, 0);
+        if let ExprKind::Op(name, args) = &of.kind
+            && name == "list.copies"
+            && sep == "\"\""
+            && args[1].ty == Type::Str
+            && !self.f.null(elem)
+        {
+            let n = self.index(&args[0]);
+            let x = self.text_of(&args[1]);
+            let x = match x.strip_prefix('&') {
+                Some(x) => x.to_string(),
+                None if x.starts_with(['"', '*', '-']) && !x.ends_with('"') => format!("({x})"),
+                None => x,
+            };
+            return self.own_val(format!("{x}.repeat({n})"), ATOM, ty);
+        }
         if matches!(self.f.shape(t), Shape::List | Shape::Array)
             && self.is_text(elem)
             && !self.f.null(elem)

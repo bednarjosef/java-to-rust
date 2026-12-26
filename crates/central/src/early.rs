@@ -5,6 +5,7 @@ use crate::ir::*;
 use crate::tidy::not;
 
 pub fn early(body: &mut Vec<Stmt>) {
+    looks(body);
     compared(body);
     together(body);
     given_back(body);
@@ -13,6 +14,29 @@ pub fn early(body: &mut Vec<Stmt>) {
         inner_bodies(s, &mut early);
         ends(s);
     }
+}
+
+/// `if (n < 2) return false; for (x : all) if (f(x)) return true; return false;` for a test with the
+/// loop in it: where all else gives `false`, what is left is one question.
+fn looks(body: &mut Vec<Stmt>) {
+    let [.., Stmt { kind: StmtKind::If { t, e, .. }, .. }, last] = &body[..] else { return };
+    let StmtKind::Return(Some(Expr { kind: ExprKind::Bool(_), .. })) = &last.kind else { return };
+    let Some(StmtKind::Each { body: turn, .. }) = t.last().map(|s| &s.kind) else { return };
+    let finds = |s: &Stmt| match &s.kind {
+        StmtKind::If { t, e, .. } => {
+            e.is_empty() && matches!(t[..], [Stmt { kind: StmtKind::Return(Some(_)), .. }])
+        }
+        _ => false,
+    };
+    if !e.is_empty() || !turn.last().is_some_and(finds) {
+        return;
+    }
+    let (Some(last), Some(test)) = (body.pop(), body.pop()) else { return };
+    let StmtKind::If { c, t, .. } = test.kind else { return };
+    let kind = StmtKind::If { c: not(&c), t: vec![last.clone()], e: Vec::new() };
+    body.push(Stmt { line: test.line, kind });
+    body.extend(t);
+    body.push(last);
 }
 
 /// How much several tests have in them at most that are written as one.
