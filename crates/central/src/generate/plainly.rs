@@ -1937,7 +1937,7 @@ mod tests {
         becomes("let a = format!(\"{}\", b[i] as char);", "let a = (b[i] as char).to_string();");
         becomes("let a = format!(\"{x}\");", "let a = x.to_string();");
         stays("let a = format!(\"{x:?}\");");
-        stays("let a = format!(\"{}{}\", x, y);");
+        becomes("let a = format!(\"{}{}\", x, y);", "let a = format!(\"{x}{y}\");");
         becomes("if !(a(x) || b(x)) { panic!(\"not {x}\"); }", "assert!(a(x) || b(x), \"not {x}\");");
     }
 

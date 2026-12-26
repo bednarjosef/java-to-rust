@@ -552,7 +552,8 @@ mod tests {
                 "fn f() {{\n    for i in 0..9 {{\n        let at = i;\n        {inner}\n    }}\n}}\n"
             ))
         };
-        assert_eq!(other("let i = g(i); h(i, at);"), None);
+        let first = other("let i = g(i); h(i, at);").unwrap();
+        assert!(first.contains("for at in 0..9 {") && first.contains("let i = g(at); h(i, at);"));
         assert_eq!(other("h(i, P { at });"), None);
     }
 

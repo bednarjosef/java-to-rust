@@ -208,7 +208,9 @@ fn once(
         }
         // What is still done where such a function is called.
         let left = |c: &Call| {
-            c.alone.as_ref().filter(|_| c.sure && c.on.is_none_or(|on| program.is_quiet(on, &c.of)))?;
+            c.alone
+                .as_ref()
+                .filter(|_| c.sure && c.on.is_none_or(|on| is_place(on) || program.is_quiet(on, &c.of)))?;
             let loud = c.args.iter().filter(|a| !program.is_quiet(a, &c.of));
             loud.map(|a| program.alone(a, &c.of, text)).collect::<Option<Vec<String>>>()
         };
@@ -433,6 +435,16 @@ fn whole_number(e: &Expr) -> Option<i128> {
         Expr::Unary(syn::ExprUnary { op: syn::UnOp::Neg(_), expr, .. }) => whole_number(expr).map(|n| -n),
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse().ok(),
         _ => None,
+    }
+}
+
+/// `self.units[i]`: whoever is called there has been found before.
+fn is_place(e: &Expr) -> bool {
+    match e {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(f) => is_place(&f.base),
+        Expr::Index(i) => is_place(&i.expr) && is_place(&i.index),
+        _ => false,
     }
 }
 
@@ -1092,6 +1104,7 @@ mod tests {
                  fn go(&mut self, i: usize) -> i32 {
                      if i > 2 { self.start(); }
                      self.start();
+                     self.all[i];
                      self.all[i]
                  }
              }",
