@@ -614,12 +614,16 @@ impl Infer<'_> {
                 else {
                     continue;
                 };
+                self.method = other.clone();
+                let known = self.f.errors.len();
                 self.same(a, b);
                 for (x, y) in p.methods[&first].params.iter().zip(&p.methods[&other].params) {
                     let a = self.f.locals[&(first.clone(), x.name.clone())];
                     let b = self.f.locals[&(other.clone(), y.name.clone())];
                     self.same(a, b);
                 }
+                // One of the two is refused, and is called as the other is from then on.
+                self.f.errors[known..].iter_mut().for_each(|e| e.methods.push(first.clone()));
             }
         }
     }
