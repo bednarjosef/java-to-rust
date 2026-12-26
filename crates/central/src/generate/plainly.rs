@@ -575,6 +575,34 @@ impl Look<'_> {
         fits.then(|| format!("{}.{how}(|| {})", self.at(on), self.at(no)))
     }
 
+    /// The condition of a choice said plainly, by what is done where it holds, and where it is.
+    fn if_known(&self, i: &syn::ExprIf) -> Option<(At, String)> {
+        Some((at(&*i.cond), self.known(&i.cond, &i.then_branch)?))
+    }
+
+    /// What a choice is, said plainly.
+    fn other_choice(&self, i: &syn::ExprIf) -> Option<String> {
+        self.chosen(i).or_else(|| self.only_otherwise(i))
+    }
+
+    /// Looks at the parts of a choice. What comes after `else` is a block or another choice.
+    fn choice(&mut self, i: &syn::ExprIf) {
+        self.visit_expr(&i.cond);
+        self.visit_block(&i.then_branch);
+        match i.else_branch.as_ref().map(|(_, e)| &**e) {
+            Some(Expr::If(next)) => match (self.if_known(next), self.other_choice(next)) {
+                (Some(found), _) => self.found.push(found),
+                (None, Some(new)) => {
+                    let new = if new.starts_with("if ") { new } else { format!("{{ {new} }}") };
+                    self.found.push((at(next), new));
+                }
+                (None, None) => self.choice(next),
+            },
+            Some(e) => self.visit_expr(e),
+            None => {}
+        }
+    }
+
     /// `x.min(9)`, for `if x < 9 { x } else { 9 }`; and `a || b`, for `if a { true } else { b }`.
     fn chosen(&self, i: &syn::ExprIf) -> Option<String> {
         if has_pattern(&i.cond) {
@@ -1200,12 +1228,12 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
             Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
-            Expr::If(i) => match self.known(&i.cond, &i.then_branch) {
-                Some(new) => {
-                    self.found.push((at(&*i.cond), new));
+            Expr::If(i) => match self.if_known(i).or_else(|| Some((at(i), self.other_choice(i)?))) {
+                Some(found) => {
+                    self.found.push(found);
                     return;
                 }
-                None => self.chosen(i).or_else(|| self.only_otherwise(i)),
+                None => return self.choice(i),
             },
             Expr::MethodCall(m) => self.called(m),
             // `rows.clone()[n]`
@@ -1375,6 +1403,7 @@ mod tests {
     #[test]
     fn a_choice_of_two_numbers_is_the_least_or_the_most() {
         becomes("g(if x < 9 { x } else { 9 });", "g(x.min(9));");
+        becomes("g(if x < 1 { 1 } else if x > 9 { 9 } else { x });", "g(if x < 1 { 1 } else { x.min(9) });");
         becomes("g(if 9 < x { x } else { 9 });", "g(x.max(9));");
         becomes("g(x.min(9).max(1));", "g(x.clamp(1, 9));");
         stays("g(if d < 9.0 { d } else { 9.0 });");
