@@ -85,6 +85,7 @@ mod only;
 mod opened;
 mod oracle;
 mod other;
+mod outset;
 mod parts;
 mod passed;
 mod patterns;

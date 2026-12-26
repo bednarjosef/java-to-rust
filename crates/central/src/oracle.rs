@@ -985,7 +985,9 @@ impl Oracle<'_> {
     /// The program with the one object that all the others belong to among what it shares, if it has
     /// one and rustc accepts that, and the object's class.
     fn rooted(&self, draft: &Draft) -> Option<(Draft, Checked, String)> {
-        if !draft.written.main.contains("struct World {") {
+        // Where the objects that there is one of share what they have, they are the root already.
+        let has_root = self.large && !self.closed.lone.is_empty();
+        if has_root || !draft.written.main.contains("struct World {") {
             return None;
         }
         let class = root::class_of(self.closed)?;
