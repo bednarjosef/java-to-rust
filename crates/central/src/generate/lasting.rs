@@ -28,8 +28,9 @@ impl Gen<'_> {
     /// Names the loans of `list`, the parameters as the head shows them, that the result of the
     /// methods can come from: gives what stands before the parameters, and the result.
     pub fn lasting(&self, keys: &[MethodKey], list: &mut [String], result: String) -> (&'static str, String) {
-        let elided = |t: &str| named(t) != t;
-        if !self.lends(&keys[0]) || !elided(&result) {
+        let holds =
+            matches!(self.f.shape(self.f.returns[&keys[0]]), Shape::Class(c) if self.plan.holds_loan(c));
+        if !self.lends(&keys[0]) && !holds || elided(&result) == 0 {
             return ("", result);
         }
         if keys.iter().all(|k| self.gives_fixed(k)) {
@@ -43,7 +44,7 @@ impl Gen<'_> {
         // What the object only holds a loan of lasts longer than the object.
         let looks = instance && self.plan.holds_loan(&keys[0].0);
         if from.remove(&Source::Held) && from.iter().all(|s| *s == Source::Always) {
-            return ("", named(&result));
+            return ("", all_named(&result));
         }
         // What is always there lasts as long as anything.
         if from.remove(&Source::Always) && from.is_empty() {
@@ -51,7 +52,7 @@ impl Gen<'_> {
         }
         let first = usize::from(instance);
         let params = self.p.methods[&keys[0]].params.len();
-        let loans: Vec<usize> = (0..list.len()).filter(|i| elided(&list[*i])).collect();
+        let loans: Vec<usize> = (0..list.len()).filter(|i| elided(&list[*i]) > 0).collect();
         let place = |s: &Source| match s {
             Source::This => 0,
             Source::Param(i) | Source::HeldBy(i) => first + i,
@@ -63,7 +64,8 @@ impl Gen<'_> {
             Some(0)
         } else {
             // One that says `'static` counts, too.
-            loans.first().copied().filter(|_| list.iter().filter(|p| p.contains('&')).count() == 1)
+            let said: usize = list.iter().map(|p| p.matches('&').count() + p.matches("<'_>").count()).sum();
+            loans.first().copied().filter(|_| said == 1)
         };
         if wanted.is_empty() && known.is_none() {
             wanted = loans;
@@ -78,9 +80,9 @@ impl Gen<'_> {
         if looks {
             // The type has a loan of that name.
             list.iter_mut().for_each(|p| *p = p.replace("'a", "'b"));
-            return ("<'b>", named(&result).replace("'a", "'b"));
+            return ("<'b>", all_named(&result).replace("'a", "'b"));
         }
-        ("<'a>", named(&result))
+        ("<'a>", all_named(&result))
     }
 
     /// Has the parameters of a constructor last as long as the loans that the object is made with.
@@ -386,12 +388,22 @@ impl Gen<'_> {
 
 /// The type of loans of what is always there.
 fn fixed(text: &str) -> String {
-    text.replace('&', "&'static ").replace("'static 'static", "'static")
+    text.replace('&', "&'static ").replace("'static 'static", "'static").replace("<'_>", "<'static>")
+}
+
+/// How many loans of the type have no name.
+fn elided(text: &str) -> usize {
+    named(text).matches("&'a ").count() + text.matches("<'_>").count() - text.matches("&'a ").count()
 }
 
 /// The type with a name for the loans that its objects hold.
 fn held(text: &str) -> String {
     text.replace("<'_>", "<'a>")
+}
+
+/// The type with a name for all of its loans.
+fn all_named(text: &str) -> String {
+    held(&named(text))
 }
 
 /// The type with a name for its loans.

@@ -55,8 +55,8 @@ pub fn find(p: &Closed, f: &Facts) -> BTreeSet<Place> {
     out
 }
 
-/// The classes whose objects are only in locals, in what methods are lent, and in fields of others of
-/// these classes, which get them when they are made.
+/// The classes whose objects are only in locals, in what methods are lent or give, and in fields of
+/// others of these classes, which get them when they are made.
 fn short_lived(p: &Closed, f: &Facts, late: &HashSet<Place>) -> BTreeSet<String> {
     let plain = |c: &&String| {
         let class = &p.classes[*c];
@@ -65,8 +65,6 @@ fn short_lived(p: &Closed, f: &Facts, late: &HashSet<Place>) -> BTreeSet<String>
     let mut out: BTreeSet<String> = p.created.iter().filter(plain).cloned().collect();
     let named = |t: &Type| if let Type::Class(c, _) = t { Some(c.clone()) } else { None };
     let mut kept: Vec<String> = p.statics.iter().filter_map(|s| named(&s.ty)).collect();
-    let gives = p.methods.values().filter(|m| m.kind != MethodKind::Ctor);
-    kept.extend(gives.filter_map(|m| named(&m.ret)));
     for a in f.nodes.iter().flat_map(|n| &n.args) {
         if let Shape::Class(c) = f.shape(*a) {
             kept.push(c.clone());
