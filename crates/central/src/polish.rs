@@ -48,6 +48,9 @@ const MORE: &[&str] = &[
     "use_self",
 ];
 
+/// How often clippy looks at what came of its advice.
+const ROUNDS: usize = 6;
+
 /// What it proposes against what the program needs, or what is a matter of taste.
 const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
 
@@ -60,23 +63,28 @@ const SETTINGS: &str = "allow-mixed-uninlined-format-args = false\n";
 pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
     let looked = |texts: &Texts| look(directory, texts, externs).filter(|s| s.builds);
     let Some(mut seen) = looked(&texts) else { return texts };
-    for _ in 0..6 {
+    // What clippy says again after it was tried is what the program does not build with.
+    let mut asked: BTreeSet<(String, String)> = BTreeSet::new();
+    for _ in 0..ROUNDS {
         let mut changes = std::mem::take(&mut seen.changes);
         changes.extend(elements::lent(&texts.main));
+        changes.retain(|c| !asked.contains(&shown(&texts, c)));
         let changes = apart(changes);
+        asked.extend(changes.iter().map(|c| shown(&texts, c)));
         if changes.is_empty() {
             break;
         }
+        crate::passed_step(&format!("  clippy knows better in {} places", changes.len()));
         // Most of the time all of them are fine, and clippy has already seen what comes next.
         let better = changed(&texts, &changes);
         if let Some(next) = looked(&better) {
             (texts, seen) = (better, next);
             continue;
         }
-        let Some(better) = tried(directory, &texts, externs, &changes) else { return texts };
-        texts = better;
-        let Some(next) = looked(&texts) else { return texts };
-        seen = next;
+        // Where none of them can stay, clippy has nothing more to say.
+        let Some(better) = tried(directory, &texts, externs, &changes) else { break };
+        let Some(next) = looked(&better) else { break };
+        (texts, seen) = (better, next);
     }
     crate::passed_step("  what clippy is sure of");
     let mut maybe = seen.maybe;
@@ -94,6 +102,20 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     // What came of all that can be said more simply, too.
     let last = looked(&texts).map(|seen| apart(seen.changes)).unwrap_or_default();
     if last.is_empty() { texts } else { tried(directory, &texts, externs, &last).unwrap_or(texts) }
+}
+
+/// The lines that a change is in, and what it puts there.
+fn shown(texts: &Texts, change: &Change) -> (String, String) {
+    let (mut lines, mut new) = (String::new(), String::new());
+    for (main, start, end, with) in &change.0 {
+        let text = if *main { &texts.main } else { texts.support.as_deref().unwrap_or_default() };
+        let from = text[..*start].rfind('\n').map_or(0, |n| n + 1);
+        let to = text[*end..].find('\n').map_or(text.len(), |n| end + n);
+        lines.push_str(&text[from..to]);
+        new.push_str(with);
+        new.push('\n');
+    }
+    (lines, new)
 }
 
 /// The code without the ways to what every program knows by its name, or `main` does.
@@ -441,12 +463,13 @@ fn built(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> 
 fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: &[String]) -> Option<String> {
     let directory = directory.join("polish");
     std::fs::create_dir_all(&directory).ok()?;
-    std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
+    let laid = crate::pieces::write(&directory, &texts.main).ok()?;
     std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
     std::fs::write(directory.join("clippy.toml"), SETTINGS).ok()?;
     let mut run = Command::new(tool);
     run.env("CLIPPY_CONF_DIR", &directory);
     crate::oracle::with_threads(&mut run, texts.main.len());
+    crate::oracle::remembers(&mut run, texts.main.len(), &directory.join(tool));
     run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
     // What clippy takes for a mistake, such as `x == x`, is one of the program, which still builds.
     run.arg(&directory).arg(directory.join("main.rs")).args(lints);
@@ -461,7 +484,8 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
         Some(report) => report,
         None => {
             let run = run.output().ok()?;
-            let mut report = String::from_utf8_lossy(&run.stderr).into_owned();
+            crate::passed_step(&format!("    {tool}"));
+            let mut report = laid.back(&String::from_utf8_lossy(&run.stderr));
             if !run.status.success() {
                 report.push_str("{\"level\": \"error\"}\n");
             }
@@ -484,6 +508,8 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
         if d["level"] == "error" {
+            let said = d["rendered"].as_str().unwrap_or("clippy fails");
+            crate::explained(&format!("clippy does not get through: {said}"));
             return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
         }
         let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");

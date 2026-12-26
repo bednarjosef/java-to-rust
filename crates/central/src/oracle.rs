@@ -5,6 +5,7 @@
 
 use crate::afresh::Links;
 use crate::generate::Wanted;
+use crate::generate::closing;
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
@@ -1277,31 +1278,31 @@ impl Checker {
             let directory = self.directory.join(i.to_string());
             let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
             std::fs::create_dir_all(&directory).map_err(fail)?;
-            let file = directory.join("main.rs");
-            std::fs::write(&file, &draft.written.main).map_err(fail)?;
+            let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let mut run = Command::new("rustc");
             if let [one] = drafts {
                 with_threads(&mut run, one.written.main.len());
             }
+            remembers(&mut run, draft.written.main.len(), &directory);
             let run = run
                 .args(crate::kinds::externs(&draft.written.main)?)
                 .args(["--edition", "2024", "--error-format=json"])
                 .arg(if built { "--emit=mir" } else { "--emit=metadata" })
                 .args(["-C", "overflow-checks=off", "--out-dir"])
                 .arg(&directory)
-                .arg(&file)
+                .arg(directory.join("main.rs"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            runs.push(Ok((run, kept)));
+            runs.push(Ok((run, laid, kept)));
         }
         let mut out = Vec::new();
         for run in runs {
-            let (run, kept) = match run {
+            let (run, laid, kept) = match run {
                 Ok(run) => run,
                 Err(report) => {
                     out.push(read(&report));
@@ -1309,7 +1310,8 @@ impl Checker {
                 }
             };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            let mut checked = read(&String::from_utf8_lossy(&run.stderr));
+            let report = laid.back(&String::from_utf8_lossy(&run.stderr));
+            let mut checked = read(&report);
             // A full disk or memory says nothing about the text.
             if let Some(e) = checked
                 .errors
@@ -1330,7 +1332,7 @@ impl Checker {
             }
             if let Some(kept) = kept {
                 let part = kept.with_extension(std::process::id().to_string());
-                let _ = std::fs::write(&part, &run.stderr).and_then(|()| std::fs::rename(&part, &kept));
+                let _ = std::fs::write(&part, &report).and_then(|()| std::fs::rename(&part, &kept));
             }
             out.push(checked);
         }
@@ -1346,6 +1348,14 @@ const WIDE: usize = 500_000;
 /// Whether rustc has threads for its check: for one large program at a time.
 fn wide(drafts: &[&Draft]) -> bool {
     matches!(drafts, [one] if one.written.main.len() > WIDE)
+}
+
+/// Has rustc keep in the directory what it knows of a program of the size, if it is a large one: most
+/// functions of the next text are those of the last one.
+pub(crate) fn remembers(run: &mut Command, size: usize, directory: &std::path::Path) {
+    if size > crate::pieces::LARGE {
+        run.arg("-C").arg(format!("incremental={}", directory.join("known").display()));
+    }
 }
 
 /// Has rustc look at a program of the size with several threads, if it is a large one.
@@ -1821,8 +1831,43 @@ fn longer(p: &Closed) -> Vec<(String, String)> {
 }
 
 fn format(text: &str) -> String {
-    crate::tightened(&formatted(text))
+    let mut text = formatted(text);
+    // What stood in a line that is too long can have others in it that are.
+    for _ in 0..3 {
+        let Some(open) = opened(&text) else { break };
+        text = formatted(&open);
+    }
+    crate::tightened(&text)
 }
+
+/// The text with each test for a pattern and more, `matches!(x, P if y)`, on several lines where it is
+/// in a line that is too long: rustfmt leaves these as they are, and all of the function with them.
+fn opened(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, line) in crate::pieces::lines(text) {
+        let Some(from) = line.find("matches!(").filter(|_| line.chars().count() > WIDTH) else { continue };
+        let from = at + from + "matches!".len();
+        let Some(end) = closing(&text[from..]).map(|n| from + n) else { continue };
+        let said = &text[from + 1..end];
+        if from < done || said.contains('\n') {
+            continue;
+        }
+        let Some(comma) = said.find(", ") else { continue };
+        let (of, pattern) = (&said[..comma], &said[comma + 2..]);
+        let Some((kind, test)) = pattern.split_once(" if ") else { continue };
+        let between = if kind.len() + test.len() > SHORT { "\n        if " } else { " if " };
+        out.push_str(&text[done..from]);
+        out.push_str(&format!("(\n    {of},\n    {kind}{between}{test}\n)"));
+        done = end + 1;
+    }
+    out.push_str(&text[done..]);
+    (done > 0).then_some(out)
+}
+
+/// How long a line can be, and how long a pattern and its test can be in one.
+const WIDTH: usize = 100;
+const SHORT: usize = 70;
 
 fn formatted(text: &str) -> String {
     use std::io::Write;
@@ -1839,5 +1884,16 @@ fn formatted(text: &str) -> String {
             String::from_utf8(out.stdout).unwrap_or_else(|_| text.to_string())
         }
         _ => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_test_for_a_pattern_and_more_is_written_on_several_lines() {
+        let text = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live].iter().filter(|&&entity| matches!(&self.entities[entity].kind, Kind::Tower(tower) if tower.placed_side == self.enemy)).count()\n    }\n}\n";
+        let good = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live]\n            .iter()\n            .filter(|&&entity| {\n                matches!(\n                    &self.entities[entity].kind,\n                    Kind::Tower(tower) if tower.placed_side == self.enemy\n                )\n            })\n            .count()\n    }\n}\n";
+        assert_eq!(super::format(text), good);
+        assert_eq!(super::format(good), good);
     }
 }

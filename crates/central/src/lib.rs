@@ -85,6 +85,7 @@ mod parts;
 mod passed;
 mod patterns;
 mod phantom;
+mod pieces;
 mod plan;
 mod pointers;
 mod polish;
