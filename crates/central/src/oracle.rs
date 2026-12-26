@@ -426,17 +426,17 @@ impl Oracle<'_> {
                 continue;
             }
             if !decisions.changed {
-                if written.is_err() {
-                    self.refused.replace(decisions.repairs.clone());
-                }
-                let written = written?;
                 if pools(&decisions.repairs) != before {
                     // The text asked for more pools itself: what it decided before that is not what
-                    // it needs now.
+                    // it needs now, nor is what it refused.
                     before = pools(&decisions.repairs);
                     decisions = again(decisions);
                     continue;
                 }
+                if written.is_err() {
+                    self.refused.replace(decisions.repairs.clone());
+                }
+                let written = written?;
                 // A copy that some text asked for can be gone from the last one.
                 let (copied, tried) = (&decisions.copied, &decisions.alone);
                 let alone = |c: &&String| !copied.contains(*c) && !tried.contains(*c);

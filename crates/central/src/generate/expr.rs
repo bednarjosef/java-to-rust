@@ -3840,7 +3840,6 @@ impl Gen<'_> {
                     let name = with(&self.p.methods[k].params[1..]);
                     return self.function_name(&scope, &key, &name, &class_short);
                 }
-                let more = if base == "new" { more } else { format!("{base}_{more}") };
                 if base == "new" && overloads > 1 && params > least {
                     return self.function_name(&scope, &key, &more, &class_short);
                 }

@@ -685,6 +685,7 @@ whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
+whole-program/LabelledSet
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
