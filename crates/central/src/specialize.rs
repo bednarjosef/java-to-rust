@@ -46,6 +46,8 @@ pub struct Closed {
     /// The parameters whose arrays have to be kept in the same way as those that they are given,
     /// though the methods only look at them.
     pub tied: BTreeSet<(MethodKey, usize)>,
+    /// Whether the two questions that iterators are asked have been made one.
+    pub asked: bool,
     /// How many places held each such object.
     pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.
@@ -327,6 +329,11 @@ fn close_with(
     pass("unrelated", p, crate::unrelated::apart);
     pass("joined", p, crate::joined::join);
     pass("gathered", p, crate::gathered::gather);
+    if pass("nexts", p, crate::nexts::improve)
+        | pass("iterators", p, |p| std::mem::replace(&mut p.asked, true))
+    {
+        dissolved(p);
+    }
     if pass("common", p, crate::common::common) {
         pass("dissolved", p, dissolved);
     }

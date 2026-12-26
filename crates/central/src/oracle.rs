@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, lookups, maker, methods,
-    named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, iterated, lookups, maker,
+    methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -253,6 +253,8 @@ pub fn settle(
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
     let main = oracle.outright(main, &support)?;
     passed_step("names for what is there");
+    let main = oracle.where_fine(main, &support, &iterated::iterated)?;
+    passed_step("iterators");
     let certain: Step = &|main, support| Some((certain::certain(main, &HashSet::new())?, support));
     let made: Step = &|main, support| Some((maker::made(main, true)?, support));
     let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));

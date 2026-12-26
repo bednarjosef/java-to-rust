@@ -77,6 +77,7 @@ mod loose;
 mod made;
 mod matchers;
 mod missing;
+mod nexts;
 mod nobody;
 mod one_kind;
 mod only;
@@ -124,6 +125,7 @@ mod unrelated;
 mod views;
 mod walks;
 mod whole;
+mod wrappers;
 
 use hashbrown::HashSet;
 use left::Place;

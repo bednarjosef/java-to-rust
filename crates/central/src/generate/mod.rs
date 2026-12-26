@@ -21,6 +21,7 @@ pub mod hashes;
 pub mod holders;
 pub mod ids;
 mod items;
+pub mod iterated;
 mod known;
 mod lasting;
 mod lent;
