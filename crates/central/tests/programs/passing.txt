@@ -610,7 +610,9 @@ whole-program/OrdersOfFields
 whole-program/OrdersWithClasses
 whole-program/OriginOfAnyKind
 whole-program/OutOfField
+whole-program/Outlines
 whole-program/OverloadsByArrays
+whole-program/OwnChains
 whole-program/OwnLists
 whole-program/PartsCopied
 whole-program/PartsNamed

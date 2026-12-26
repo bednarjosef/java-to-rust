@@ -348,6 +348,12 @@ final class ClassLowering {
         if (asList(from, to)) {
             return special(from).isEmpty() ? items(e, from, at) : unsupported(at, to, "a list of the program's own that is kept as a List");
         }
+        if (all.asCollection(from, to)) {
+            return frozen(from) ? all(e, from, to, at) : unsupported(at, to, "a collection of the program's own that is kept as one of the library's");
+        }
+        if (asText(from, to)) {
+            return text(e, from, at);
+        }
         if (JavaOps.functional(to) != null && !all.ours(to.tsym) && all.ours(from.tsym)
                 && !(at instanceof JCExpression x && TreeInfo.skipParens(x) instanceof JCNewClass n && onlyFunction(n) != null)) {
             return asFunction(e, from, to, at);
@@ -359,6 +365,71 @@ final class ClassLowering {
             return op(documents, at, "json.array", List.of(e));
         }
         return e;
+    }
+
+    /** Whether an object of the program that stands for a text is wanted as one. */
+    private boolean asText(Type from, Type to) {
+        return to.tsym != null && to.tsym.getQualifiedName().contentEquals("java.lang.CharSequence") && !from.isPrimitive()
+                && all.ours(from.tsym) && JavaFrontend.types.isSubtype(JavaFrontend.types.erasure(from), to);
+    }
+
+    /** The text that an object of the program stands for: what {@code toString} gives, as it promises. */
+    private String text(String e, Type from, JCTree at) {
+        MethodSymbol text = member(JavaFrontend.symbols.objectType.tsym, "toString");
+        return invoke(at, text, text.type, at instanceof JCExpression x && x.type == from ? needed(e, x) : e, from, null, List.of(), null,
+                JavaFrontend.symbols.stringType, false);
+    }
+
+    static final String COLLECTION = Library.PREFIX + "java.util.AbstractCollection";
+
+    /** Whether a collection says of itself that it cannot be changed: a copy is as good, then. */
+    private boolean frozen(Type t) {
+        return all.classes.entrySet().stream().filter(c -> c.getKey().isSubClass(t.tsym, JavaFrontend.types)
+                || t.tsym.isSubClass(c.getKey(), JavaFrontend.types) && !c.getKey().getQualifiedName().toString().startsWith(Library.PREFIX))
+                .flatMap(c -> c.getValue().defs.stream())
+                .allMatch(d -> !(d instanceof JCMethodDecl m) || !CHANGES.contains(m.name.toString()) || m.sym.isStatic() || m.body == null
+                        || m.body.stats.size() == 1 && m.body.stats.head instanceof JCThrow
+                        || !overridesLibrary(m.sym));
+    }
+
+    private static final Set<String> CHANGES = Set.of("add", "addAll", "remove", "removeAll", "retainAll", "removeIf", "clear", "set", "sort",
+            "replaceAll", "offer", "poll", "push", "pop", "addFirst", "addLast", "removeFirst", "removeLast");
+
+    /** Whether the method is one of the library's collections. */
+    private boolean overridesLibrary(MethodSymbol m) {
+        for (Type t : JavaFrontend.types.closure(m.owner.type)) {
+            for (Symbol s : t.tsym.members().getSymbolsByName(m.name)) {
+                if (!all.classes.containsKey(t.tsym) && s instanceof MethodSymbol o && m.overrides(o, (ClassSymbol) m.owner, JavaFrontend.types, false)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** What is in a collection of the program, as one of the library's. */
+    private String all(String e, Type from, Type to, JCTree at) {
+        Type base = all.collected(from);
+        MethodSymbol all = member(base.tsym, "all");
+        Type list = JavaFrontend.types.memberType(base, all).getReturnType();
+        String items = invoke(at, all, all.type, at instanceof JCExpression x && x.type == from ? needed(e, x) : e, from, null, List.of(), null,
+                list, false);
+        return switch (JavaOps.type(to.tsym.getQualifiedName().toString())) {
+            case "Set" -> op(Json.tuple("Set", type(list.getTypeArguments().head)), at, "set.copy_linked", List.of(items));
+            case "Deque" -> op(Json.tuple("Deque", type(list.getTypeArguments().head)), at, "deque.copy", List.of(items));
+            default -> items;
+        };
+    }
+
+    /** Whether the type is one of the library's lists or sets. */
+    private boolean isKept(Type t) {
+        return t.tsym != null && !all.ours(t.tsym) && List.of("List", "Set").contains(String.valueOf(JavaOps.type(t.tsym.getQualifiedName().toString())));
+    }
+
+    /** What a list or set of the program's own is of the library's, or null. */
+    private Type kept(Type t) {
+        return all.collected(t) == null ? null : Stream.of("java.util.List", "java.util.Set")
+                .map(c -> JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement(c))).filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     static final String LIST = Library.PREFIX + "java.util.ArrayList";
@@ -1024,9 +1095,25 @@ final class ClassLowering {
                 type(operands.get(0)), "post", "false"));
     }
 
+    /** Whether the variable is what {@code equals} is asked about: an object of the class's own family. */
+    private boolean isOther(VarSymbol v) {
+        return v.owner instanceof MethodSymbol m && m.owner == self && m.name.contentEquals("equals") && m.params().size() == 1 && !m.isStatic()
+                && m.params().head == v;
+    }
+
     String instance(JCInstanceOf i) {
         String e = value(i.expr);
-        String tested = tested(((JCTree) i.pattern).type);
+        Type of = i.expr.type;
+        if (TreeInfo.symbol(TreeInfo.skipParens(i.expr)) instanceof VarSymbol o && isOther(o) && locals.containsKey(o)) {
+            of = self.type;
+            e = expr(type(of), i, Json.tuple("Local", Json.string(locals.get(o))));
+        }
+        Type wanted = ((JCTree) i.pattern).type;
+        if (of.hasTag(TypeTag.CLASS) && !wanted.tsym.type.getTypeArguments().isEmpty() && of.tsym.isSubClass(wanted.tsym, JavaFrontend.types)) {
+            // `x instanceof Pair<?>`, where it is known which.
+            wanted = JavaFrontend.types.asSuper(of, wanted.tsym);
+        }
+        String tested = tested(wanted);
         if (i.pattern instanceof JCBindingPattern p) {
             if (TreeInfo.skipParens(i.expr) instanceof JCIdent id && id.sym instanceof VarSymbol v && locals.containsKey(v)
                     && (v.flags() & (Flags.FINAL | Flags.EFFECTIVELY_FINAL)) != 0) {
@@ -1085,6 +1172,10 @@ final class ClassLowering {
         return all;
     }
 
+    private static String name(Symbol s) {
+        return s == null ? "" : s.name.toString();
+    }
+
     /** What a method is called with; one of the library's, without what goes without saying. */
     List<String> arguments(List<JCExpression> args, Symbol called, Type method, Type varargs, JCTree at) {
         boolean own = called != null && all.classes.containsKey(called.owner);
@@ -1099,6 +1190,10 @@ final class ClassLowering {
                     out.add(items(value(a), a.type, a));
                     continue;
                 }
+            }
+            if (all.asCollection(a.type, params.get(i)) && (own ? onlyAsks((MethodSymbol) called, i, Set.of()) : !name(called).startsWith("unmodifiable"))) {
+                out.add(all(value(a), a.type, params.get(i), a));
+                continue;
             }
             if (!own && called instanceof MethodSymbol m && i < m.params().size() && ClassValues.is(m.params().get(i).type)) {
                 // The operations that are told of a class know it by its name.
@@ -1258,7 +1353,11 @@ final class ClassLowering {
         }
         String receiver = sym.isStatic() ? null
                 : site == null ? receiver((ClassSymbol) sym.owner, m) : isSuper ? self(m) : needed(value(site), site);
-        Type siteType = sym.isStatic() ? null : site == null || isSuper ? self.type : site.type;
+        ClassSymbol around = self;
+        while (site == null && !around.isSubClass(sym.owner, JavaFrontend.types) && Lowering.enclosingClass(around) instanceof ClassSymbol k) {
+            around = k;
+        }
+        Type siteType = sym.isStatic() ? null : site == null || isSuper ? around.type : site.type;
         return invoke(m, sym, meth.type, receiver, siteType, site, arguments(m.args, sym, meth.type, m.varargsElement, m),
                 m.args, m.type, isSuper);
     }
@@ -1348,10 +1447,35 @@ final class ClassLowering {
         return args.size() == bounds ? all : op(result, at, "stream.limit", List.of(all, args.getFirst()));
     }
 
-    String invoke(JCTree at, MethodSymbol sym, Type instance, String receiver, Type siteType, JCExpression site,
+    String invoke(JCTree at, MethodSymbol wanted, Type instance, String receiver, Type siteType, JCExpression site,
             List<String> args, List<JCExpression> given, Type result, boolean direct) {
-        ClassSymbol owner = (ClassSymbol) sym.owner;
+        MethodSymbol sym = receiver != null && siteType != null ? all.own(wanted, siteType) : wanted;
         String name = sym.name.toString();
+        if (receiver != null && siteType != null && !all.ours(sym.owner) && sym.owner != JavaFrontend.symbols.objectType.tsym && all.collected(siteType) != null) {
+            if (ASKS.contains(name)) {
+                Type library = JavaFrontend.types.asSuper(siteType, sym.owner);
+                receiver = all(receiver, siteType, library, site == null ? at : site);
+                siteType = library;
+            }
+        }
+        if (name.equals("equals") && receiver != null && siteType != null && given != null) {
+            // A list of the program's own and one of the library's are equal if they have the same in them.
+            Type other = given.getFirst().type;
+            Type mine = kept(siteType);
+            Type its = kept(other);
+            boolean ofBase = sym.owner.getQualifiedName().toString().startsWith(Library.PREFIX);
+            if (mine != null && its == null && ofBase && isKept(other)) {
+                return op("\"Bool\"", at, "equals", List.of(all(receiver, siteType, mine, site == null ? at : site), args.getFirst()));
+            }
+            if (mine == null && its != null && isKept(siteType)) {
+                return op("\"Bool\"", at, "equals", List.of(receiver, all(args.getFirst(), other, its, given.getFirst())));
+            }
+        }
+        ClassSymbol owner = (ClassSymbol) sym.owner;
+        if (owner.getQualifiedName().contentEquals(Library.PREFIX + "java.util.AbstractList") && (name.equals("subList") || name.equals("listIterator"))
+                && siteType != null && !frozen(siteType)) {
+            return unsupported(at, result, "a part of a list of the program's own, which can be changed through it");
+        }
         if (receiver != null && siteType != null && all.ours(siteType.tsym) && !all.ours(owner) && JavaOps.functional(owner.type) != null) {
             Type function = JavaFrontend.types.asSuper(siteType, owner);
             if (sym == JavaFrontend.types.findDescriptorSymbol(owner)) {
@@ -2406,7 +2530,8 @@ final class ClassLowering {
     /** The loop over a class of the program that is an Iterable; {@code body} gets the type and the value of each element. */
     String walk(JCTree at, JCExpression over, java.util.function.BiFunction<Type, String, List<String>> body) {
         Type t = over.type;
-        Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
+        Type iterable = all.collected(t) != null ? all.collected(t)
+                : JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
         Type element = iterable.getTypeArguments().head;
         Type iterator = JavaFrontend.types.memberType(iterable, member(iterable.tsym, "iterator")).getReturnType();
         String it = fresh("iterator");
@@ -3020,6 +3145,16 @@ final class ClassLowering {
             }
             methods.add(method(all.methodName(m.sym), m.name.toString(), kind, params,
                     m.sym.isConstructor() ? type(self.type) : type(result), m.body == null ? null : body, tparams, line(m)));
+            if (all.listed(m.sym) instanceof MethodSymbol wide && all.reached.named(wide)) {
+                reset();
+                params = new ArrayList<>();
+                List<String> args = new ArrayList<>();
+                parameters(m.sym.type.getParameterTypes(), params, args, m);
+                result = JavaFrontend.types.memberType(self.type, wide).getReturnType();
+                String own = invoke(m, m.sym, m.sym.type, expr(type(self.type), m, "\"This\""), self.type, null, args, null, m.sym.getReturnType(), false);
+                methods.add(method(all.methodName(wide), m.name.toString(), kind, params, type(result),
+                        List.of(stmt(m, Json.tuple("Return", convert(own, m.sym.getReturnType(), result, m)))), tparams, line(m)));
+            }
         }
         if (self.isRecord()) {
             // An accessor that javac makes up is a read of the field, except for who asks a supertype.
@@ -3030,7 +3165,12 @@ final class ClassLowering {
                                 m -> m instanceof MethodSymbol o && c.accessor.overrides(o, self, JavaFrontend.types, false)))) {
                     String read = expr(type(c.type), tree, Json.node("Field", "obj", expr(type(self.type), tree, "\"This\""), "class",
                             Json.string(all.name(self)), "name", Json.string(c.name.toString())));
-                    methods.add(method(all.methodName(c.accessor), c.name.toString(), "Instance", List.of(), type(c.accessor.getReturnType()),
+                    MethodSymbol wide = all.listed(c.accessor);
+                    if (wide != null) {
+                        read = convert(read, c.type, wide.getReturnType(), tree);
+                    }
+                    MethodSymbol asked = wide != null ? wide : c.accessor;
+                    methods.add(method(all.methodName(asked), c.name.toString(), "Instance", List.of(), type(asked.getReturnType()),
                             List.of(stmt(tree, Json.tuple("Return", read))), List.of(), line(tree)));
                 }
             }
@@ -3088,7 +3228,8 @@ final class ClassLowering {
                     && !i.tsym.getQualifiedName().contentEquals("java.io.Serializable")
                     && !i.tsym.getQualifiedName().contentEquals("java.lang.Cloneable")
                     && !self.getQualifiedName().toString().startsWith(Library.PREFIX)
-                    && JavaOps.functional(i) == null && all.reached.created.contains(self)) {
+                    && !i.tsym.getQualifiedName().contentEquals("java.lang.CharSequence")
+                    && JavaOps.functional(i) == null && all.reached.created.contains(self) && all.collected(self.type) == null) {
                 leftOut(tree, "a class that implements " + i.tsym.getQualifiedName());
             }
         }

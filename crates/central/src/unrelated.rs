@@ -756,11 +756,14 @@ impl Flow<'_> {
             let all: HashSet<usize> = below[class].iter().map(|c| kin.of(*c)).collect();
             all.len() > 1
         };
-        // Those above a class that have others below them which it does not go with.
+        // Those above a class that have others below them which it does not go with, and what is between
+        // it and them.
         let above = |kin: &Kin, c: usize| -> Vec<&str> {
-            let all =
-                linked.iter().filter(|a| a.as_str() != self.classes[c] && p.extends(self.classes[c], a));
-            all.filter(|a| shared(kin, a)).map(|a| a.as_str()).collect()
+            let own = self.classes[c];
+            let all: Vec<&str> =
+                linked.iter().map(|a| a.as_str()).filter(|a| *a != own && p.extends(own, a)).collect();
+            let from: Vec<&str> = all.iter().copied().filter(|a| shared(kin, a)).collect();
+            all.into_iter().filter(|a| from.iter().any(|f| p.extends(a, f))).collect()
         };
         let alone = |kin: &Kin, c: usize| {
             let own = &p.classes[self.classes[c]];
@@ -770,7 +773,12 @@ impl Flow<'_> {
                 && !own.absent
                 && (0..self.classes.len()).all(|o| o == c || kin.of(o) != kin.of(c))
                 && all.iter().all(|a| self.leaves(a))
-                && own_code.map(|k| size(&p.methods[&k])).sum::<usize>() <= SHORT
+                // What stands in for a class of the library is code of each that extends it.
+                && own_code
+                    .filter(|k| !k.0.starts_with("java."))
+                    .map(|k| size(&p.methods[&k]))
+                    .sum::<usize>()
+                    <= SHORT
         };
         loop {
             let mut more = false;

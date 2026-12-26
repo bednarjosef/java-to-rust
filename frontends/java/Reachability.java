@@ -7,6 +7,7 @@ import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.tree.TreeInfo;
 import java.util.*;
+import java.util.stream.Stream;
 
 /**
  * What of the program can run, starting at {@code main}. A call of a method reaches the versions of
@@ -409,6 +410,21 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         if (!classes.containsKey(m.owner)) {
             stacks |= m.owner.getQualifiedName().contentEquals("java.util.Stack");
             sets |= m.owner.getQualifiedName().contentEquals("java.lang.System") && m.name.toString().startsWith("setProp");
+            if (JavaFrontend.elements.getTypeElement(ClassLowering.COLLECTION) instanceof ClassSymbol base && m.owner.isInterface()
+                    && called.add(m)) {
+                // It can be a collection of the program that is asked.
+                for (ClassSymbol c : classes.keySet()) {
+                    if (c.isSubClass(base, JavaFrontend.types) && c.isSubClass(m.owner, JavaFrontend.types)) {
+                        for (Type t : JavaFrontend.types.closure(c.type)) {
+                            for (Symbol s : classes.containsKey(t.tsym) ? t.tsym.members().getSymbolsByName(m.name) : List.<Symbol>of()) {
+                                if (s instanceof MethodSymbol o && Lowering.stands(o, m, c.type)) {
+                                    call(o, false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             return;
         }
         ClassSymbol owner = (ClassSymbol) m.owner;
@@ -464,8 +480,13 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
         }
         initialize(c);
         kinds.create(c);
-        Symbol list = JavaFrontend.elements.getTypeElement(ClassLowering.LIST) instanceof ClassSymbol l
-                && c.isSubClass(l, JavaFrontend.types) ? l : null;
+        Symbol list = Stream.of(ClassLowering.LIST, ClassLowering.COLLECTION).map(JavaFrontend.elements::getTypeElement)
+                .filter(l -> l != null && c.isSubClass((ClassSymbol) l, JavaFrontend.types)).map(l -> (ClassSymbol) l).findFirst().orElse(null);
+        if (list != null && list.getQualifiedName().contentEquals(ClassLowering.COLLECTION)) {
+            call(ClassLowering.member(list, "all"), false);
+            call(ClassLowering.member(list, "iterator"), false);
+            list = c;
+        }
         for (Type t : JavaFrontend.types.closure(c.type)) {
             if (!(t.tsym instanceof ClassSymbol s)) {
                 continue;

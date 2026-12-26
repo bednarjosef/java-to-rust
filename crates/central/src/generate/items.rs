@@ -1220,7 +1220,18 @@ impl Gen<'_> {
             vec![if copy { format!("{star}{other}") } else { other.to_string() }]
         };
         let text = self.arms(i, method, &owners, all, &names, false);
-        text.trim_end().trim_end_matches(',').to_string()
+        let text = text.trim_end().trim_end_matches(',').to_string();
+        if self.by_count(&key.0, &self.group) && !text.contains("match self") {
+            // The trait lends the object, and what it calls here may keep it: one just like it does.
+            self.d.copied.insert(self.plan.families[i].name.clone());
+            if let Ok(tokens) = text.parse() {
+                let mut edits = super::edits::Edits::new(&text);
+                super::syntax::renamed(tokens, "self", "this", &mut edits);
+                let text = edits.rendered(&(0..text.len()));
+                return format!("let this = Rc::new(self.clone());\n{text}");
+            }
+        }
+        text
     }
 
     /// The function that reads a field which only some of an enum's classes have, or which each of
