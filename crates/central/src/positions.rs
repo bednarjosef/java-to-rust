@@ -2463,14 +2463,10 @@ pub fn endless(body: &[Stmt]) -> Option<Endless<'_>> {
     let ExprKind::Int(by @ 1..) = value.kind else { return None };
     let is_i = matches!(&target.kind, ExprKind::Local(n) if n == name);
     let fits = is_i && start.ty.is_int() && !crate::specialize::assigns(body, name);
-    // What is behind the loop runs only where something leaves it.
-    (fits && crate::counts::breaks(body, label.as_deref(), false)).then(|| Endless {
-        name,
-        start,
-        by,
-        label: label.as_deref(),
-        body,
-    })
+    // What is behind the loop runs only where something leaves it. If nothing does but a `return`, the
+    // loop can be the last of a function that gives a value, and then it stays a `loop`.
+    let left = crate::infer::breaks(body) && crate::counts::breaks(body, label.as_deref(), false);
+    (fits && left).then(|| Endless { name, start, by, label: label.as_deref(), body })
 }
 
 /// Whether the character is one of a text that nothing in the loop can change: `to.charAt(0)`.

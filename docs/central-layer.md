@@ -479,3 +479,7 @@ and writes both lists anew.
 
 [`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the
 programs of `corpus/benchmarks` as Java and as Rust.
+
+[`tools/ports/port.py`](../tools/ports/port.py) ports real projects, from small libraries to a simulator
+of 70,000 lines, and compares them with Java. How they do, and what is open, is in
+[porter-plans.md](porter-plans.md).

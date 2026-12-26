@@ -35,6 +35,18 @@ public class LoopsWithoutEnd {
         }
     }
 
+    /** Only a `return` or an exception ends it. */
+    static String fits(int least, int most, int size) {
+        for (int n = least; ; n++) {
+            if (n * n >= size) {
+                return "size " + n;
+            }
+            if (n >= most) {
+                throw new IllegalArgumentException(size + " is too much for " + n);
+            }
+        }
+    }
+
     static long powerAbove(long least) {
         long power = 1;
         for (long exponent = 1; ; exponent += 2) {
@@ -59,6 +71,12 @@ public class LoopsWithoutEnd {
         System.out.println(nextPrime(1) + " " + nextPrime(89) + " " + nextPrime(113));
         System.out.println(length(new int[] {4, 5, 6, -1, 8}));
         System.out.println(root(50) + " " + root(1));
+        System.out.println(fits(2, 9, 30));
+        try {
+            System.out.println(fits(1, 4, 30));
+        } catch (IllegalArgumentException e) {
+            System.out.println(e.getMessage());
+        }
         System.out.println(powerAbove(1000) + " " + powerAbove(3));
         System.out.println(kind(3) + ", " + kind(12) + ", " + kind(4));
     }
