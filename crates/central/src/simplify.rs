@@ -23,6 +23,7 @@ pub fn simplify(p: &mut Closed) {
     let fixed = crate::subjects::fixed(p);
     for k in keys {
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
+        crate::cached::cached(&mut body);
         crate::again::again(&p.methods[&k].params, &mut body);
         crate::early::early(&mut body);
         crate::shifted::shifted(&mut body);
@@ -938,6 +939,10 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Int(text.chars().count() as i64))
         }
+        ExprKind::Op(name, args) if name == "str.is_empty" && matches!(args[0].kind, ExprKind::Str(_)) => {
+            let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
+            Some(ExprKind::Bool(text.is_empty()))
+        }
         // The size of an array that is written out.
         ExprKind::Op(name, args)
             if matches!(name.as_str(), "len" | "array.len")
@@ -1141,6 +1146,7 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             }
             _ => None,
         },
+        ExprKind::Logic { l, r, .. } if pure(l) && crate::cached::same_test(l, r) => Some(take(l).kind),
         ExprKind::Logic { and, l, r } => match (&l.kind, &r.kind) {
             (ExprKind::Bool(b), _) if b == and => Some(std::mem::replace(&mut r.kind, ExprKind::Null)),
             (ExprKind::Bool(b), _) => Some(ExprKind::Bool(*b)),

@@ -260,7 +260,10 @@ impl Look<'_> {
         // Nothing else has to do with it there.
         let (last, code) = (place.rsplit('.').next()?, next.to_token_stream());
         let last = syn::parse_str::<syn::Ident>(last).ok()?;
-        if times(code, &last) != 1 || !goes_first(next, found) {
+        // `let names = self.names.as_mut().unwrap();`
+        let named =
+            matches!(next, Stmt::Local(syn::Local { pat: Pat::Ident(name), .. }) if name.ident == last);
+        if times(code, &last) != 1 + usize::from(named) || !goes_first(next, found) {
             return None;
         }
         let made = maker(value).map_or_else(|| format!("|| {}", self.at(value)), |m| self.at(m).to_string());
@@ -295,7 +298,7 @@ fn fits_closure(e: &Expr) -> bool {
     !leaves.0
 }
 
-/// The places where what is at `place` is taken out to be changed.
+/// The places where the program asks for what is at `place`.
 struct Taken<'t> {
     of: &'t str,
     place: &'t str,
@@ -306,7 +309,7 @@ impl<'a> Visit<'a> for Taken<'_> {
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         if m.method == "unwrap"
             && let Expr::MethodCall(way) = &*m.receiver
-            && way.method == "as_mut"
+            && (way.method == "as_mut" || way.method == "as_ref")
             && &self.of[at(&*way.receiver)] == self.place
         {
             self.found.push(at(m));
@@ -476,5 +479,8 @@ mod tests {
             shorter(&format!("{head}{}}}\n", text.replace("push(1)", "push(self.names.len())"))),
             None
         );
+        let text = "fn f(&mut self) -> &T {\nif self.t.is_none() {\nself.t = Some(T::of(1));\n}\nlet t = self.t.as_ref().unwrap();\nt\n}\n";
+        let new = "fn f(&mut self) -> &T {\nself.t.get_or_insert_with(|| T::of(1))\n}\n";
+        assert_eq!(shorter(&format!("{head}{text}}}\n")), Some(format!("{head}{new}}}\n")));
     }
 }

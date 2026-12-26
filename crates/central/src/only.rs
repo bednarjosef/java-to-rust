@@ -270,6 +270,9 @@ pub fn flat(p: &Closed, mut wanted: impl FnMut(&Closed, &str) -> bool) -> Option
         }
         turn += 1;
     }
+    if crate::tokens::flags(&mut out, NOTHING) {
+        dissolved(&mut out);
+    }
     crate::made::improve(&mut out);
     Some(out)
 }

@@ -167,7 +167,10 @@ they did are its methods, and nobody holds or hands on any of them. If that stru
 do with nothing else ([`parted.rs`](../crates/central/src/generate/parted.rs)): `self.clock.minute` and
 `self.clock.text()`. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
-whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with,
+whether one of them is there yet keeps the answer, `loaded: bool`, if nothing else is left of the object
+([`tokens.rs`](../crates/central/src/tokens.rs)). What is made when it is asked for first is tested for
+once, however often the original did so for its threads
+([`cached.rs`](../crates/central/src/cached.rs)). The struct is called after the object that `main` works with,
 or else after the one that the most places held, and is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
