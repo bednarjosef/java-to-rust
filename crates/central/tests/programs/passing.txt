@@ -641,6 +641,7 @@ whole-program/ReadBeforeGivenAway
 whole-program/ReadUntilNone
 whole-program/ReceiverFirst
 whole-program/RecordsFromRows
+whole-program/RecordsInBytes
 whole-program/RecordsInTables
 whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter

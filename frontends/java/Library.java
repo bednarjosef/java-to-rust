@@ -53,8 +53,9 @@ final class Library {
     /** Which of them it has. */
     private final Set<String> flowing = new HashSet<>();
     private static final String IO = "java.io.";
-    private static final Set<String> SOURCES = Set.of("Reader", "StringReader", "BufferedReader", "InputStream", "ByteArrayInputStream", "InputStreamReader");
-    private static final Pattern READS = Pattern.compile("\\.read\\(|\\.readAllBytes\\(\\)|extends (Reader|InputStream)\\b");
+    private static final Set<String> SOURCES = Set.of("Reader", "StringReader", "BufferedReader", "InputStream", "ByteArrayInputStream",
+            "InputStreamReader", "BufferedInputStream");
+    private static final Pattern READS = Pattern.compile("\\bDataInputStream\\b|\\.read\\(|\\.readAllBytes\\(\\)|extends (Reader|InputStream)\\b");
     private static final Pattern IMPORT = Pattern.compile("^import library\\.([\\w.]+);", Pattern.MULTILINE);
 
     Library(Path directory) {
