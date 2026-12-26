@@ -588,6 +588,7 @@ whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastFarFromCatch
 whole-program/CastOfABoxToItsOwnType
+whole-program/CastsInTests
 whole-program/CastsInside
 whole-program/CastsOfValuesKnownToPass
 whole-program/CastsOfWhatIsFound

@@ -2381,20 +2381,8 @@ impl Gen<'_> {
             _ => {}
         }
         let v = self.prim(e);
-        match v.0.as_str() {
-            "true" => ("false".into(), ATOM),
-            "false" => ("true".into(), ATOM),
-            // `unit.kind != UnitKind::Tower`
-            code if matches!(e.kind, ExprKind::Is { .. })
-                && code.matches(" == ").count() == 1
-                && !code.contains(['{', '|'])
-                && !code.contains(" && ")
-                && v.1 < UNARY =>
-            {
-                (code.replace(" == ", " != "), v.1)
-            }
-            code => (format!("!{}", tight(code, v.1, UNARY)), UNARY),
-        }
+        let of_class = matches!(e.kind, ExprKind::Is { .. });
+        not(v, of_class)
     }
 
     fn cast(&mut self, e: &Expr, inner: &Expr, ty: Ty, write: bool) -> Val {
@@ -2486,13 +2474,22 @@ impl Gen<'_> {
             }
             // Reading the value of a member of a union fails if it is another.
             if !all && !self.holds_one(b) {
-                if self.p.failures.contains_key("Cast") && self.caught_here("Cast") {
-                    self.error("a cast inside an expression whose failure is caught");
-                }
+                let failure = self.failure_class("Cast");
+                let fate = self.cast_fate();
+                let seen = self.p.failures.contains_key("Cast") && fate != Fate::End;
                 // It fails here if it does: the loan or the copy that follows is of the right class.
-                let v = self.val(inner, write);
-                if self.is_copy(v.ty) && !v.null {
-                    let it = Local { declared: true, ..Local::new("it", Mode::Own, v.ty) };
+                let mut v = self.val(inner, write);
+                if !v.null && (self.is_copy(v.ty) || seen) {
+                    if v.mode == Mode::Place && !self.is_copy(v.ty) {
+                        let sign = if write { "&mut " } else { "&" };
+                        v.code = format!("{sign}{}", tight(&v.code, v.prec, UNARY));
+                        v.mode = if write { Mode::Mut } else { Mode::Ref };
+                    }
+                    let mode = if self.is_copy(v.ty) { Mode::Own } else { v.mode };
+                    // What has a name needs no other one.
+                    let named = super::ops::is_name(&v.code);
+                    let name = if named { v.code.as_str() } else { "it" };
+                    let it = Local { declared: true, ..Local::new(name, mode, v.ty) };
                     self.locals.insert("it#cast".into(), it);
                     let e = Expr {
                         id: inner.id,
@@ -2500,14 +2497,24 @@ impl Gen<'_> {
                         line: inner.line,
                         kind: ExprKind::Local("it#cast".into()),
                     };
-                    let is = self.is(&e, &to).0;
-                    self.panics = true;
-                    let name = self.p.classes[b].short.clone();
-                    return self.own_val(
-                        format!("{{ let it = {}; assert!({is}, \"not a {name}\"); it }}", v.code),
-                        BLOCK,
-                        ty,
-                    );
+                    let is = self.is(&e, &to);
+                    let test = if seen {
+                        let says = format!("\"{}\"", crate::failures::OTHER_CLASS);
+                        let error = self.library_error(&failure, Some(says));
+                        let fails = self.raise(error, None, fate, false);
+                        format!("if {} {{ {fails} }}", not(is, true).0)
+                    } else {
+                        self.panics = true;
+                        format!("assert!({}, \"not a {}\");", is.0, self.p.classes[b].short)
+                    };
+                    let code = match named {
+                        true => format!("{{ {test} {} }}", v.code),
+                        false => format!("{{ let it = {}; {test} it }}", v.code),
+                    };
+                    return Val { code, prec: BLOCK, mode, null: false, boxed: false, ty };
+                }
+                if seen {
+                    self.error("a cast inside an expression whose failure is caught");
                 }
                 // Where it is the same type in Rust, what asks for something of that class finds out.
                 if self.type_name(a) != self.type_name(b) {
@@ -4455,6 +4462,12 @@ impl Gen<'_> {
         if let ExprKind::Index { array, index } = &target.kind {
             let fate = self.element_fate(index);
             if !matches!(fate, Fate::Bare | Fate::End) {
+                if impure
+                    && ty.is_prim()
+                    && let Some(code) = self.update_after(array, index, fate, op, value, at, &ty)
+                {
+                    return code;
+                }
                 let v = self.element(array, index, fate, "at", true);
                 let place = self.free_name("place");
                 let old = v.null.then(|| {
@@ -4496,6 +4509,39 @@ impl Gen<'_> {
         // The object is looked for before the right side is worked out.
         let first = first || impure && v.code.contains('?');
         self.update_place(&v.code, op, value, at, &ty, old, first)
+    }
+
+    /// `let old = at(&totals, i)?; totals[i] = old + self.size(part)?;`: nothing is lent while the right
+    /// side is worked out, which leaves the array and the index as they are.
+    #[allow(clippy::too_many_arguments)]
+    fn update_after(
+        &mut self,
+        array: &Expr,
+        index: &Expr,
+        fate: Fate,
+        op: BinOp,
+        value: &Expr,
+        at: &Type,
+        ty: &Type,
+    ) -> Option<String> {
+        let touches = &self.plan.touches;
+        let stays = |e: &Expr| crate::infer::pure(e) && !touches.ordered(self.p, e, value);
+        if !stays(array) || !stays(index) || touches.replaces(self.p, value, array) || self.holds_parts(array)
+        {
+            return None;
+        }
+        let a = self.container(array, true);
+        let place = tight(&a.code, a.prec, ATOM);
+        let i = self.index(index);
+        if self.f.null(self.f.arg(a.ty, 0)) || conflicts(&format!("{place}["), &i) {
+            return None;
+        }
+        let now = self.element(array, index, fate, "at", false);
+        let old = self.free_name("old");
+        let r = if *ty == Type::Size { self.index_code(value) } else { self.prim(value) };
+        let r = distance(op, ty, value).unwrap_or(r);
+        let code = self.combined(&old, op, r, value, at, ty);
+        Some(format!("{{ let {old} = {}; {place}[{i}] = {code}; }}", now.code))
     }
 
     /// What is in the place `v` before a step that needs it to hold something.
@@ -4966,5 +5012,23 @@ pub fn asked_for(v: &Val, there: bool) -> String {
             let test = if there { "is_some" } else { "is_none" };
             format!("{}.{test}()", tight(&v.code, v.prec, ATOM))
         }
+    }
+}
+
+/// The opposite of a test. `of_class`: it is one of the class of an object.
+fn not((code, prec): (String, u8), of_class: bool) -> (String, u8) {
+    match code.as_str() {
+        "true" => ("false".into(), ATOM),
+        "false" => ("true".into(), ATOM),
+        // `unit.kind != UnitKind::Tower`
+        _ if of_class
+            && code.matches(" == ").count() == 1
+            && !code.contains(['{', '|'])
+            && !code.contains(" && ")
+            && prec < UNARY =>
+        {
+            (code.replace(" == ", " != "), prec)
+        }
+        _ => (format!("!{}", tight(&code, prec, UNARY)), UNARY),
     }
 }

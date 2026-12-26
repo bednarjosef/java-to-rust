@@ -1769,6 +1769,7 @@ impl Gen<'_> {
         self.top = false;
         let error = self.to_own(v, Some(e), false, true).0;
         let fate = match &e.ty {
+            Type::Class(..) if crate::failures::of_cast(e) => self.cast_fate(),
             Type::Class(c, _) => self.fate(c, false),
             _ => Fate::End,
         };
@@ -3139,10 +3140,7 @@ impl Gen<'_> {
     pub fn catches_machine(&self) -> bool {
         self.failures.observed.iter().any(|(m, around)| {
             ["ArrayIndex", "Index", "TextIndex", "Arithmetic"].iter().any(|k| {
-                let sees = |c: &String| {
-                    self.failures.tested.contains(m) && crate::failures::observes(self.p, c, around)
-                        || self.failures.sees(self.p, m, c, around)
-                };
+                let sees = |c: &String| self.failures.takes(self.p, m, c, around);
                 self.p.failures.get(*k).is_some_and(sees)
             })
         })

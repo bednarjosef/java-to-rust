@@ -60,6 +60,11 @@ final class ClassLowering {
             JavaFrontend.problem(place(at), what);
             return expr("\"Null\"", at, "\"Null\"");
         }
+        return marker(at, type, what);
+    }
+
+    /** The marker itself: it stands in the program only if something there comes to it. */
+    private String marker(JCTree at, Type type, String what) {
         String marker = op(type.hasTag(TypeTag.BOT) ? JavaFrontend.symbols.voidType : type, at, "todo",
                 List.of(expr("\"Str\"", at, Json.tuple("Str", Json.string(JavaFrontend.brief(what))))));
         if (type.tsym != null && type.tsym.getQualifiedName().contentEquals("java.util.stream.Collector")) {
@@ -1516,7 +1521,7 @@ final class ClassLowering {
             return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
         }
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("removed")) {
-            return unsupported(m, "a removal through an iterator that is handed on");
+            return marker(m, m.type, "a removal through an iterator that is handed on");
         }
         if (owner.equals("java.lang.reflect.Array") && sym.name.contentEquals("newInstance") && m.args.size() == 2
                 && m.args.head instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
