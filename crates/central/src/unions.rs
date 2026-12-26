@@ -735,6 +735,17 @@ impl<'a> Unions<'a> {
             return self.error(line, "whether an object that has no name is the same as another".into());
         }
         let test = |kind| expr(Type::Bool, line, kind);
+        // The only constant of its enum is known by its kind.
+        if let ExprKind::Enum { class, .. } = &one.kind
+            && self.p.classes[class].constants.len() == 1
+        {
+            let is = test(ExprKind::Is { e: Box::new(any), class: one.ty.clone() });
+            *e = match op {
+                BinOp::Eq => is,
+                _ => test(ExprKind::Unary { op: UnOp::Not, e: Box::new(is) }),
+            };
+            return;
+        }
         let ty = Type::Class(self.all[u].class.clone(), Vec::new());
         if !self.not_equals.contains(&u) {
             self.by_equals.insert(u);

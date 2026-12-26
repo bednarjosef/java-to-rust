@@ -75,6 +75,7 @@ mod letters;
 mod locks;
 mod loose;
 mod made;
+mod markers;
 mod matchers;
 mod missing;
 mod nexts;

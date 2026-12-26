@@ -315,6 +315,7 @@ fn close_with(
     pass("bridges", p, crate::bridges::improve);
     pass("one kind", p, crate::one_kind::named);
     pass("locks", p, crate::locks::without);
+    pass("markers", p, crate::markers::named);
     pass("sorters", p, crate::sorters::sorters);
     pass("built", p, crate::built::build);
     pass("matchers", p, crate::matchers::matchers);
