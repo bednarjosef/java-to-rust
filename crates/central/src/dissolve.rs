@@ -638,6 +638,7 @@ fn is_short(m: &Method, value: &Expr) -> bool {
         {
             false
         }
+        ExprKind::Call { recv: Some(of), .. } if matches!(of.kind, ExprKind::Local(_)) => true,
         // The same thing made of the same constants has a name for a reason.
         ExprKind::New { args, .. } | ExprKind::Call { args, .. } => args
             .iter()

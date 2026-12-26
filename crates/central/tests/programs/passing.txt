@@ -320,6 +320,7 @@ features/NegatedUnsignedShiftCount
 features/NestedArraySizeCaught
 features/NestedSwitchExpressions
 features/NestedSwitchKinds
+features/NeverMissing
 features/NeverNothing
 features/NodesInArrays
 features/NothingThere
