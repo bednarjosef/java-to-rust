@@ -1432,6 +1432,11 @@ final class ClassLowering {
         List<String> out = new ArrayList<>();
         for (Type v : m.type.getTypeArguments()) {
             Type t = found.get(v.tsym);
+            Type above = v.getUpperBound();
+            if (t == null && above != null && above.hasTag(TypeTag.CLASS) && !above.isCompound() && above.getTypeArguments().isEmpty()) {
+                // Only the method's own code names it: it can be whatever it extends.
+                t = above;
+            }
             out.add(t == null ? "\"Any\"" : type(t));
         }
         return out;
