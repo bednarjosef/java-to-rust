@@ -1412,13 +1412,7 @@ impl Tests<'_> {
                     (Type::Class(a, _), Type::Class(b, _)) => {
                         if self.u.p.extends(a, b) {
                             true
-                        } else if self
-                            .u
-                            .p
-                            .created
-                            .iter()
-                            .any(|c| self.u.p.extends(c, a) && self.u.p.extends(c, b))
-                        {
+                        } else if self.u.p.made(a).any(|c| self.u.p.extends(c, b)) {
                             false
                         } else {
                             return None;

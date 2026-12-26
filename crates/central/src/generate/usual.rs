@@ -1,9 +1,11 @@
 //! A struct with many fields that nearly every place makes with the same values in most of them has
 //! a function that gives those: `Run::new(kind, action)`, and `Run { side: -1, ..Run::new(kind, action) }`
-//! for one that differs.
+//! for one that differs. One of dozens of fields has it for what is the same in most of the places that
+//! give a field a plain value, and for the zeros: `Unit { name, speed, ..Unit::new(kind) }`.
 
 use super::edits::{Edits, at};
-use super::syntax::{parsed, still};
+use super::fields::{Structs, empty};
+use super::syntax::{parsed, still, type_name};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeMap;
@@ -15,9 +17,30 @@ const FIELDS: usize = 4;
 /// The most values that the function is given.
 const GIVEN: usize = 5;
 
+/// The most that the function of a struct of dozens of fields is given, and the fewest lines that it saves.
+const FEW: usize = 3;
+const SAVED: usize = 12;
+
 /// The program with such functions, if there is a struct for one.
 pub fn usual(text: &str) -> Option<String> {
     let file = parsed(text)?;
+    with(text, &file, &|_, fields, all| most_have(text, fields, all))
+}
+
+/// The program with such functions for the structs of dozens of fields that nothing is empty for.
+pub fn mostly(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let structs = Structs::of(&file);
+    with(text, &file, &|name, fields, all| {
+        let has = structs.able(name) || structs.has.contains(name);
+        if has { None } else { most_begin_with(text, &structs, fields, all) }
+    })
+}
+
+/// What a struct has in its fields most of the time, by its name, its fields and the places that make it.
+type Choose<'c> = &'c dyn Fn(&str, &[&syn::Field], &[&ExprStruct]) -> Option<Vec<Option<String>>>;
+
+fn with(text: &str, file: &syn::File, choose: Choose) -> Option<String> {
     let mut structs: HashMap<String, &syn::FieldsNamed> = HashMap::new();
     for i in &file.items {
         if let Item::Struct(s) = i
@@ -29,13 +52,13 @@ pub fn usual(text: &str) -> Option<String> {
         }
     }
     let mut made = Made { structs: &structs, of: None, found: BTreeMap::new() };
-    made.visit_file(&file);
+    made.visit_file(file);
     let mut edits = Edits::new(text);
     let mut places: Vec<(&ExprStruct, Vec<String>, Vec<String>, &str)> = Vec::new();
     for (name, all) in &made.found {
         let fields: Vec<&syn::Field> = structs[name].named.iter().collect();
-        let Some(usual) = most_have(text, &fields, all) else { continue };
-        let taken = names_of(&file, name);
+        let Some(usual) = choose(name, &fields, all) else { continue };
+        let taken = names_of(file, name);
         let Some(new) = ["new", "blank", "plain"].into_iter().find(|n| !taken.contains(*n)) else { continue };
         let (mut given, mut own, mut params, mut values) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (f, value) in fields.iter().zip(&usual) {
@@ -43,7 +66,7 @@ pub fn usual(text: &str) -> Option<String> {
             match value {
                 Some(value) => {
                     values.push(format!("{word}: {value}"));
-                    own.push((word, *value));
+                    own.push((word, value.as_str()));
                 }
                 None => {
                     params.push(format!("{word}: {}", &text[at(&f.ty)]));
@@ -60,8 +83,7 @@ pub fn usual(text: &str) -> Option<String> {
                 .filter(|(word, usual)| text[at(value(word))] != **usual)
                 .map(|(word, _)| word.clone())
                 .collect();
-            // What it differs in is worked out before the others then.
-            if own.len() - differs.len() >= FIELDS / 2 && differs.iter().all(|word| still(value(word))) {
+            if own.len() - differs.len() >= FIELDS / 2 && in_order(literal, &differs, &given) {
                 places.push((literal, differs, given.clone(), new));
                 changed = true;
             }
@@ -95,7 +117,8 @@ pub fn usual(text: &str) -> Option<String> {
         let path = &text[at(&literal.path)];
         let value = |word: &str| edits.rendered(&at(field(literal, word).expect("it has all fields")));
         let given: Vec<String> = given.iter().map(|w| value(w)).collect();
-        let differs: String = differs.iter().map(|w| format!("{w}: {}, ", value(w))).collect();
+        let field = |word: &String| Some(value(word)).filter(|v| v != word).map(|v| format!("{word}: {v}, "));
+        let differs: String = differs.iter().map(|w| field(w).unwrap_or_else(|| format!("{w}, "))).collect();
         let call = format!("{path}::{new}({})", given.join(", "));
         let new = if differs.is_empty() { call } else { format!("{path} {{ {differs}..{call} }}") };
         edits.instead(at(literal), new);
@@ -105,7 +128,7 @@ pub fn usual(text: &str) -> Option<String> {
 
 /// The value that most of these have in each field, or `None` for one that each has its own in; and
 /// nothing at all where the function would not be worth it.
-fn most_have<'t>(text: &'t str, fields: &[&syn::Field], all: &[&ExprStruct]) -> Option<Vec<Option<&'t str>>> {
+fn most_have(text: &str, fields: &[&syn::Field], all: &[&ExprStruct]) -> Option<Vec<Option<String>>> {
     if all.len() < PLACES {
         return None;
     }
@@ -122,12 +145,76 @@ fn most_have<'t>(text: &'t str, fields: &[&syn::Field], all: &[&ExprStruct]) -> 
         }
         let most = times.into_iter().max_by_key(|(_, n)| *n).filter(|(_, n)| n * 3 >= all.len() * 2);
         spared += most.map_or(0, |(_, n)| n);
-        usual.push(most.map(|(value, _)| value));
+        usual.push(most.map(|(value, _)| value.to_string()));
     }
     let given = usual.iter().filter(|u| u.is_none()).count();
     let common = fields.len() - given;
     let worth = given <= GIVEN && common >= FIELDS && spared > 2 * fields.len() + 2 * all.len();
     worth.then_some(usual)
+}
+
+/// The plain value that more than half of the places give a field, or the one of a thing that nothing was
+/// put into; `None` for a field that has neither. Most fields have to be of the first kind.
+fn most_begin_with(
+    text: &str,
+    structs: &Structs,
+    fields: &[&syn::Field],
+    all: &[&ExprStruct],
+) -> Option<Vec<Option<String>>> {
+    let mut usual = Vec::new();
+    let (mut spared, mut common) = (0, 0);
+    for f in fields {
+        let name = f.ident.as_ref()?.to_string();
+        let blank = structs.empty(&f.ty, 0).then(|| nothing(&f.ty));
+        let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+        for literal in all {
+            let value = field(literal, &name)?;
+            if is_plain(value) || is_constant(value) || empty(value) {
+                *times.entry(&text[at(value)]).or_default() += 1;
+            }
+        }
+        let most = times.iter().find(|(_, n)| **n * 2 > all.len()).map(|(value, _)| value.to_string());
+        common += usize::from(most.is_some());
+        let value = most.or(blank);
+        spared += value.as_ref().map_or(0, |value| times.get(&**value).copied().unwrap_or(0));
+        usual.push(value);
+    }
+    let given = usual.iter().filter(|u| u.is_none()).count();
+    let worth =
+        all.len() > 1 && given <= FEW && common * 3 >= fields.len() * 2 && spared >= fields.len() + SAVED;
+    worth.then_some(usual)
+}
+
+/// What a thing of the type is that nothing was put into.
+fn nothing(ty: &syn::Type) -> String {
+    if matches!(ty, syn::Type::Reference(_)) {
+        return "\"\"".to_string();
+    }
+    let name = type_name(ty).unwrap_or_default();
+    match name.as_str() {
+        "bool" => "false".to_string(),
+        "f32" | "f64" => "0.0".to_string(),
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "isize" | "usize" => "0".to_string(),
+        "Option" => "None".to_string(),
+        "String" | "Vec" | "VecDeque" => format!("{name}::new()"),
+        _ => "Default::default()".to_string(),
+    }
+}
+
+fn is_constant(e: &Expr) -> bool {
+    let last = |p: &syn::ExprPath| p.path.segments.last().map(|s| s.ident.to_string());
+    matches!(e, Expr::Path(p) if last(p).is_some_and(|n| n.len() > 1 && !n.contains(char::is_lowercase)))
+}
+
+/// Whether what the struct differs in can be worked out before what the function is given.
+fn in_order(literal: &ExprStruct, differs: &[String], given: &[String]) -> bool {
+    let is = |f: &&syn::FieldValue, all: &[String]| matches!(&f.member, syn::Member::Named(n) if all.iter().any(|a| n == a));
+    let moving = |f: &&syn::FieldValue| !still(&f.expr) && (is(f, differs) || is(f, given));
+    let mut late = false;
+    literal.fields.iter().filter(moving).all(|f| {
+        late |= is(&f, given);
+        !(late && is(&f, differs))
+    })
 }
 
 /// Whether the expression is the same everywhere, and makes something new each time.
@@ -230,5 +317,30 @@ mod tests {
         assert!(new.contains("fn new(kind: Kind) -> Self {"), "{new}");
         assert!(new.contains("fn a(kind: Kind) -> Run {\nRun::new(kind)\n}"), "{new}");
         assert!(new.contains("Run { side: -1, ..Run::new(kind) }"), "{new}");
+    }
+
+    #[test]
+    fn what_most_begin_with_is_said_once() {
+        let fields: Vec<String> = (0..24).map(|i| format!("n{i}: i32")).collect();
+        let zeros =
+            |but: usize| -> String { (0..24).filter(|i| *i != but).map(|i| format!("n{i}: 0, ")).collect() };
+        let text = format!(
+            "struct Unit {{ name: String, kind: Kind, owner: usize, {} }}\n\
+             fn a(name: String) -> Unit {{ Unit {{ name, kind: Kind::Tower, owner: usize::MAX, n3: 7, {} }} }}\n\
+             fn b(name: String, n: i32) -> Unit {{ Unit {{ name, kind: Kind::Troop(n), owner: usize::MAX, n5: n, {} }} }}\n",
+            fields.join(", "),
+            zeros(3),
+            zeros(5)
+        );
+        let new = mostly(&text).expect("most fields are zero");
+        assert!(new.contains("fn new(kind: Kind) -> Self {\nSelf {\nname: String::new(),\nkind,\nowner: usize::MAX,\nn0: 0,"), "{new}");
+        assert!(new.contains("{ Unit { name, n3: 7, ..Unit::new(Kind::Tower) } }"), "{new}");
+        assert!(new.contains("{ Unit { name, n5: n, ..Unit::new(Kind::Troop(n)) } }"), "{new}");
+        assert_eq!(mostly(&new), None);
+        // What is worked out after the kind can see what that did.
+        let late = text.replace("n5: n,", "n5: next(),").replace("Kind::Troop(n)", "troop()");
+        let late = mostly(&late).expect("the first of them can still take it");
+        assert!(late.contains("kind: troop(), owner: usize::MAX, n5: next(), n0: 0"), "{late}");
+        assert!(mostly(&text.replace("Kind::Troop(n)", "troop()")).is_some());
     }
 }

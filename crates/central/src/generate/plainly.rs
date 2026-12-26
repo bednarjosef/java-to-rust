@@ -7,7 +7,7 @@
 use super::edits::{At, Edits, at};
 use super::rounds::each_function;
 use super::shorter::only;
-use super::syntax::{arguments, bare, is_assignment, parsed, times};
+use super::syntax::{arguments, bare, is_assignment, parsed, times, type_name};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
 use hashbrown::HashMap;
@@ -71,6 +71,37 @@ pub fn without_gaps(text: &str) -> Option<String> {
     let any = !gaps.found.is_empty();
     gaps.found.into_iter().for_each(|gap| edits.put(gap, "\n"));
     any.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// The program with each type before what is implemented for it.
+pub fn defined_first(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let defined = |i: &syn::Item| match i {
+        syn::Item::Struct(s) => Some(s.ident.to_string()),
+        syn::Item::Enum(e) => Some(e.ident.to_string()),
+        _ => None,
+    };
+    // Each item with the comments before it.
+    let mut ends = vec![0];
+    ends.extend(file.items.iter().map(|i| at(i).end));
+    let mut order: Vec<usize> = (0..file.items.len()).collect();
+    for (i, item) in file.items.iter().enumerate() {
+        let Some(name) = defined(item) else { continue };
+        let of = |i: &usize| matches!(&file.items[*i], syn::Item::Impl(b) if type_name(&b.self_ty).is_some_and(|n| n == name));
+        let first = order.iter().position(of);
+        let own = order.iter().position(|n| *n == i)?;
+        // What stands before the first item belongs to the file.
+        if let Some(first) = first.filter(|first| *first < own && order[*first] > 0) {
+            order.remove(own);
+            order.insert(first, i);
+        }
+    }
+    if order.is_sorted() {
+        return None;
+    }
+    let mut out: String = order.iter().map(|i| &text[ends[*i]..ends[i + 1]]).collect();
+    out.push_str(&text[*ends.last()?..]);
+    Some(out)
 }
 
 struct Look<'t> {
@@ -284,6 +315,43 @@ impl Look<'_> {
         }
         let given = &self.text[at(c).start..at(&*c.body).start];
         Some(format!("{}.all({given}{})", self.at(&*m.receiver), self.holds(&c.body)?))
+    }
+
+    /// `if at == Some(0)`, for `if let Some(n) = at && n == 0`, where nothing else asks for `n`.
+    fn known(&self, cond: &Expr, body: &Block) -> Option<String> {
+        let mut all = Vec::new();
+        parts(cond, true, &mut all);
+        let mut said: Vec<&str> = all.iter().map(|e| self.at(*e)).collect();
+        for (n, part) in all.iter().enumerate() {
+            let Expr::Let(l) = part else { continue };
+            let Pat::TupleStruct(some) = &*l.pat else { continue };
+            let Some(Pat::Ident(name)) = some.elems.first().filter(|_| some.path.is_ident("Some")) else {
+                continue;
+            };
+            if name.by_ref.is_some() || times(cond.to_token_stream(), &name.ident) != 2 {
+                continue;
+            }
+            let number =
+                |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_) | syn::Lit::Char(_)));
+            let test = |e: &&Expr| match e {
+                Expr::Binary(b) if matches!(b.op, BinOp::Eq(_)) && number(&b.right) => {
+                    super::syntax::is_name(&b.left, &name.ident.to_string()).then(|| at(&*b.right))
+                }
+                _ => None,
+            };
+            let Some((m, value)) = all.iter().enumerate().skip(n + 1).find_map(|(m, e)| Some((m, test(e)?)))
+            else {
+                continue;
+            };
+            if times(body.to_token_stream(), &name.ident) > 0 {
+                continue;
+            }
+            let new = format!("{} == Some({})", self.at(&*l.expr), &self.text[value]);
+            said[n] = &new;
+            said.remove(m);
+            return Some(said.join(" && "));
+        }
+        None
     }
 
     /// `assert!(x > 0, "..")`, for `if x <= 0 { panic!("..") }`.
@@ -937,7 +1005,13 @@ impl<'a> Visit<'a> for Look<'_> {
     fn visit_expr(&mut self, e: &'a Expr) {
         let new = match e {
             Expr::Binary(b) => self.condition(e).or_else(|| self.worked_out(e)).or_else(|| self.turned(b)),
-            Expr::If(i) => self.chosen(i),
+            Expr::If(i) => match self.known(&i.cond, &i.then_branch) {
+                Some(new) => {
+                    self.found.push((at(&*i.cond), new));
+                    return;
+                }
+                None => self.chosen(i),
+            },
             Expr::MethodCall(m) => self.called(m),
             Expr::Unary(u) => self.none(u),
             Expr::Match(m) => match self.arms(m) {
@@ -1006,6 +1080,14 @@ mod tests {
     }
 
     #[test]
+    fn types_come_before_what_they_do() {
+        let text = "use std::fmt;\n\nimpl A {}\n\n/// It.\nstruct A;\n\nstruct B;\n\nimpl B {}\n";
+        let new = "use std::fmt;\n\n/// It.\nstruct A;\n\nimpl A {}\n\nstruct B;\n\nimpl B {}\n";
+        assert_eq!(super::defined_first(text).as_deref(), Some(new));
+        assert_eq!(super::defined_first(new), None);
+    }
+
+    #[test]
     fn what_is_there_is_looked_up() {
         becomes("g(rows.get(k).cloned().unwrap());", "g(rows[k].clone());");
         becomes("g(a.sizes.get(&x).copied().unwrap() + 1);", "g(a.sizes[&x] + 1);");
@@ -1031,6 +1113,17 @@ mod tests {
         becomes("g((!s || x > 1) && s);", "g(x > 1 && s);");
         becomes("g(x > 1 && (0 & 1 == 0 || y > 2));", "g(x > 1);");
         stays("g(h() || h());");
+    }
+
+    #[test]
+    fn what_is_known_inside_is_compared_as_a_whole() {
+        becomes("if let Some(n) = at && n == 0 && s {\ng(x);\n}", "if at == Some(0) && s {\ng(x);\n}");
+        becomes(
+            "if s && let Some(c) = next() && y > 1 && c == 'a' {\ng(x);\n}",
+            "if s && next() == Some('a') && y > 1 {\ng(x);\n}",
+        );
+        stays("if let Some(n) = at && n == 0 {\ng(n);\n}");
+        stays("if let Some(n) = at && n == 0 {\ng(format!(\"{n}\"));\n}");
     }
 
     #[test]

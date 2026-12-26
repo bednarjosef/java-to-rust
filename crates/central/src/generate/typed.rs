@@ -72,6 +72,11 @@ impl Types {
         self.fields.get(of)?.get(name)
     }
 
+    /// What a method of a type gives.
+    pub fn gives(&self, of: &str, method: &str) -> Option<Type> {
+        Some(plain(own(self.returns.get(&(of.to_string(), method.to_string()))?, of)))
+    }
+
     /// The structs that have such a field.
     pub fn with(&self, field: &str) -> Vec<String> {
         self.fields.iter().filter(|(_, f)| f.contains_key(field)).map(|(of, _)| of.clone()).collect()
@@ -257,6 +262,17 @@ impl<'a> Locals<'a> {
     /// The type whose function it is.
     pub fn of(&self) -> &str {
         &self.of
+    }
+
+    /// Whether the name stands for a local at the place.
+    pub fn has(&self, name: &str, place: usize) -> bool {
+        self.all.iter().any(|l| l.name == name && l.from <= place && place < l.to)
+    }
+
+    /// Where what the name stands for at a place gets the name; that of a parameter is 0.
+    pub fn begins(&self, name: &str, place: usize) -> usize {
+        let known = self.all.iter().rfind(|l| l.name == name && l.from <= place && place < l.to);
+        known.map_or(0, |l| l.from)
     }
 
     pub fn new(of: &str, sig: &'a syn::Signature, block: &'a syn::Block) -> Locals<'a> {

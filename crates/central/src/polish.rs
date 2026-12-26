@@ -3,6 +3,7 @@
 
 mod elements;
 mod functions;
+mod impls;
 mod inferred;
 mod leftover;
 mod lifetimes;
@@ -156,6 +157,8 @@ fn simpler(tools: &Tools, mut texts: Texts, seen: Option<Seen>, seen_whole: bool
     crate::passed_step("  types that rustc knows");
     let texts = lifetimes::shorter(tools, texts);
     crate::passed_step("  lifetimes that rustc knows");
+    let texts = impls::needed(tools, texts);
+    crate::passed_step("  helpers for the types that need them");
     // What came of all that can be said more simply, too.
     let Some(last) = looked(&texts, true) else { return (!seen_whole).then_some(texts) };
     let last = apart(last.changes);

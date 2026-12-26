@@ -168,6 +168,37 @@ fn there(e: &Expr) -> Option<&Expr> {
     }
 }
 
+/// `source.filter(|&id| self.is_unit(id))` for `if let Some(id) = source && self.is_unit(id) { Some(id) }
+/// else { None }`. What is not copied stays as it was, as rustc does not take it.
+fn kept_if(i: &syn::ExprIf, then: &Expr, edits: &Edits) -> Option<String> {
+    let mut first = &*i.cond;
+    while let Expr::Binary(b) = first
+        && matches!(b.op, syn::BinOp::And(_))
+    {
+        first = &b.left;
+    }
+    let Expr::Let(l) = first else { return None };
+    let Pat::TupleStruct(p) = &*l.pat else { return None };
+    let Some(Pat::Ident(name)) = p.elems.first().filter(|_| p.path.is_ident("Some")) else { return None };
+    let test = edits.rendered(&(at(first).end..at(&i.cond).end));
+    let test = test.trim_start().strip_prefix("&&")?.trim_start();
+    let whole = name.by_ref.is_none() && name.mutability.is_none() && name.subpat.is_none();
+    if !whole || !is_name(there(then)?, &name.ident.to_string()) || ends(&i.cond) || lets(&i.cond) > 1 {
+        return None;
+    }
+    (test.len() <= 2 * LINE).then(|| format!("{}.filter(|&{}| {test})", asked(&l.expr, edits), name.ident))
+}
+
+/// How many patterns a condition asks for.
+fn lets(e: &Expr) -> usize {
+    match e {
+        Expr::Let(_) => 1,
+        Expr::Binary(b) => lets(&b.left) + lets(&b.right),
+        Expr::Paren(p) => lets(&p.expr),
+        _ => 0,
+    }
+}
+
 /// A choice in one go. `after` tells that something is asked of it right away.
 fn chosen(i: &syn::ExprIf, edits: &Edits, after: bool) -> Option<String> {
     let (_, other) = i.else_branch.as_ref()?;
@@ -178,6 +209,9 @@ fn chosen(i: &syn::ExprIf, edits: &Edits, after: bool) -> Option<String> {
         return None;
     }
     let none = is_name(other, "None");
+    if let Some(new) = kept_if(i, then, edits).filter(|_| none) {
+        return Some(new);
+    }
     let Expr::Let(l) = &*i.cond else {
         let some = there(then).filter(|_| none && !has_let(&i.cond))?;
         let value = edits.rendered(&at(some));
@@ -286,20 +320,29 @@ fn has_let(e: &Expr) -> bool {
 /// Whether the expression can leave the function, or changes something in a way that has its place in
 /// a statement.
 fn leaves(e: &Expr) -> bool {
-    struct Leaves(bool);
-    impl<'a> Visit<'a> for Leaves {
+    has(e, &|e| ends_here(e) || matches!(e, Expr::Macro(m) if m.mac.path.is_ident("matches")))
+}
+
+/// The same, where a pattern is as good as any other test.
+fn ends(e: &Expr) -> bool {
+    has(e, &ends_here)
+}
+
+fn ends_here(e: &Expr) -> bool {
+    matches!(e, Expr::Try(_) | Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) | Expr::Assign(_))
+}
+
+fn has(e: &Expr, what: &dyn Fn(&Expr) -> bool) -> bool {
+    struct Has<'w>(&'w dyn Fn(&Expr) -> bool, bool);
+    impl<'a> Visit<'a> for Has<'_> {
         fn visit_expr(&mut self, e: &'a Expr) {
-            self.0 |= match e {
-                Expr::Try(_) | Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) | Expr::Assign(_) => true,
-                Expr::Macro(m) => m.mac.path.is_ident("matches"),
-                _ => false,
-            };
+            self.1 |= (self.0)(e);
             visit::visit_expr(self, e);
         }
     }
-    let mut all = Leaves(false);
+    let mut all = Has(what, false);
     all.visit_expr(e);
-    all.0
+    all.1
 }
 
 #[derive(Default)]
@@ -415,6 +458,10 @@ mod tests {
             ("!(n == 3)", "n != 3"),
             ("!(matches!(a, 1 | 2))", "!matches!(a, 1 | 2)"),
             ("if a && b { Some(c / 2) } else { None }", "(a && b).then(|| c / 2)"),
+            (
+                "if let Some(id) = source && self.is_unit(id) && id > 2 { Some(id) } else { None }",
+                "source.filter(|&id| self.is_unit(id) && id > 2)",
+            ),
             (
                 "if let Some(v) = t.list(1).as_deref() { v.to_vec() } else { Vec::new() }",
                 "t.list(1).as_deref().map(|v| v.to_vec()).unwrap_or_default()",

@@ -2518,8 +2518,12 @@ impl Gen<'_> {
                 let seen = self.p.failures.contains_key("Cast") && fate != Fate::End;
                 // It fails here if it does: the loan or the copy that follows is of the right class.
                 let mut v = self.val(inner, write);
-                if !v.null && (self.is_copy(v.ty) || seen) {
-                    if v.mode == Mode::Place && !self.is_copy(v.ty) {
+                let null = v.null;
+                if (!null || seen && !write) && (self.is_copy(v.ty) || seen) {
+                    if null && !self.is_copy(v.ty) {
+                        (v.code, v.prec) = (self.adapt_ref(&v, true), UNARY);
+                        v.mode = Mode::Ref;
+                    } else if v.mode == Mode::Place && !self.is_copy(v.ty) {
                         let sign = if write { "&mut " } else { "&" };
                         v.code = format!("{sign}{}", tight(&v.code, v.prec, UNARY));
                         v.mode = if write { Mode::Mut } else { Mode::Ref };
@@ -2537,11 +2541,13 @@ impl Gen<'_> {
                         kind: ExprKind::Local("it#cast".into()),
                     };
                     let is = self.is(&e, &to);
+                    // What is missing is of every class.
+                    let there = if null { format!("{name}.is_some() && ") } else { String::new() };
                     let test = if seen {
                         let says = format!("\"{}\"", crate::failures::OTHER_CLASS);
                         let error = self.library_error(&failure, Some(says));
                         let fails = self.raise(error, None, fate, false);
-                        format!("if {} {{ {fails} }}", not(is, true).0)
+                        format!("if {there}{} {{ {fails} }}", not(is, true).0)
                     } else {
                         self.panics = true;
                         format!("assert!({}, \"not a {}\");", is.0, self.p.classes[b].short)
@@ -2550,7 +2556,7 @@ impl Gen<'_> {
                         true => format!("{{ {test} {} }}", v.code),
                         false => format!("{{ let it = {}; {test} it }}", v.code),
                     };
-                    return Val { code, prec: BLOCK, mode, null: false, boxed: false, ty };
+                    return Val { code, prec: BLOCK, mode, null, boxed: false, ty };
                 }
                 if seen {
                     self.error("a cast inside an expression whose failure is caught");

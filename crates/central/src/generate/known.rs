@@ -14,6 +14,7 @@ pub struct Known {
     alone: OnceLock<HashSet<MethodKey>>,
     overloads: OnceLock<HashMap<(String, String), Vec<MethodKey>>>,
     makes: OnceLock<HashMap<MethodKey, Set<Thing>>>,
+    pub keys: OnceLock<super::by_equals::Keys>,
 }
 
 fn short(method: &str) -> &str {

@@ -138,6 +138,84 @@ pub fn improve(p: &mut Closed) {
     }
 }
 
+/// An enum whose constructor works out a field from what a constant is given: each constant is given
+/// the value instead.
+pub fn give(p: &mut Closed) {
+    type Given = (MethodKey, usize, Vec<ExprKind>);
+    let mut found: Vec<Given> = Vec::new();
+    for (class, c) in p.classes.iter().filter(|(_, c)| c.kind == ClassKind::Enum) {
+        let mut ctors: Vec<&String> = c.constants.iter().map(|k| &k.ctor).collect();
+        ctors.dedup();
+        for ctor in ctors {
+            let key = (class.clone(), ctor.clone());
+            let Some(m) = p.methods.get(&key) else { continue };
+            let body = m.body.as_deref().unwrap_or_default();
+            for (i, s) in body.iter().enumerate() {
+                if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
+                    && matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This))
+                    && calls(value)
+                    && !m.params.iter().any(|q| crate::specialize::assigns(body, &q.name))
+                {
+                    let each = c.constants.iter().filter(|k| k.ctor == *ctor);
+                    let values = each.map(|k| worked_out(p, m, k, value)).collect::<Option<_>>();
+                    found.extend(values.map(|v| (key.clone(), i, v)));
+                }
+            }
+        }
+    }
+    for (key, i, values) in found {
+        let m = p.methods.get_mut(&key).expect("it was found there");
+        let body = m.body.as_mut().expect("it has code");
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &mut body[i].kind else {
+            unreachable!("found above")
+        };
+        let ExprKind::Field { name, .. } = &target.kind else { unreachable!("found above") };
+        let name = format!("{name}#given{i}");
+        value.kind = ExprKind::Local(name.clone());
+        let (ty, line) = (value.ty.clone(), value.line);
+        m.params.push(Param { name, ty: ty.clone() });
+        let constants = &mut p.classes.get_mut(&key.0).expect("it was found there").constants;
+        for (k, kind) in constants.iter_mut().filter(|k| k.ctor == key.1).zip(values) {
+            p.exprs += 1;
+            k.args.push(Expr { id: p.exprs, ty: ty.clone(), line, kind });
+        }
+    }
+}
+
+/// Whether the value takes code of the program.
+fn calls(e: &Expr) -> bool {
+    let mut calls = false;
+    walk_expr(e, &mut |e| calls |= matches!(e.kind, ExprKind::Call { .. }), &mut |_| {});
+    calls
+}
+
+/// The value that the constructor works out for the constant.
+fn worked_out(p: &Closed, m: &Method, k: &Constant, value: &Expr) -> Option<ExprKind> {
+    let mut w = Work {
+        p,
+        places: HashMap::new(),
+        values: Vec::new(),
+        constants: HashMap::new(),
+        now: 0,
+        changed: false,
+        fails: false,
+        steps: STEPS / 100,
+        depth: 0,
+        failed: Vec::new(),
+    };
+    let mut frame = Frame { locals: Vec::new(), this: Value::Null };
+    for (q, a) in m.params.iter().zip(&k.args) {
+        let mut used = false;
+        walk_expr(value, &mut |e| used |= matches!(&e.kind, ExprKind::Local(n) if *n == q.name), &mut |_| {});
+        if used {
+            let known = w.expr(a, &mut frame).ok()?;
+            frame.locals.push((q.name.clone(), known));
+        }
+    }
+    let done = w.expr(value, &mut frame).ok()?;
+    if w.changed { None } else { written(&done, &value.ty) }
+}
+
 /// Whether the value is more than what is written there, and arithmetic with that.
 fn takes_work(e: &Expr) -> bool {
     let mut works = false;

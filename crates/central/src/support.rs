@@ -63,6 +63,9 @@ const PARTS: &[Part] = &[
         file!("last_index_of_from"),
     ),
     part("change_case", &["to_upper", "to_lower"], &[], file!("change_case")),
+    part("encoded", &["encoded"], &[], file!("encoded")),
+    part("decoded", &["decoded"], &[], file!("decoded")),
+    part("property", &["property"], &[], file!("property")),
     part("split_by", &["split_by"], &[], file!("split_by")),
     part("splitn_runs", &["splitn_runs"], &[], file!("splitn_runs")),
     part("take_run", &["take_run"], &[], file!("take_run")),
@@ -78,6 +81,8 @@ const PARTS: &[Part] = &[
     part("println", &["println!"], &["output"], file!("println")),
     part("eprint", &["eprint!"], &["output"], file!("eprint")),
     part("eprintln", &["eprintln!"], &["output"], file!("eprintln")),
+    part("EqualMap", &["EqualMap"], &[], file!("equal_map")),
+    part("EqualSet", &["EqualSet"], &["EqualMap"], file!("equal_set")),
     part("exit_with", &["exit_with"], &["output"], file!("exit_with")),
 ];
 
@@ -184,6 +189,8 @@ pub fn text(helpers: &BTreeSet<&'static str>, main: &str) -> Option<String> {
         ("fmt", "std::fmt"),
         ("Display", "std::fmt::Display"),
         ("Hash", "std::hash::Hash"),
+        ("IndexMap", "indexmap::IndexMap"),
+        ("RawEntryMut", "indexmap::map::raw_entry_v1::{RawEntryApiV1, RawEntryMut}"),
         ("Hasher", "std::hash::Hasher"),
         ("BuildHasherDefault", "std::hash::BuildHasherDefault"),
         ("PhantomData", "std::marker::PhantomData"),

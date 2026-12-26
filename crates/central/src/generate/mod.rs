@@ -3,11 +3,13 @@
 
 pub mod added;
 pub mod alike;
+pub mod apart;
 mod arguments;
 pub mod arms;
 pub mod attempted;
 mod bindings;
 mod body;
+mod by_equals;
 pub mod cases;
 pub mod caught;
 pub mod certain;
@@ -39,6 +41,7 @@ mod lent;
 mod library;
 mod literal;
 pub mod locks;
+pub mod lone;
 pub mod looked;
 pub mod lookups;
 mod made;
@@ -85,14 +88,18 @@ mod tables;
 pub mod tails;
 mod text;
 mod threads;
+pub mod through;
 pub mod together;
 mod tries;
 pub mod twins;
 pub mod typed;
 mod types;
 mod unchanged;
+pub mod uncopied;
 pub mod unfolded;
+pub mod units;
 pub mod unlocked;
+pub mod unused;
 pub mod usual;
 pub mod whole;
 
@@ -295,6 +302,8 @@ pub struct Gen<'a> {
     variants_known: std::cell::RefCell<HashMap<usize, HashMap<String, String>>>,
     pub failures: Arc<Failures>,
     pub errors: BTreeSet<Place>,
+    /// What comparing or hashing the objects of a family is refused for.
+    refused: HashMap<(usize, &'static str), Vec<String>>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
@@ -623,6 +632,7 @@ impl<'a> Gen<'a> {
             variants_known: std::cell::RefCell::default(),
             failures: start.failures.clone(),
             errors: BTreeSet::new(),
+            refused: HashMap::new(),
             deeper: Vec::new(),
             marks: Vec::new(),
             mark_of: HashMap::new(),
@@ -795,6 +805,11 @@ impl<'a> Gen<'a> {
     }
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
+        self.error_in(what, vec![self.method.clone()])
+    }
+
+    /// One that is gone only when all of the methods are left open.
+    pub fn error_in(&mut self, what: impl Into<String>, methods: Vec<MethodKey>) -> String {
         let place = if self.line > 0 {
             format!("{}: ", self.p.place_in(&self.method, self.line))
         } else {
@@ -802,7 +817,7 @@ impl<'a> Gen<'a> {
         };
         let what = what.into();
         let text = format!("{place}{what}");
-        self.errors.insert(Place { text, what, methods: vec![self.method.clone()], line: self.line });
+        self.errors.insert(Place { text, what, methods, line: self.line });
         "unreachable!()".to_string()
     }
 
@@ -1076,6 +1091,10 @@ impl<'a> Gen<'a> {
             Shape::Deque => format!("VecDeque<{}>", args[0]),
             Shape::Map | Shape::Set => {
                 let map = n.shape == Shape::Map;
+                if self.by_equals(t).is_some() {
+                    let name = self.equal_container(map);
+                    return format!("{name}<{}>", args.join(", "));
+                }
                 let name = match (self.map_kind(t), map) {
                     (MapKind::Tree, true) => "BTreeMap",
                     (MapKind::Tree, false) => "BTreeSet",

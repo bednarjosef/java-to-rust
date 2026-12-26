@@ -61,6 +61,16 @@ pub fn matchers(p: &mut Closed) {
     if !any {
         return;
     }
+    let mut greedy = |e: &mut Expr| {
+        if let ExprKind::Op(name, args) = &mut e.kind
+            && name == "regex.new"
+            && let ExprKind::Str(text) = &mut args[0].kind
+        {
+            give_back(text);
+        }
+    };
+    p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|e| rewrite(e, &mut greedy));
+    p.methods.values_mut().filter_map(|m| m.body.as_mut()).for_each(|b| rewrite_stmts(b, &mut greedy));
     let mut w = Patterns { texts: texts(p), ..Patterns::default() };
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     for s in &mut p.statics {
@@ -73,10 +83,23 @@ pub fn matchers(p: &mut Closed) {
     w.kinds(p);
     w.receive(p);
     let mut written = |e: &mut Expr| {
-        if matches!(&e.kind, ExprKind::Op(name, args) if name == "regex.new" && args.len() > 1)
-            && let Some(text) = w.pattern(e)
-        {
+        if !matches!(&e.kind, ExprKind::Op(name, args) if name == "regex.new" && args.len() > 1) {
+            return;
+        }
+        if let Some(text) = w.pattern(e) {
             e.kind = ExprKind::Op("regex.new".into(), vec![make(Type::Str, e.line, ExprKind::Str(text))]);
+        } else if let ExprKind::Op(_, args) = &mut e.kind
+            && let ExprKind::Int(flags) = args[1].kind
+            && let Some(marks) = flagged("", flags).filter(|_| flags & LITERAL == 0)
+        {
+            args.pop();
+            let text = args.pop().expect("the pattern");
+            let line = e.line;
+            args.push(make(
+                Type::Str,
+                line,
+                ExprKind::Concat(vec![make(Type::Str, line, ExprKind::Str(marks)), text]),
+            ));
         }
     };
     p.statics.iter_mut().filter_map(|s| s.init.as_mut()).for_each(|e| rewrite(e, &mut written));
@@ -146,9 +169,14 @@ fn needs_regex(op: &str, args: &[Expr]) -> bool {
 /// The statics that are a text which is written out.
 fn texts(p: &Closed) -> HashMap<Place, String> {
     let mut out = HashMap::new();
-    for s in p.statics.iter().filter(|s| s.is_final) {
-        if let Some(text) = s.init.as_ref().and_then(|e| text_of(&out, e)) {
-            out.insert((s.class.clone(), s.name.clone()), text);
+    // One can be made of others that come later.
+    let mut before = usize::MAX;
+    while before != out.len() {
+        before = out.len();
+        for s in p.statics.iter().filter(|s| s.is_final) {
+            if let Some(text) = s.init.as_ref().and_then(|e| text_of(&out, e)) {
+                out.insert((s.class.clone(), s.name.clone()), text);
+            }
         }
     }
     out
@@ -211,6 +239,7 @@ fn replaced_by(e: Expr) -> Expr {
 fn text_of(known: &HashMap<Place, String>, e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Str(s) => Some(s.clone()),
+        ExprKind::Char(c) => char::from_u32(*c).map(String::from),
         ExprKind::Static { class, name } => known.get(&(class.clone(), name.clone())).cloned(),
         ExprKind::Concat(parts) => parts.iter().map(|x| text_of(known, x)).collect(),
         _ => None,
@@ -1432,9 +1461,24 @@ fn second(name: &str, how: How) -> String {
     format!("{name}{}", if how == How::Whole { "_WHOLE" } else { "_START" })
 }
 
+/// What takes all that it can and gives nothing back, `x*+`, is like any other at the end of a
+/// pattern, where nothing asks for some of it.
+fn give_back(text: &mut String) {
+    let loops = text.strip_suffix('+').filter(|t| {
+        let before = t.trim_end_matches(['*', '+', '?', '}']);
+        let marks = before.len() - before.trim_end_matches('\\').len();
+        marks % 2 == 0 && t.ends_with(['*', '+', '?', '}'])
+    });
+    if loops.is_some() {
+        text.pop();
+    }
+}
+
+/// The option for a text that has no pattern in it.
+const LITERAL: i64 = 16;
+
 /// The pattern with what its flags say written in front of it.
 fn flagged(text: &str, flags: i64) -> Option<String> {
-    const LITERAL: i64 = 16;
     if flags & !(2 | 4 | 8 | 32 | 64 | LITERAL) != 0 {
         return None;
     }
@@ -1483,5 +1527,16 @@ mod tests {
         assert_eq!(ended("(?i)a|b", How::Start), "(?i)^(?:a|b)");
         assert_eq!(ended("^x$", How::Whole), "^x$");
         assert_eq!(ended("(a|b)", How::Whole), "^(a|b)$");
+    }
+
+    #[test]
+    fn a_loop_at_the_end_gives_nothing_back_anyway() {
+        for (text, plain) in
+            [("(?:a|%b)*+", "(?:a|%b)*"), ("a++", "a+"), ("a{2}+", "a{2}"), ("a\\*+", "a\\*+"), ("a+", "a+")]
+        {
+            let mut said = text.to_string();
+            give_back(&mut said);
+            assert_eq!(said, plain);
+        }
     }
 }

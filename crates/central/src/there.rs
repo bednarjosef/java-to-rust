@@ -25,6 +25,9 @@ pub struct There {
     pub demanded: HashSet<(MethodKey, usize)>,
     /// The same for locals: they get a value that has to be there.
     pub locals: HashSet<(MethodKey, String)>,
+    /// The names of elements that a loop reads through each time: a list in which one is missing fails
+    /// there.
+    pub walked: HashSet<(MethodKey, String)>,
     /// The same for values that a local gets which is assigned again.
     pub turns: HashSet<ExprId>,
     /// Fields and variables for which it does as well to be empty at first.
@@ -33,15 +36,29 @@ pub struct There {
 
 type FieldKey = Place;
 
+/// How often it is looked for more that is there because of what was found.
+const ROUNDS: usize = 12;
+
 pub fn find(p: &Closed) -> There {
     let caught = crate::tidy::caught(p);
     let effects = Effects::new(p, &caught);
     let mut out = There::default();
     let mut found = Vec::new();
-    let gives = gives::Gives::find(p);
-    for m in p.methods.values() {
-        let mut w = Walker { p, effects: &effects, gives: &gives, known: Vec::new(), out: &mut out };
-        w.stmts(m.body.as_deref().unwrap_or_default());
+    // What a method gives can be there because of what another one gives.
+    let mut known = usize::MAX;
+    for _ in 0..ROUNDS {
+        let gives = gives::Gives::find(p, &out.values);
+        if gives.count() == known {
+            break;
+        }
+        known = gives.count();
+        let mut more = There::default();
+        for m in p.methods.values() {
+            let mut w = Walker { p, effects: &effects, gives: &gives, known: Vec::new(), out: &mut more };
+            w.stmts(m.body.as_deref().unwrap_or_default());
+        }
+        drop(gives);
+        out = more;
     }
     out.demanded = demanded(p, &effects);
     if !caught.contains("Null") {
@@ -53,7 +70,21 @@ pub fn find(p: &Closed) -> There {
             if sees.missing {
                 continue;
             }
-            let demand = Demand { p, effects: &effects, name: "", known: &out.demanded, late: true, sees };
+            let demand = Demand::new(p, &effects, &out.demanded, sees);
+            let mut needed = Vec::new();
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    if let Some((key, name, make)) = made_for(e)
+                        && let ExprKind::Lambda { body, .. } = &make.kind
+                        && demand.of(name).fails_without(body)
+                    {
+                        needed.push(key);
+                    }
+                },
+                &mut |_| {},
+            );
+            needed.into_iter().for_each(|key| sides(key, &mut out.turns));
             for e in turns::read_at_once(&demand, m).0 {
                 sides(e, &mut out.turns);
             }
@@ -65,10 +96,18 @@ pub fn find(p: &Closed) -> There {
                         && !matches!(e.kind, ExprKind::Null)
                         && !crate::specialize::assigns(&body[i + 1..], name)
                         && !tests(&body[i + 1..], name)
-                        && (Demand { name, ..demand }).fails_without(&body[i + 1..])
+                        && demand.of(name).fails_without(&body[i + 1..])
                     {
                         out.locals.insert((k.clone(), name.clone()));
                         sides(e, &mut out.turns);
+                    }
+                    if let StmtKind::Each { name, ty, body, .. } = &s.kind
+                        && !ty.is_prim()
+                        && !crate::specialize::assigns(body, name)
+                        && !tests(body, name)
+                        && demand.of(name).fails_without(body)
+                    {
+                        out.walked.insert((k.clone(), name.clone()));
                     }
                     // `root = queue.poll(); root.assign(..)`: a field that is read through at once.
                     if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
@@ -194,6 +233,8 @@ struct Effects {
     finds: HashSet<(MethodKey, usize)>,
     /// Whether some map can have a value for the key that is none.
     null_keys: bool,
+    /// The sets that a program puts something into at one place only.
+    guards: HashSet<FieldKey>,
 }
 
 /// The failures that something catches.
@@ -293,8 +334,19 @@ impl Effects {
         }
         let finds = HashSet::new();
         let calls = known;
-        let mut out =
-            Effects { calls, assigns, unseen, loud, ends, functions_end, handled, sees, finds, null_keys };
+        let mut out = Effects {
+            calls,
+            assigns,
+            unseen,
+            loud,
+            ends,
+            functions_end,
+            handled,
+            sees,
+            finds,
+            null_keys,
+            guards: guards(p),
+        };
         while !null_keys && out.finds_more(p) {}
         out
     }
@@ -310,14 +362,7 @@ impl Effects {
             let mut returns = false;
             walk(before, &mut |_| {}, &mut |s| returns |= matches!(s.kind, StmtKind::Return(_)));
             for (i, param) in m.params.iter().enumerate() {
-                let d = Demand {
-                    p,
-                    effects: self,
-                    name: &param.name,
-                    known: &known,
-                    late: true,
-                    sees: &self.handled,
-                };
+                let d = Demand::new(p, self, &known, &self.handled).of(&param.name);
                 if !returns
                     && !param.ty.is_prim()
                     && !matches!(e.kind, ExprKind::Local(_))
@@ -357,6 +402,52 @@ impl Effects {
     }
 }
 
+/// The fields with a set that only one place puts something into, and that nothing but operations on
+/// it knows.
+fn guards(p: &Closed) -> HashSet<FieldKey> {
+    let mut adds: HashMap<FieldKey, usize> = HashMap::new();
+    let mut known: HashSet<FieldKey> = HashSet::new();
+    let field = |e: &Expr| match &e.kind {
+        ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+            matches!(e.ty, Type::Set(_)).then(|| (class.clone(), name.clone()))
+        }
+        _ => None,
+    };
+    let mut look = |e: &Expr| {
+        let own: Option<&Expr> = match &e.kind {
+            ExprKind::Op(op, args)
+                if ["set.add", "set.remove", "has", "len", "is_empty"].contains(&&**op) =>
+            {
+                if op == "set.add" {
+                    field(&args[0]).into_iter().for_each(|f| *adds.entry(f).or_default() += 1);
+                }
+                args.first()
+            }
+            ExprKind::Assign { target, value } if matches!(&value.kind, ExprKind::Op(op, _) if op.starts_with("set.new")) => {
+                Some(target)
+            }
+            _ => None,
+        };
+        children(
+            e,
+            &mut |x| {
+                if !own.is_some_and(|own| std::ptr::eq(own, x)) {
+                    known.extend(field(x));
+                }
+            },
+            &mut |_| {},
+        );
+    };
+    let mut kept = Vec::new();
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |s| {
+            stmt_children(s, &mut |x| kept.extend(field(x)), &mut |_| {});
+        });
+    }
+    known.extend(kept);
+    adds.into_iter().filter(|(name, n)| *n == 1 && !known.contains(name)).map(|(name, _)| name).collect()
+}
+
 /// Whether the program runs the method without a call that says so.
 fn is_unseen(k: &MethodKey) -> bool {
     matches!(k.1.split('/').next(), Some("toString" | "equals" | "hashCode" | "compareTo" | "compare"))
@@ -375,13 +466,18 @@ fn handled(p: &Closed, known: &Calls) -> (BTreeSet<String>, HashMap<MethodKey, B
     for (k, m) in &p.methods {
         let body = m.body.as_deref().unwrap_or_default();
         around.entry(k.clone()).or_default();
+        // What a map makes for a key runs where it is asked for.
+        let mut at_once: Vec<&Expr> = Vec::new();
+        walk(body, &mut |e| at_once.extend(made_for(e).map(|m| m.2)), &mut |_| {});
         if is_unseen(k) {
             anywhere.insert(k.clone());
         }
         let mut look = |e: &Expr| {
             let to = known.of(p, e);
             to.iter().for_each(|t| _ = callers.entry(t.clone()).or_default().insert(k.clone()));
-            if let ExprKind::Lambda { body, .. } = &e.kind {
+            if let ExprKind::Lambda { body, .. } = &e.kind
+                && !at_once.iter().any(|a| std::ptr::eq(*a, e))
+            {
                 within.push((k.clone(), None));
                 walk(body, &mut |e| anywhere.extend(known.of(p, e).iter().cloned()), &mut |_| {});
             }
@@ -418,8 +514,10 @@ fn handled(p: &Closed, known: &Calls) -> (BTreeSet<String>, HashMap<MethodKey, B
 /// Whether the statement ends in a failure that something in the program can catch.
 fn throws(p: &Closed, s: &Stmt, handled: &BTreeSet<String>) -> bool {
     let StmtKind::Throw(e) = &s.kind else { return false };
+    // One that is made here is of that very class.
+    let exact = matches!(e.kind, ExprKind::New { .. });
     match &e.ty {
-        Type::Class(c, _) => handled.iter().any(|k| p.extends(c, k) || p.extends(k, c)),
+        Type::Class(c, _) => handled.iter().any(|k| p.extends(c, k) || !exact && p.extends(k, c)),
         _ => !handled.is_empty(),
     }
 }
@@ -457,7 +555,7 @@ pub fn targets(p: &Closed, e: &Expr) -> Vec<MethodKey> {
             vec![(owner, method.clone())]
         }
         ExprKind::Call { class, method, .. } => {
-            p.targets(class, method).into_iter().map(|(_, o)| (o, method.clone())).collect()
+            p.owners(class, method).into_iter().map(|o| (o.to_string(), method.clone())).collect()
         }
         ExprKind::New { ctor, .. } => match &e.ty {
             Type::Class(c, _) => vec![(c.clone(), ctor.clone())],
@@ -990,7 +1088,7 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
             if sees.missing {
                 continue;
             }
-            let d = Demand { p, effects, name: "", known: &out, late: true, sees };
+            let d = Demand::new(p, effects, &out, sees);
             let again = turns::read_at_once(&d, m).1;
             for (i, param) in m.params.iter().enumerate() {
                 if param.ty.is_prim() || again.contains(&i) {
@@ -1000,19 +1098,22 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
                 if crate::specialize::assigns(body, &param.name) {
                     continue;
                 }
-                let d = Demand { name: &param.name, ..d };
+                let d = d.of(&param.name);
                 if d.fails_without(body) {
                     found.insert((k.clone(), i));
                 }
             }
         }
         // One that overrides another is called in its place.
-        for (k, _) in
+        for (k, m) in
             p.methods.iter().filter(|(_, m)| !matches!(m.kind, MethodKind::Ctor | MethodKind::Static))
         {
-            for (class, _) in p.classes.iter().filter(|(c, _)| p.extends(&k.0, c)) {
+            if !(0..m.params.len()).any(|i| found.contains(&(k.clone(), i))) {
+                continue;
+            }
+            for class in p.all_supers(&k.0) {
                 let all: Vec<MethodKey> =
-                    p.targets(class, &k.1).into_iter().map(|(_, o)| (o, k.1.clone())).collect();
+                    p.owners(class, &k.1).into_iter().map(|o| (o.to_string(), k.1.clone())).collect();
                 if !all.contains(k) {
                     continue;
                 }
@@ -1027,6 +1128,20 @@ fn demanded(p: &Closed, effects: &Effects) -> HashSet<(MethodKey, usize)> {
             return out;
         }
         out = found;
+    }
+}
+
+/// The key of what a map makes and keeps where it has nothing for the key; the name that what makes
+/// it has for the key; and that function.
+fn made_for(e: &Expr) -> Option<(&Expr, &str, &Expr)> {
+    match &e.kind {
+        ExprKind::Op(op, args) if op == "map.compute_if_absent" => match &args[2].kind {
+            ExprKind::Lambda { params, .. } if !args[1].ty.is_prim() => {
+                Some((&args[1], params.first()?.name.as_str(), &args[2]))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1133,9 +1248,58 @@ struct Demand<'a> {
     /// to fail after that.
     late: bool,
     sees: &'a Sees,
+    /// The locals that have no value either if there is none under the name.
+    more: Option<&'a Lacking<'a>>,
 }
 
-impl Demand<'_> {
+/// Names of locals, one after the other.
+struct Lacking<'a> {
+    name: &'a str,
+    next: Option<&'a Lacking<'a>>,
+}
+
+impl<'a> Demand<'a> {
+    fn new(
+        p: &'a Closed,
+        effects: &'a Effects,
+        known: &'a HashSet<(MethodKey, usize)>,
+        sees: &'a Sees,
+    ) -> Demand<'a> {
+        Demand { p, effects, name: "", known, late: true, sees, more: None }
+    }
+
+    /// The same about another name.
+    fn of<'b>(&self, name: &'b str) -> Demand<'b>
+    where
+        'a: 'b,
+    {
+        Demand { name, more: None, ..*self }
+    }
+
+    /// What the condition is if there is no value under the name, where that is certain. The question
+    /// whether that very value is there is left alone: what the program says to it is worth keeping.
+    fn truth(&self, c: &Expr) -> Option<bool> {
+        match &c.kind {
+            ExprKind::Binary { op: op @ (BinOp::Eq | BinOp::Ne), l, r } => {
+                let missing = |e: &Expr| matches!(e.kind, ExprKind::Null);
+                let lacks = |e: &Expr| !self.is(e) && self.lacks(e);
+                (missing(r) && lacks(l) || missing(l) && lacks(r)).then_some(*op == BinOp::Eq)
+            }
+            // As for `map.get`, no map has anything for it.
+            ExprKind::Op(op, args) if op == "map.has" && !self.effects.null_keys => {
+                self.lacks(&args[1]).then_some(false)
+            }
+            // Whoever put it into the set before would have failed after that.
+            ExprKind::Op(op, args) if op == "set.add" => {
+                let guards = place(&args[0])
+                    .and_then(|set| set.fields.last().map(|f| self.effects.guards.contains(f)))
+                    .unwrap_or(false);
+                (guards && self.lacks(&args[1])).then_some(true)
+            }
+            _ => None,
+        }
+    }
+
     fn is(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Local(n) => n == self.name,
@@ -1149,6 +1313,9 @@ impl Demand<'_> {
     fn lacks(&self, e: &Expr) -> bool {
         match &e.kind {
             _ if self.is(e) => true,
+            ExprKind::Local(n) => {
+                std::iter::successors(self.more, |l| l.next).any(|lacking| lacking.name == n)
+            }
             ExprKind::Cast(inner) => self.lacks(inner),
             ExprKind::Op(op, args) => {
                 op == "map.get" && !self.effects.null_keys && args.get(1).is_some_and(|key| self.lacks(key))
@@ -1239,9 +1406,8 @@ impl Demand<'_> {
                     ExprKind::Field { obj: on, .. } | ExprKind::Index { array: on, .. } if self.lacks(on));
                 then(self.all(&parts), &|| read(through))
             }
-            ExprKind::Is { e, .. } => {
-                then(self.expr(e), &|| if self.is(e) { First::Other } else { First::Nothing })
-            }
+            // `None` is of no class, which nobody sees.
+            ExprKind::Is { e, .. } => self.expr(e),
             ExprKind::Call { recv, args, .. } => {
                 let parts: Vec<&Expr> = recv.iter().map(|r| &**r).chain(args).collect();
                 then(self.all(&parts), &|| {
@@ -1277,7 +1443,14 @@ impl Demand<'_> {
                 }
             }),
             ExprKind::Op(op, args) => then(self.all(&args.iter().collect::<Vec<_>>()), &|| {
-                if args.first().is_some_and(|a| self.lacks(a)) && reads_through(op) {
+                let made = made_for(e).filter(|_| self.late && !self.effects.null_keys);
+                let fails = |name, make: &Expr| match &make.kind {
+                    ExprKind::Lambda { body, .. } => self.of(name).fails_without(body),
+                    _ => false,
+                };
+                if args.first().is_some_and(|a| self.lacks(a)) && reads_through(op)
+                    || made.is_some_and(|(key, name, make)| self.lacks(key) && fails(name, make))
+                {
                     First::Reads
                 } else if self.is_loud(op) || self.late && self.shown_missing(e) {
                     First::Other

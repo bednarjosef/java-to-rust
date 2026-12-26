@@ -624,6 +624,17 @@ fn put(p: &mut Closed, known: &Known) -> bool {
             ExprKind::Assign { value, .. } => gone(value),
             _ => {}
         });
+        // Nothing is what a field that is always 0 adds to something.
+        rewrite_stmts(body, &mut |e| {
+            let ExprKind::Binary { op: BinOp::Add, l, r } = &mut e.kind else { return };
+            for e in [l, r] {
+                if let Some(v) = known(e).filter(|v| matches!(v.kind, ExprKind::Int(0)))
+                    && matches!(e.kind, ExprKind::Field { .. })
+                {
+                    set(e, &v);
+                }
+            }
+        });
         rewrite_stmts(body, &mut |e| {
             if let Some(v) = known(e).filter(|v| speaks(v) && !matches!(v.kind, ExprKind::Null))
                 && !written.contains(&e.id)
