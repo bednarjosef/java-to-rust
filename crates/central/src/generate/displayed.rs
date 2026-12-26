@@ -46,7 +46,7 @@ impl Errors<'_> {
             if i.self_ty.to_token_stream().to_string() != "Error" {
                 continue;
             }
-            let functions = i.items.iter().filter_map(|f| match f {
+            let mut functions = i.items.iter().filter_map(|f| match f {
                 syn::ImplItem::Fn(f) => Some(f),
                 _ => None,
             });
@@ -56,7 +56,7 @@ impl Errors<'_> {
                     out.end = at(i).end;
                 }
                 Some((_, of, _)) if of.segments.last().is_some_and(|s| s.ident == "Display") => {
-                    out.fmt = functions.last();
+                    out.fmt = functions.next_back();
                 }
                 _ => {}
             }
