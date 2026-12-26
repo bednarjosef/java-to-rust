@@ -41,6 +41,12 @@ public final class CharacterMethods {
         return 0x10000 + (high - 0xd800 << 10) + low - 0xdc00;
     }
 
+    /** Writes the character into {@code to}. How many places it takes there: one, whichever it is. */
+    public static int toChars(int code, char[] to, int at) {
+        to[at] = Character.toChars(code)[0];
+        return 1;
+    }
+
     public static boolean isJavaIdentifierStart(char c) {
         return Character.isLetter(c) || c == '$' || c == '_' || c >= 0xa2 && c <= 0xa5 || c == 0x203f || c == 0x2040 || c >= 0x20a0 && c <= 0x20c1;
     }

@@ -19,7 +19,8 @@ public class CharsetEncoder {
         this.last = switch (charset.name()) {
             case "UTF-8" -> Character.MAX_CODE_POINT;
             case "ISO-8859-1" -> 0xff;
-            default -> 0x7f;
+            case "US-ASCII" -> 0x7f;
+            default -> throw new UnsupportedOperationException("an encoder for " + charset);
         };
     }
 

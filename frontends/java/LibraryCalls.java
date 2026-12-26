@@ -21,6 +21,8 @@ final class LibraryCalls {
             case "regionMatches" -> on != null && steady(on) && given.subList(given.size() - 4, given.size()).stream().allMatch(LibraryCalls::steady);
             case "isValidCodePoint" -> steady(given.getFirst());
             case "setAll" -> filled(given);
+            case "forName", "isSupported" -> method.owner.getQualifiedName().contentEquals("java.nio.charset.Charset")
+                    && given.getFirst().type.constValue() != null;
             default -> false;
         };
     }

@@ -560,6 +560,7 @@ whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/AddedLists
 whole-program/AddedUnlessThere
+whole-program/AddressesResolved
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver
@@ -640,6 +641,7 @@ whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
 whole-program/EmptyRows
+whole-program/EncodingsNamed
 whole-program/EndOfText
 whole-program/EndsNamed
 whole-program/EntryKeyReferences
@@ -978,6 +980,7 @@ whole-program/WalkedOn
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WhatAllKindsHave
+whole-program/WhereItWas
 whole-program/WholeObjectParameterNamedObj
 whole-program/WidenedOnTheWay
 whole-program/WithOneThingChanged
