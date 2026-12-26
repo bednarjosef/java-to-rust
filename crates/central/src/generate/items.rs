@@ -94,6 +94,9 @@ fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(St
 /// How many lines a class's part of a dispatch can have without a mark of its own.
 const SHORT_ARM: usize = 4;
 
+/// More kinds than a pattern lists where what they have in common is asked for by its name.
+const MANY_KINDS: usize = 5;
+
 /// How many statements the short arms of a function have at most together.
 const MUCH: usize = 40;
 
@@ -1129,10 +1132,20 @@ impl Gen<'_> {
             .filter(|(key, body)| !alone(self, key, body))
             .collect();
         let loan = self.mark_for(&here);
+        // What most kinds do alike asks for a field by its name: a pattern would list them all.
+        let most_kinds = owners
+            .iter()
+            .filter(|(_, classes)| {
+                all && call && loan != "&mut " && family.form == Form::Enum && classes.len() > MANY_KINDS
+            })
+            .max_by_key(|(_, classes)| classes.len())
+            .map(|(owner, _)| owner);
+        let mut others = None;
         for (owner, classes) in owners {
             let key = (owner.clone(), method.to_string());
             let m = &self.p.methods[&key];
             let body = m.body.clone().unwrap_or_default();
+            let of_most = most_kinds == Some(owner) && self.reads_kind(&body);
             let mut pattern = self.pattern_of(classes);
             if alone(self, &key, &body) {
                 self.want(Wanted::Method(key.clone()));
@@ -1156,9 +1169,11 @@ impl Gen<'_> {
             for n in names {
                 self.names_used.insert(n.clone());
             }
-            let fields = self.bind_fields(owner, loan);
+            let fields = if of_most { Vec::new() } else { self.bind_fields(owner, loan) };
             let mut code = self.body_text(&body);
-            if family.form == Form::Enum || !fields.is_empty() {
+            if of_most {
+                pattern = "_".into();
+            } else if family.form == Form::Enum || !fields.is_empty() {
                 let parts = self.fields_bound(&fields, &code);
                 let more: Vec<String> = lent(&parts).into_iter().filter(|f| !bound.contains(f)).collect();
                 bound.extend(more);
@@ -1176,7 +1191,11 @@ impl Gen<'_> {
             } else {
                 code = format!("{{\n{code}}}");
             }
-            arms.push((pattern, code));
+            if of_most {
+                others = Some((pattern, code));
+            } else {
+                arms.push((pattern, code));
+            }
         }
         if !all && matches!(method, "equals/1" | "hashCode/0") {
             // Every object has the method.
@@ -1211,6 +1230,7 @@ impl Gen<'_> {
                 _ => shared.push((p, c)),
             }
         }
+        shared.extend(others);
         if let [(p, code)] = &shared[..]
             && !p.replace("{ .. }", "").contains('{')
         {

@@ -897,6 +897,22 @@ fn tests_there(f: &Expr) -> bool {
     matches!(&of.kind, ExprKind::Local(n) if *n == params[0].name)
 }
 
+/// The `b` of `a - a / b * b`, where `r` is what is taken away.
+fn rest_of<'a>(a: &Expr, r: &'a Expr) -> Option<&'a Expr> {
+    let ExprKind::Binary { op: BinOp::Mul, l: times, r: by } = &r.kind else { return None };
+    let of = |quotient: &Expr, by: &Expr| {
+        matches!(&quotient.kind, ExprKind::Binary { op: BinOp::Div, l, r }
+            if crate::fill::same(l, a) && crate::fill::same(r, by) && quotient.ty == a.ty)
+    };
+    if of(times, by) {
+        Some(by)
+    } else if of(by, times) {
+        Some(times)
+    } else {
+        None
+    }
+}
+
 fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
@@ -940,6 +956,11 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
         ExprKind::Op(name, args) if name == "str.is_empty" && matches!(args[0].kind, ExprKind::Str(_)) => {
             let ExprKind::Str(text) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Bool(text.is_empty()))
+        }
+        // `a - a / b * b` is what is left of the division.
+        ExprKind::Binary { op: BinOp::Sub, l, r } if e.ty.is_int() && rest_of(l, r).is_some() => {
+            let by = rest_of(l, r).expect("asked for").clone();
+            Some(ExprKind::Binary { op: BinOp::Rem, l: Box::new(take(l)), r: Box::new(by) })
         }
         // The size of an array that is written out.
         ExprKind::Op(name, args)

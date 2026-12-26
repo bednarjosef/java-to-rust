@@ -47,13 +47,13 @@ pub fn elements(text: &str, refused: &HashSet<String>) -> Option<String> {
 
 /// What the functions of the program change of what they are given, by their names.
 #[derive(Default)]
-struct Takes {
+pub struct Takes {
     receivers: HashMap<String, bool>,
     arguments: HashMap<String, Vec<bool>>,
 }
 
 impl Takes {
-    fn add(&mut self, sig: &syn::Signature) {
+    pub fn add(&mut self, sig: &syn::Signature) {
         let name = sig.ident.to_string();
         let mut arguments = Vec::new();
         for input in &sig.inputs {
@@ -83,7 +83,7 @@ impl Takes {
 }
 
 /// What is used of what a function is given.
-enum What {
+pub enum What {
     /// An element of the list: what it is found by, and the loan of it, if it is one.
     Element {
         list: String,
@@ -99,20 +99,20 @@ enum What {
 
 /// Where a loan is, and whether a function is given it.
 #[derive(Clone)]
-struct Lent {
+pub struct Lent {
     at: At,
     given: bool,
 }
 
 /// Where that is, on what, and whether it is changed.
-struct Need {
-    at: At,
-    root: String,
+pub struct Need {
+    pub at: At,
+    pub root: String,
     what: What,
-    writes: bool,
+    pub writes: bool,
 }
 
-struct Needs<'a> {
+pub struct Needs<'a> {
     takes: &'a Takes,
     paths: &'a HashMap<(usize, usize), &'a Path>,
     /// Inside of a closure, which can run at another time.
@@ -128,6 +128,13 @@ fn part_of(e: &Expr) -> Option<(String, String)> {
 }
 
 impl Needs<'_> {
+    /// What the block uses, where no element of a list matters.
+    pub fn of(takes: &Takes, block: &Block) -> Vec<Need> {
+        let mut needs = Needs { takes, paths: &HashMap::new(), later: false, found: Vec::new() };
+        needs.visit_block(block);
+        needs.found
+    }
+
     fn add(&mut self, at: At, root: String, what: What, writes: bool) {
         self.found.push(Need { at, root, what, writes });
     }
@@ -241,7 +248,7 @@ struct Loan<'a> {
 }
 
 /// The part of a statement that comes before the blocks in it, whatever happens then.
-fn head(s: &Stmt) -> Option<At> {
+pub fn head(s: &Stmt) -> Option<At> {
     let of = |e: &Expr| {
         Some(match e {
             Expr::If(i) => at(&*i.cond),
@@ -366,10 +373,14 @@ fn names(known: &Known, path: &Path, of: &str) -> Vec<String> {
 }
 
 /// Where each name is read, or given.
-struct Reads(HashMap<String, Vec<usize>>);
+pub struct Reads(HashMap<String, Vec<usize>>);
 
 impl Reads {
-    fn of(block: &Block) -> Reads {
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    pub fn of(block: &Block) -> Reads {
         let mut reads = Reads(HashMap::new());
         reads.code(block.to_token_stream(), false);
         reads

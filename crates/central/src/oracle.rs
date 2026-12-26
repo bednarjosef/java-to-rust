@@ -10,7 +10,7 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, lookups, maker, methods,
-    named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    named, outright, parted, root, shorter, stacks, steady, syntax, tails, twins, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -260,6 +260,7 @@ pub fn settle(
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
+    let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
     let flat: Step = &|main, support| Some((flat::flat(main)?, support));
@@ -276,6 +277,7 @@ pub fn settle(
         steady,
         guards,
         elements,
+        lent,
         cases,
         flat,
         direct,
@@ -981,7 +983,8 @@ impl Oracle<'_> {
         let main = without_marks(&main);
         let alike: Step = &|main, support| Some((alike::merged(main)?, support));
         let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
-        let (main, support) = self.stepped(main, support, &[alike, quick])?;
+        let twins: Step = &|main, support| Some((twins::merged(main)?, support));
+        let (main, support) = self.stepped(main, support, &[alike, twins, quick])?;
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");

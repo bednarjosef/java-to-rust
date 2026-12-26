@@ -6,6 +6,7 @@
 //! changes counts too, and what those that it calls change.
 
 mod elements;
+mod lent;
 
 use super::arms::Functions;
 use super::certain::copied;
@@ -19,6 +20,7 @@ use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
 
 pub use elements::elements;
+pub use lent::lent;
 
 /// Library methods that change what they are called on.
 const CHANGING: [&str; 34] = [

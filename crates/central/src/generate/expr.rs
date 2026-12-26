@@ -2150,6 +2150,12 @@ impl Gen<'_> {
             }
             if matches!(op, BinOp::Div | BinOp::Rem)
                 && !matches!(r.kind, ExprKind::Int(n) if n != -1)
+                && self
+                    .p
+                    .methods
+                    .get(&self.method)
+                    .and_then(|m| m.body.as_deref())
+                    .is_none_or(names_the_least)
                 && !self.natural(r)
                 && !self.natural(l)
             {
@@ -4276,6 +4282,14 @@ fn listed(e: &Expr) -> &[Expr] {
         }
         items => items.unwrap_or_default(),
     }
+}
+
+/// Whether the code names the least number there is, the only one that has no opposite.
+fn names_the_least(body: &[Stmt]) -> bool {
+    let mut found = false;
+    let least = |n: i64| n == i64::from(i32::MIN) || n == i64::MIN;
+    walk(body, &mut |e| found |= matches!(e.kind, ExprKind::Int(n) if least(n)), &mut |_| {});
+    found
 }
 
 /// The loan of a new list that nobody else has: `&[1, 2]` for `&vec![1, 2]`.

@@ -61,6 +61,7 @@ pub mod tails;
 mod text;
 pub mod together;
 mod tries;
+pub mod twins;
 pub mod typed;
 mod types;
 mod unchanged;
