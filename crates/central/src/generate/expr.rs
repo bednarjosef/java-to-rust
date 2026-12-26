@@ -644,6 +644,7 @@ impl Gen<'_> {
                     let key = (self.group.clone(), i.to_string());
                     self.d.changed |= self.d.mutable_params.insert(key);
                 }
+                None if let Some(given) = l.given => self.d.changed |= self.d.mutable_given.insert(given),
                 None => self.d.changed |= self.d.exclusive_locals.insert(key),
             },
             // What an `Option` holds is lent again from a place that can change.

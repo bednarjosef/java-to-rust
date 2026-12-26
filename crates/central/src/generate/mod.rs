@@ -136,6 +136,8 @@ pub struct Local {
     pub fields: Option<HashMap<String, Local>>,
     /// The parameter it is.
     pub param: Option<usize>,
+    /// The parameter it is of a function that is a value, with the kind of that.
+    pub given: Option<(u32, usize)>,
     /// A parameter that its callers give away.
     pub owned: bool,
     /// It is a `usize`.
@@ -172,6 +174,7 @@ impl Local {
             parts: Vec::new(),
             fields: None,
             param: None,
+            given: None,
             owned: false,
             size: false,
             natural: false,
@@ -1018,7 +1021,10 @@ impl<'a> Gen<'a> {
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
-        let params: Vec<String> = params.iter().map(|p| self.param_ty(*p, false)).collect();
+        let node = self.f.root(t.node);
+        let changed = |i| self.d.mutable_given.contains(&(node, i));
+        let changed: Vec<bool> = (0..params.len()).map(changed).collect();
+        let params: Vec<String> = params.iter().zip(changed).map(|(p, c)| self.param_ty(*p, c)).collect();
         let nothing = *self.f.shape(*ret) == Shape::Void;
         let ret = if nothing { "()".to_string() } else { self.ty(*ret) };
         let ret = if self.function_fails(self.f.root(t.node)) {

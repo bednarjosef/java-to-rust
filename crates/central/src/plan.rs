@@ -120,6 +120,8 @@ pub struct Decisions {
     pub repairs: HashSet<Repair>,
     pub owned_params: HashSet<(MethodKey, String)>,
     pub mutable_params: HashSet<(MethodKey, String)>,
+    /// The parameters of the function values of a kind that these change.
+    pub mutable_given: HashSet<(u32, usize)>,
     pub mutable_self: HashSet<MethodKey>,
     pub mutable_locals: HashSet<(MethodKey, String)>,
     /// Locals that lend something to change it.
@@ -205,7 +207,7 @@ impl Decisions {
         let sets = [
             ("repairs", self.repairs.len()),
             ("owned", self.owned_params.len()),
-            ("mut params", self.mutable_params.len()),
+            ("mut params", self.mutable_params.len() + self.mutable_given.len()),
             ("mut self", self.mutable_self.len()),
             ("mut locals", self.mutable_locals.len()),
             ("exclusive", self.exclusive_locals.len()),
@@ -274,6 +276,7 @@ impl Decisions {
             repairs,
             owned_params,
             mutable_params,
+            mutable_given,
             mutable_self,
             mutable_locals,
             exclusive_locals,
@@ -300,6 +303,7 @@ impl Decisions {
         self.repairs.extend(repairs);
         self.owned_params.extend(owned_params);
         self.mutable_params.extend(mutable_params);
+        self.mutable_given.extend(mutable_given);
         self.mutable_self.extend(mutable_self);
         self.mutable_locals.extend(mutable_locals);
         self.exclusive_locals.extend(exclusive_locals);

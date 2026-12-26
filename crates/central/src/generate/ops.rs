@@ -1441,11 +1441,12 @@ impl Gen<'_> {
     pub fn called(&mut self, callee: String, ty: Ty, args: &[Val]) -> Val {
         let types = self.f.node(ty).args.clone();
         let mut list = Vec::new();
-        for (a, t) in args.iter().zip(&types) {
-            let null = self.f.null(*t);
-            list.push(self.adapt_ref(a, null));
-        }
         let node = self.f.root(ty.node);
+        for (i, (a, t)) in args.iter().zip(&types).enumerate() {
+            let null = self.f.null(*t);
+            let changed = !self.is_copy(*t) && self.d.mutable_given.contains(&(node, i));
+            list.push(if changed { self.adapt_mut(a.clone(), null) } else { self.adapt_ref(a, null) });
+        }
         if let Some(level) = self.world_of_functions(node) {
             self.world(level);
             list.push("world".into());
@@ -1573,12 +1574,21 @@ impl Gen<'_> {
             }
         }
         let mut names = Vec::new();
-        for (p, t) in params.iter().zip(&types) {
+        for (i, (p, t)) in params.iter().zip(&types).enumerate() {
             let copy = self.is_copy(*t);
             let null = self.f.null(*t);
-            let mode = if copy { Mode::Own } else { Mode::Ref };
-            let rust = self.declare(&p.name, Local { null, declared: true, ..Local::new("", mode, *t) });
-            let kind = self.param_ty(*t, false);
+            let given = (node, i);
+            let changed = self.d.mutable_given.contains(&given);
+            let mode = if copy {
+                Mode::Own
+            } else if changed {
+                Mode::Mut
+            } else {
+                Mode::Ref
+            };
+            let local = Local { null, declared: true, given: Some(given), ..Local::new("", mode, *t) };
+            let rust = self.declare(&p.name, local);
+            let kind = self.param_ty(*t, changed);
             let used = super::body::uses(body, &p.name);
             // What a plain function takes is known where it goes.
             let kind = if self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
@@ -6013,7 +6023,12 @@ impl Gen<'_> {
             }
             // ---- functions
             "call" => {
-                let mut vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
+                let kind = self.f.root(self.f.of(&args[0]).node);
+                let changed = |g: &Self, i: usize| {
+                    g.d.mutable_given.contains(&(kind, i)) && !g.is_copy(g.f.of(&args[i + 1]))
+                };
+                let given = args[1..].iter().enumerate();
+                let mut vals: Vec<Val> = given.map(|(i, a)| self.val(a, changed(self, i))).collect();
                 if let ExprKind::Op(made, _) = &args[0].kind
                     && (made.starts_with("fn.") || made.starts_with("cmp."))
                 {
