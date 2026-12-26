@@ -1836,7 +1836,7 @@ impl Gen<'_> {
         if !self.plan.recursive(c) {
             let family = self.family(c);
             if self.d.share
-                && !family.begun
+                && family.young
                 && family.storage == Storage::Value
                 && family.form == Form::Struct
                 && family.classes.iter().any(|c| self.holds_much(c, 0))

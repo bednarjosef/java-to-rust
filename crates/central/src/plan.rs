@@ -60,6 +60,8 @@ pub struct Family {
     pub shared: bool,
     /// Its objects change after they are made, if only before others have them.
     pub begun: bool,
+    /// Where they do, it is while only the method that makes them has them.
+    pub young: bool,
     /// What each kind of the objects has is a struct of its own.
     pub parts: bool,
 }
@@ -579,6 +581,7 @@ impl Plan {
                 plan.family_of.insert(c.clone(), index);
             }
             let begun = written || classes.iter().any(|c| f.begun.contains(c));
+            let young = !begun || classes.iter().all(|c| f.young.whole(p, c));
             plan.families.push(Family {
                 name: named.clone(),
                 classes,
@@ -588,6 +591,7 @@ impl Plan {
                 copy: form == Form::Constants,
                 shared: false,
                 begun,
+                young,
                 parts,
             });
         }
@@ -711,7 +715,7 @@ impl Plan {
             let written = family.classes.iter().any(|c| self.late_fields.iter().any(|(w, _)| w == c));
             let identity = family.classes.iter().any(|c| f.identity.contains(c));
             let asked = family.classes.iter().any(|c| d.has(&Repair::Pool(c.clone())));
-            let shared = asked && !exception && !written && !family.begun && !d.placed.contains(&family.name);
+            let shared = asked && !exception && !written && family.young && !d.placed.contains(&family.name);
             let storage = if shared {
                 Storage::Value
             } else if asked {

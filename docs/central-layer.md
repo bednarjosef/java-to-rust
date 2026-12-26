@@ -193,7 +193,8 @@ subclasses is an `enum`, and what all kinds of a thing have stands beside the ki
 ([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
-are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no
+are behind an `Rc`; that the method that makes one fills it in first, itself or with the methods of the
+object, before anyone else has it, is no
 change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. What an object is
 given to look at, it borrows if it is itself never kept
 ([`borrowed.rs`](../crates/central/src/borrowed.rs)), such as a tokenizer its text, a cursor its list or
