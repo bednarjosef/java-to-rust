@@ -656,11 +656,11 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
             facts = infer::infer(&with);
             closed = with;
         }
+        passed_step(&format!("  {name}"));
     }
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
-    passed_step("  passed, layout, asked, parts");
     let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
     let mut out = with.flatten().unwrap_or(closed);
     passed_step("  missing");
