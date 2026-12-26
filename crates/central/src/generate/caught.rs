@@ -3,10 +3,10 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_name, parsed, times_alone};
+use crate::visit::{self, Visit};
 use hashbrown::HashMap;
 use quote::ToTokens;
 use std::collections::BTreeSet;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat};
 
 /// How a function of the failures gives a part of one.

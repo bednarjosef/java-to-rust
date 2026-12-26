@@ -60,6 +60,11 @@ final class ClassLowering {
             JavaFrontend.problem(place(at), what);
             return expr("\"Null\"", at, "\"Null\"");
         }
+        return marker(at, type, what);
+    }
+
+    /** The marker itself: it stands in the program only if something there comes to it. */
+    private String marker(JCTree at, Type type, String what) {
         String marker = op(type.hasTag(TypeTag.BOT) ? JavaFrontend.symbols.voidType : type, at, "todo",
                 List.of(expr("\"Str\"", at, Json.tuple("Str", Json.string(JavaFrontend.brief(what))))));
         if (type.tsym != null && type.tsym.getQualifiedName().contentEquals("java.util.stream.Collector")) {
@@ -513,22 +518,30 @@ final class ClassLowering {
         return out;
     }
 
-    /** A collector into a list of the program, which {@code supplier} makes: it is given all of a list at once. */
+    /**
+     * A collector into a list of the program, which {@code supplier} makes: it is given all of a list at once. Another
+     * collection of the program gets one after another.
+     */
     private String gathered(Type collector, String supplier, JCTree at) {
         Type list = collector.getTypeArguments().last();
         Type base = listed(list);
-        if (special(list).stream().anyMatch(n -> n.startsWith("add"))) {
+        if (base != null && special(list).stream().anyMatch(n -> n.startsWith("add"))) {
             return unsupported(at, "a collector into a list that adds in a way of its own");
         }
         String into = fresh("list");
         String items = fresh("items");
-        String of = Json.tuple("List", type(collector.getTypeArguments().head));
-        MethodSymbol addAll = added(base.tsym);
-        String filled = invoke(at, addAll, JavaFrontend.types.memberType(list, addAll), expr(type(list), at, Json.tuple("Local", Json.string(into))),
-                list, null, List.of(expr(of, at, Json.tuple("Local", Json.string(items)))), null, JavaFrontend.symbols.booleanType, false);
+        Type element = collector.getTypeArguments().head;
+        String of = Json.tuple("List", type(element));
+        MethodSymbol add = base != null ? added(base.tsym) : member(this.all.collected(list).tsym, "add");
+        String all = expr(of, at, Json.tuple("Local", Json.string(items)));
+        String item = fresh("item");
+        String given = base != null ? all : expr(type(element), at, Json.tuple("Local", Json.string(item)));
+        String filled = stmt(at, Json.tuple("Expr", invoke(at, add, JavaFrontend.types.memberType(list, add),
+                expr(type(list), at, Json.tuple("Local", Json.string(into))), list, null, List.of(given), null, JavaFrontend.symbols.booleanType, false)));
         List<String> body = List.of(
                 stmt(at, Json.node("Let", "name", Json.string(into), "ty", type(list), "init", op(type(list), at, "call", List.of(supplier)))),
-                stmt(at, Json.tuple("Expr", filled)),
+                base != null ? filled : stmt(at, Json.node("Each", "label", "null", "name", Json.string(item), "ty", type(element), "over", all,
+                        "body", Json.list(List.of(filled)))),
                 stmt(at, Json.tuple("Return", expr(type(list), at, Json.tuple("Local", Json.string(into))))));
         String then = expr(Json.tuple("Fn", Json.list(List.of(of)), type(list)), at, Json.node("Lambda", "params",
                 Json.list(List.of(Json.object("name", Json.string(items), "ty", of))), "body", Json.list(body)));
@@ -703,6 +716,9 @@ final class ClassLowering {
         boolean field = bare instanceof JCIdent || bare instanceof JCFieldAccess f && TreeInfo.name(f.selected) != null
                 && TreeInfo.name(f.selected).contentEquals("this");
         if (field && named instanceof VarSymbol v && here != null && !all.statics.sets(here, v)) {
+            if (usedUp(here, e)) {
+                return value;
+            }
             // The variable has the same value when the statement begins.
             String name = kept.get(v);
             if (name == null || before.stream().noneMatch(s -> s.contains("{\"Let\":{\"name\":" + Json.string(kept.get(v)) + ","))) {
@@ -718,6 +734,38 @@ final class ClassLowering {
         String name = fresh("object");
         before.add(stmt(e, Json.node("Let", "name", Json.string(name), "ty", type(type), "init", value)));
         return expr(type(type), e, Json.tuple("Local", Json.string(name)));
+    }
+
+    /**
+     * Whether the function that calls something on {@code e} is only called while the statement runs: a stream or a
+     * container of the library gets it, and what the statement makes of that is no stream.
+     */
+    private static boolean usedUp(JCTree statement, JCTree e) {
+        boolean[] found = new boolean[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            /** The call around the one that is looked at, and whether its chain ends in something that calls nothing later. */
+            private JCMethodInvocation around;
+            private boolean ends;
+
+            @Override
+            public void visitApply(JCMethodInvocation call) {
+                JCMethodInvocation outer = around;
+                boolean before = ends;
+                if (!(outer != null && outer.meth instanceof JCFieldAccess f && f.selected == call)) {
+                    String gives = call.type.tsym.getQualifiedName().toString();
+                    ends = !gives.startsWith("java.util.stream.") && !gives.startsWith("java.util.function.")
+                            && !List.of("java.util.Comparator", "java.util.Iterator").contains(gives);
+                }
+                found[0] |= ends && TreeInfo.symbol(call.meth) instanceof MethodSymbol m
+                        && m.owner.getQualifiedName().toString().startsWith("java.util.")
+                        && call.args.stream().anyMatch(a -> a instanceof JCMemberReference r && r.expr == e);
+                around = call;
+                super.visitApply(call);
+                around = outer;
+                ends = before;
+            }
+        }.scan(statement);
+        return found[0];
     }
 
     /** Whether the statement always runs {@code e}, once, and code of the program's own before it only in {@code e}. */
@@ -1397,6 +1445,11 @@ final class ClassLowering {
         List<String> out = new ArrayList<>();
         for (Type v : m.type.getTypeArguments()) {
             Type t = found.get(v.tsym);
+            Type above = v.getUpperBound();
+            if (t == null && above != null && above.hasTag(TypeTag.CLASS) && !above.isCompound() && above.getTypeArguments().isEmpty()) {
+                // Only the method's own code names it: it can be whatever it extends.
+                t = above;
+            }
             out.add(t == null ? "\"Any\"" : type(t));
         }
         return out;
@@ -1470,6 +1523,9 @@ final class ClassLowering {
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("walk")
                 && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
             return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
+        }
+        if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("removed")) {
+            return marker(m, m.type, "a removal through an iterator that is handed on");
         }
         if (owner.equals("java.lang.reflect.Array") && sym.name.contentEquals("newInstance") && m.args.size() == 2
                 && m.args.head instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
@@ -1962,7 +2018,8 @@ final class ClassLowering {
         if (receiver != null) {
             with.add(operation.equals("for_each") || operation.equals("iter") ? snapshot(receiver, siteType, at) : receiver);
         }
-        if (operation.equals("into.collection") && result.getTypeArguments().size() == 3 && listed(result.getTypeArguments().last()) != null) {
+        if (operation.equals("into.collection") && result.getTypeArguments().size() == 3
+                && (listed(result.getTypeArguments().last()) != null || all.collected(result.getTypeArguments().last()) != null)) {
             return gathered(result, args.getFirst(), at);
         }
         with.addAll(demanded(operation, args, given, with.size()));
@@ -2934,15 +2991,33 @@ final class ClassLowering {
             over = items(over, t, f.expr);
         }
         over = snapshot(over, t, f.expr);
-        Type element = t.hasTag(TypeTag.ARRAY) ? ((ArrayType) t).elemtype : null;
+        Type element = element(t);
+        if (all.elements(element, f.var.type) != null) {
+            // It is given as something else than what is in there.
+            String each = fresh(f.var.name.toString());
+            String given = expr(type(element), f, Json.tuple("Local", Json.string(each)));
+            List<String> body = new ArrayList<>(List.of(stmt(f, Json.node("Let", "name", Json.string(declare(f.var.sym)), "ty",
+                    type(f.var.type), "init", convert(given, element, f.var.type, f)))));
+            body.addAll(loopBody(f, f.body));
+            return stmt(f, Json.node("Each", "label", label(f), "name", Json.string(each), "ty", type(element), "over", over,
+                    "body", Json.list(body)));
+        }
         String name = declare(f.var.sym);
         List<String> body = loopBody(f, f.body);
-        if (element == null) {
-            Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
-            element = iterable == null || iterable.getTypeArguments().isEmpty() ? f.var.type : iterable.getTypeArguments().head;
-        }
         return stmt(f, Json.node("Each", "label", label(f), "name", Json.string(name), "ty", type(f.var.type), "over", over,
                 "body", Json.list(body)));
+    }
+
+    /** What a loop over a value of the type gets; or null where nothing says that. */
+    static Type element(Type t) {
+        if (t.hasTag(TypeTag.ARRAY)) {
+            return ((ArrayType) t).elemtype;
+        }
+        Type iterable = JavaFrontend.types.asSuper(t, JavaFrontend.elements.getTypeElement("java.lang.Iterable"));
+        if (iterable == null || iterable.getTypeArguments().isEmpty()) {
+            return null;
+        }
+        return JavaFrontend.types.cvarUpperBound(JavaFrontend.types.wildUpperBound(iterable.getTypeArguments().head));
     }
 
     /** A copy of what {@code over} gives, where that can be a list whose iterators do not see what is changed meanwhile. */

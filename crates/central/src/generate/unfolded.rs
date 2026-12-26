@@ -5,9 +5,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, parsed, renamed};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Stmt};
 
 /// The program with those statements, if there are some, and the functions that they are in. Those

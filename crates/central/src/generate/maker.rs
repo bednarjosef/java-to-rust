@@ -4,9 +4,9 @@
 use super::edits::{At, at};
 use super::snake;
 use super::syntax::{is_name, names_in, parsed};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
-use syn::visit::{self, Visit};
 use syn::{Expr, Stmt};
 
 /// The method that fills in what is shared, where it is called, and what stands there.

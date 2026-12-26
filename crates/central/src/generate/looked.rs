@@ -6,8 +6,8 @@ use super::edits::{At, Edits, at};
 use super::outright::leaves;
 use super::shorter::is_steady;
 use super::syntax::{arguments, parsed, times};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprIf, ExprMethodCall, Stmt};
 
 /// The program with such tests as they are asked in Rust.

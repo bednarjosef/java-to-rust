@@ -5,8 +5,8 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, parsed, times};
 use super::typed::{Locals, NUMBER, Types, element};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, ExprForLoop, Member, Pat, Type};
 
 pub fn changed(text: &str) -> Option<String> {

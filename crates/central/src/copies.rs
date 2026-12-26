@@ -34,6 +34,8 @@ struct Walks<'a> {
     p: &'a Closed,
     of: &'a Of<'a>,
     touches: Touches,
+    /// Where iterators are made that are only asked for what comes next.
+    iterators: HashSet<ExprId>,
     /// The parameters that the methods go over and do nothing else with.
     params: HashSet<(MethodKey, usize)>,
     /// Those that they may also give back.
@@ -46,7 +48,7 @@ struct Walks<'a> {
 pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
     let touches = Touches::find(p);
     let (params, back, kept) = Default::default();
-    let mut w = Walks { p, of, touches, params, back, kept };
+    let mut w = Walks { p, of, touches, iterators: iterators(p), params, back, kept };
     w.find_params();
     w.find_back();
     w.find_kept();
@@ -59,8 +61,8 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
     }
     // Which of its arguments each call gives as copies, and which methods give copies.
     let mut given: HashMap<ExprId, Vec<usize>> = HashMap::new();
-    let mut seen_through = HashSet::new();
     let nowhere = Vec::new();
+    let caught = crate::simplify::caught(p, "Null");
     let mut give = |e: &Expr, body: &[Stmt]| {
         let to = targets(p, e);
         for (i, a) in arguments(e).iter().enumerate() {
@@ -68,18 +70,23 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
                 let takes = p.methods.get(k).and_then(|m| m.params.get(i));
                 takes.is_some_and(|q| (of.place)(&q.ty))
             };
-            if to.is_empty() || !to.iter().all(place) || !of.is_in(a) || parts(a).into_iter().any(of.missing)
-            {
+            if to.is_empty() || !to.iter().all(place) || !of.is_in(a) {
+                continue;
+            }
+            // Copying one that is missing fails, and so does the method.
+            let missing = parts(a).into_iter().any(of.missing);
+            if missing && !to.iter().all(|k| w.needs(k, i, caught)) {
                 continue;
             }
             let fits = |k: &MethodKey| {
                 let at = (k.clone(), i);
                 (w.params.contains(&at) || w.back.contains(&at) && read.contains(&e.id))
-                    && w.same_till_read(k, i, a)
+                    && (w.same_till_read(k, i, a) || w.is_apart(a, body))
                     || w.kept.contains(&at) && parts(a).into_iter().all(|a| w.stays(a, e.id, body))
             };
             if to.iter().all(fits) {
                 given.entry(e.id).or_default().push(i);
+                out.needed.extend(parts(a).into_iter().filter(|a| (of.missing)(a)).map(|a| a.id));
             }
         }
     };
@@ -87,11 +94,7 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
         let body = m.body.as_ref().unwrap_or(&nowhere);
         walk(body, &mut |e| give(e, body), &mut |_| {});
     }
-    crate::dissolve::each_expr(p, &mut |e| {
-        if !read.contains(&e.id) {
-            seen_through.extend(targets(p, e));
-        }
-    });
+    let seen_through = seen_through(p, &read);
     let mut gives: HashSet<MethodKey> = p
         .methods
         .iter()
@@ -141,6 +144,70 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
             }
         });
     }
+}
+
+/// Where iterators are made that a local has, and that are only asked for what comes next.
+fn iterators(p: &Closed) -> HashSet<ExprId> {
+    let mut out = HashSet::new();
+    for body in p.methods.values().filter_map(|m| m.body.as_deref()) {
+        let mut made: HashMap<&str, ExprId> = HashMap::new();
+        walk(body, &mut |_| {}, &mut |s| {
+            if let StmtKind::Let { name, init: Some(e), .. } = &s.kind
+                && matches!(&e.kind, ExprKind::Op(op, _) if op == "iter")
+            {
+                made.insert(name, e.id);
+            }
+        });
+        if made.is_empty() {
+            continue;
+        }
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        let mut asked: HashMap<&str, usize> = HashMap::new();
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                ExprKind::Local(n) => *uses.entry(n).or_default() += 1,
+                ExprKind::Op(op, args) if op == "iter.next" || op == "iter.has_next" => {
+                    if let ExprKind::Local(n) = &args[0].kind {
+                        *asked.entry(n).or_default() += 1;
+                    }
+                }
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        out.extend(made.into_iter().filter(|(n, _)| uses.get(n) == asked.get(n)).map(|(_, id)| id));
+    }
+    out
+}
+
+/// The methods whose value something else is done with than to go over it, there or where a method
+/// that gives it on is called.
+fn seen_through(p: &Closed, read: &HashSet<ExprId>) -> HashSet<MethodKey> {
+    let mut on: HashMap<ExprId, &MethodKey> = HashMap::new();
+    let mut given: HashMap<&MethodKey, Vec<MethodKey>> = HashMap::new();
+    for (k, m) in &p.methods {
+        returned(m, &mut |e| {
+            for call in parts(e).into_iter().filter(|e| matches!(e.kind, ExprKind::Call { .. })) {
+                on.insert(call.id, k);
+                given.entry(k).or_default().extend(targets(p, call));
+            }
+        });
+    }
+    let mut open = Vec::new();
+    crate::dissolve::each_expr(p, &mut |e| {
+        if !read.contains(&e.id) && !on.contains_key(&e.id) {
+            open.extend(targets(p, e));
+        }
+    });
+    let mut out = HashSet::new();
+    while let Some(k) = open.pop() {
+        if !out.contains(&k) {
+            open.extend(given.get(&k).into_iter().flatten().cloned());
+            out.insert(k);
+        }
+    }
+    out
 }
 
 /// The values that `e` is one of, but for `null`.
@@ -326,7 +393,7 @@ impl Walks<'_> {
     /// Whether the call, or the operation, goes over its operand `i` and nothing else.
     fn walks(&self, e: &Expr, i: usize) -> bool {
         if let ExprKind::Op(op, _) = &e.kind {
-            return (self.of.reads)(op, i);
+            return (self.of.reads)(op, i) || self.iterators.contains(&e.id);
         }
         let to = targets(self.p, e);
         !to.is_empty() && to.iter().all(|k| self.params.contains(&(k.clone(), i)))
@@ -367,6 +434,59 @@ impl Walks<'_> {
             &mut |s| walked += usize::from(matches!(&s.kind, StmtKind::Each { over, .. } if is(over))),
         );
         if kept { usize::MAX } else { all - walked - read.get() }
+    }
+
+    /// Whether the method fails without the argument, and before it does anything else if that failure
+    /// is `caught`.
+    fn needs(&self, k: &MethodKey, i: usize, caught: bool) -> bool {
+        let m = &self.p.methods[k];
+        let name = &m.params[i].name;
+        let Some((first, rest)) = m.body.as_deref().and_then(<[Stmt]>::split_first) else { return false };
+        match &first.kind {
+            StmtKind::Each { over, .. } if is_local(over, name) => true,
+            StmtKind::Let { init, .. } if !caught && init.as_ref().is_none_or(crate::infer::pure) => {
+                matches!(rest.first(), Some(Stmt { kind: StmtKind::Each { over, .. }, .. }) if is_local(over, name))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the value is a local's that the method has made for itself: what it is given to goes over
+    /// it, and nobody else can change it meanwhile.
+    fn is_apart(&self, given: &Expr, body: &[Stmt]) -> bool {
+        let ExprKind::Local(name) = &given.kind else { return false };
+        let is = |e: &Expr| is_local(e, name);
+        let (mut made, mut own, mut kept) = (0, true, false);
+        let (mut all, mut fine) = (0, 0);
+        let (walked, inner) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+        walk(
+            body,
+            &mut |e| {
+                all += usize::from(is(e));
+                walked.set(walked.get() + self.walked(e).into_iter().filter(|a| is(a)).count());
+                match &e.kind {
+                    ExprKind::Op(op, args) if args.first().is_some_and(is) && !(self.of.reads)(op, 0) => {
+                        let itself = matches!(e.ty, Type::Iter(_) | Type::Stream(_)) || e.ty == args[0].ty;
+                        fine += usize::from(!itself);
+                    }
+                    ExprKind::Assign { target, value } if is(target) => {
+                        fine += 1;
+                        own &= !hands_on(value);
+                    }
+                    ExprKind::Lambda { body, .. } => kept |= crate::still::mentions(body, name),
+                    _ => {}
+                }
+            },
+            &mut |s| match &s.kind {
+                StmtKind::Each { over, .. } if is(over) => walked.set(walked.get() + 1),
+                StmtKind::Let { name: n, init, .. } if n == name => {
+                    made += 1;
+                    inner.set(inner.get() || init.as_ref().is_some_and(hands_on));
+                }
+                _ => {}
+            },
+        );
+        made == 1 && own && !kept && !inner.get() && all == fine + walked.get()
     }
 
     /// Whether what the method goes over is what it was when the method was called.
@@ -443,12 +563,12 @@ impl Walks<'_> {
         }
     }
 
-    /// The calls whose value is gone over right where it is given.
+    /// The calls whose value is gone over right where it is given, or that nothing is done with.
     fn read_at_once(&self, body: &[Stmt], out: &mut HashSet<ExprId>) {
         let read = std::cell::RefCell::new(out);
         walk(body, &mut |e| read.borrow_mut().extend(self.walked(e).into_iter().map(|a| a.id)), &mut |s| {
-            if let StmtKind::Each { over, .. } = &s.kind {
-                read.borrow_mut().insert(over.id);
+            if let StmtKind::Each { over: e, .. } | StmtKind::Expr(e) = &s.kind {
+                read.borrow_mut().insert(e.id);
             }
         });
     }

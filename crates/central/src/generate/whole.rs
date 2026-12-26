@@ -4,9 +4,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{is_name, names_in, parsed, still, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Item, Stmt};
 
 /// The program whose objects are made like that.

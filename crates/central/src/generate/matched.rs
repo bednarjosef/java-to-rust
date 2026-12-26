@@ -8,9 +8,9 @@ use super::edits::{At, Edits, at};
 use super::lengths::{Names, tokens};
 use super::steady::Takes;
 use super::syntax::{all_functions, arguments, goes_first, names_in, parsed};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 const CHANGING: &str = "_mut";

@@ -94,10 +94,17 @@ impl Gen<'_> {
     /// Whether something around takes this failure of the machine here.
     pub fn caught_here(&self, kind: &str) -> bool {
         let all = self.catches().1;
-        self.p.failures.get(kind).is_none_or(|class| {
-            self.failures.tested.contains(&self.failing()) && crate::failures::observes(self.p, class, &all)
-                || self.failures.sees(self.p, &self.failing(), class, &all)
-        })
+        self.p
+            .failures
+            .get(kind)
+            .is_none_or(|class| self.failures.takes(self.p, &self.failing(), class, &all))
+    }
+
+    /// What the failure of a cast becomes here. It is tested before the object is taken for one of
+    /// the other class.
+    pub fn cast_fate(&self) -> Fate {
+        let fate = self.fate(&self.failure_class("Cast"), false);
+        if self.caught_here("Cast") { fate } else { Fate::End }
     }
 
     /// What a failure of this class becomes here. `machine`: one that Rust has as a panic.

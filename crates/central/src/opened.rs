@@ -9,6 +9,7 @@
 //! `visit_circle(center, radius)` instead of `visit_circle(circle)`.
 
 use crate::dissolve::{Numbers, Targets, is_fixed};
+use crate::generate::snake;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey, assigns, declared, rename};
 use hashbrown::{HashMap, HashSet};
@@ -183,7 +184,7 @@ fn visit(p: &Closed, class: &str, method: &str) -> Option<Visit> {
 /// parameters.
 fn dispatch(p: &Closed, v: &Visit, name: &str, numbers: &mut Numbers) -> Method {
     let first = &p.methods[&(v.members[0].1.clone(), v.method.clone())];
-    let object = simple(&v.of).to_lowercase();
+    let object = snake(simple(&v.of));
     let mut params: Vec<Param> = first.params.clone();
     for q in &mut params {
         q.name = numbers.name(&q.name);
@@ -192,7 +193,7 @@ fn dispatch(p: &Closed, v: &Visit, name: &str, numbers: &mut Numbers) -> Method 
     let mut arms = Vec::new();
     for (member, owner) in &v.members {
         let m = &p.methods[&(owner.clone(), v.method.clone())];
-        let bind = numbers.name(&simple(member).to_lowercase());
+        let bind = numbers.name(&snake(simple(member)));
         let mut body = m.body.clone().unwrap_or_default();
         rewrite_stmts(&mut body, &mut |e| {
             let id = e.id;

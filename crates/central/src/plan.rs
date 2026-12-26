@@ -368,10 +368,12 @@ impl Decisions {
         self.changed |= self.repairs.insert(r);
     }
 
-    /// The fields of the family that stay beside the kind, by their names in Rust.
+    /// The fields of the family that stay beside the kind, by their names in Rust. Where what each kind
+    /// has is a struct of its own, code can change it there, and none have to.
     pub fn leveled(&self, family: &str) -> impl Iterator<Item = &str> {
+        let parts = self.repairs.contains(&Repair::Parts(family.to_string()));
         self.repairs.iter().filter_map(move |r| match r {
-            Repair::Level(of, field) if of == family => Some(field.as_str()),
+            Repair::Level(of, field) if of == family && !parts => Some(field.as_str()),
             _ => None,
         })
     }
@@ -1048,7 +1050,7 @@ impl Plan {
 }
 
 /// What a method does, with all that it calls.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Does {
     /// The fields that it assigns.
     pub assigns: Places,

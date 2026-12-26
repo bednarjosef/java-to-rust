@@ -37,6 +37,8 @@ pub struct Closed {
     pub untested: HashSet<ExprId>,
     /// The methods that each class says it has, with code or without, by class and name.
     pub declared: BTreeSet<(String, String)>,
+    /// The enums with a constant whose making fails, where something sees that.
+    pub failing: BTreeSet<String>,
     /// The statics that get a value before anything reads them.
     pub given: HashSet<(String, String)>,
     /// The classes whose only object is gone: what it had are statics.
@@ -594,6 +596,15 @@ impl Ord for dyn Names + '_ {
 fn hollow(ty: &Type) -> bool {
     let open = |name: &str| name.split(['<', '>', ',']).skip(1).any(|part| part == "Any");
     ty.vague() || matches!(ty, Type::Class(n, _) if open(n))
+}
+
+/// The class of an object, `x.getClass()`, that is asked for something.
+fn class_of(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Op(op, args) if op == "needed" => class_of(&args[0]),
+        ExprKind::Op(op, _) if op == "class_of" => Some(e),
+        _ => None,
+    }
 }
 
 /// `Pair<?, ?>`, for a value that is known to be a `Pair<String, Integer>`: that.
@@ -1487,6 +1498,14 @@ impl<'a> Specializer<'a> {
             }
             // `type.cast(x)` is tested, whatever the type variable stands for.
             ExprKind::Op(name, args) if name == "class.cast" => ExprKind::Cast(b(self, &args[0])),
+            // `getClass().hashCode()` is another number on every run: that of the name does as well.
+            ExprKind::Op(name, args) if name == "hash" && class_of(&args[0]).is_some() => {
+                let class = self.expr(class_of(&args[0]).expect("a class"), subst, class);
+                self.next += 1;
+                let named = ExprKind::Op("class.full_name".into(), vec![class]);
+                let named = Expr { id: self.next, ty: Type::Str, line: args[0].line, kind: named };
+                ExprKind::Op(name.clone(), vec![named])
+            }
             // A plain value looks at the other one at once.
             ExprKind::Op(name, args) if name == "compare" && args.len() == 2 => {
                 let mut args = self.exprs(args, subst, class);
@@ -1505,7 +1524,14 @@ impl<'a> Specializer<'a> {
                 }
                 ExprKind::Op(name.clone(), args)
             }
-            ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
+            ExprKind::Op(name, args) => {
+                let args = self.exprs(args, subst, class);
+                // What only shows a set to others is a set, also where any collection would do.
+                if name == "list.view" && matches!((&ty, &args[0].ty), (Type::List(_), Type::Set(_))) {
+                    ty = args[0].ty.clone();
+                }
+                ExprKind::Op(name.clone(), args)
+            }
             ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),
             ExprKind::NewArray(args) => ExprKind::NewArray(self.exprs(args, subst, class)),
             ExprKind::Items(args) => ExprKind::Items(self.exprs(args, subst, class)),
@@ -1935,6 +1961,23 @@ pub fn assigns(body: &[Stmt], name: &str) -> bool {
         &mut |_| {},
     );
     found
+}
+
+/// What the expression does, whatever its own locals are called and wherever it stands.
+pub fn form(e: &Expr) -> String {
+    let mut body = vec![Stmt { line: 0, kind: StmtKind::Expr(e.clone()) }];
+    let own = declared(&body).into_iter().enumerate();
+    rename(&mut body, &own.map(|(i, n)| (n, ExprKind::Local(format!("{i}")))).collect());
+    rewrite_stmts(&mut body, &mut |e| (e.id, e.line) = (0, 0));
+    fn plain(body: &mut Vec<Stmt>) {
+        for s in body {
+            s.line = 0;
+            own_bodies(s, &mut |b| plain(b));
+            inner_bodies(s, &mut |b| plain(b));
+        }
+    }
+    plain(&mut body);
+    format!("{body:?}")
 }
 
 /// Renames locals, where they are declared and where they are used.

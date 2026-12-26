@@ -3,8 +3,8 @@
 
 use super::{Change, Part};
 use crate::generate::closing;
+use crate::visit::{self, Visit};
 use serde_json::Value;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// Library methods that change nothing and only give a value, the closures that they are given aside.
@@ -157,7 +157,7 @@ fn as_statement(e: &Expr, text: &str) -> String {
 }
 
 /// Whether working it out does nothing but give the value.
-fn quiet(e: &Expr) -> bool {
+pub fn quiet(e: &Expr) -> bool {
     struct Loud(bool);
     impl<'a> Visit<'a> for Loud {
         fn visit_expr(&mut self, e: &'a Expr) {

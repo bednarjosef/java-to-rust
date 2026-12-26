@@ -4,10 +4,10 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, parsed, times, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::collections::BTreeMap;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// How many values a function that makes and adds an object can take, if it is the only one.

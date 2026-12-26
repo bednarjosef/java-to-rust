@@ -6,10 +6,10 @@ use super::arms::Functions;
 use super::edits::{Edits, at};
 use super::syntax::{all_functions, arguments, parsed, type_name};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::collections::BTreeMap;
-use syn::visit::{self, Visit};
 use syn::{Expr, Fields, Item, Type};
 
 /// How often a field has to be asked for like that.

@@ -5,7 +5,7 @@ use super::edits::{Edits, at};
 use super::maybe::opposite;
 use super::syntax::{all_functions, arguments, parsed};
 use super::tails::tails;
-use syn::visit::{self, Visit};
+use crate::visit::{self, Visit};
 use syn::{Block, Expr, Lifetime, Stmt};
 
 /// How deep the choices may come to stand in one another.

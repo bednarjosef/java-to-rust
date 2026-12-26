@@ -5,8 +5,8 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_name, names_in, parsed, times_alone};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, UnOp};
 
 pub const TAKEN: &str = ".lock().unwrap()";

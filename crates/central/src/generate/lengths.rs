@@ -5,9 +5,9 @@
 use super::edits::at;
 use super::syntax::{all_functions, arguments, bare, is_name};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
 /// A number that stays what it is all through the function, and how much is added to it.

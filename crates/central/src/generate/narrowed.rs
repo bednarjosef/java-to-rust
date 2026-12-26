@@ -5,10 +5,10 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, names_in, parsed, type_name};
 use super::typed::{Locals, Types};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// What was wrong with a function: that it takes a slice, or that it takes the part at all.

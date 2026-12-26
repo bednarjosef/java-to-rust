@@ -16,9 +16,9 @@ use super::syntax::{
     all_functions, arguments, bare, is_assignment, names_in, parsed, renamed, times, type_name,
 };
 use super::typed::{Locals, Types, element};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
 
 pub use elements::{Takes, elements};

@@ -9,7 +9,7 @@ use crate::simplify::simplify;
 use crate::specialize::{Closed, MethodKey, dissolved};
 use crate::touches::UNSAID;
 use hashbrown::{HashMap, HashSet};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A set of classes by their numbers, one bit for each: a large program has many places, and most of
 /// the work is to give one what another one has.
@@ -98,8 +98,11 @@ struct Flow<'a> {
     kinds: Vec<Kinds>,
     /// The methods that the places belong to.
     owners: Vec<MethodKey>,
-    /// Where the objects of a place go, and which of them, where that is said.
-    ways: Vec<Vec<(usize, Option<String>)>>,
+    /// Where the objects of a place go, and which of them, as a place in `below`, where that is said.
+    ways: Vec<Vec<(usize, Option<usize>)>>,
+    /// The objects that are of a class, and where that is by its name.
+    below: Vec<Kinds>,
+    named: HashMap<String, usize>,
     calls: Vec<Call>,
     called: Vec<Vec<usize>>,
     /// Places whose objects are compared.
@@ -131,6 +134,32 @@ fn inside(ty: &Type, out: &mut HashSet<Type>) {
     }
 }
 
+/// The places to look at, first come, first served, each of them once.
+#[derive(Default)]
+struct Open {
+    all: VecDeque<usize>,
+    waits: Vec<bool>,
+}
+
+impl Open {
+    fn extend(&mut self, places: impl IntoIterator<Item = usize>) {
+        for n in places {
+            if self.waits.len() <= n {
+                self.waits.resize(n + 1, false);
+            }
+            if !std::mem::replace(&mut self.waits[n], true) {
+                self.all.push_back(n);
+            }
+        }
+    }
+
+    fn next(&mut self) -> Option<usize> {
+        let n = self.all.pop_front()?;
+        self.waits[n] = false;
+        Some(n)
+    }
+}
+
 impl<'a> Flow<'a> {
     fn new(p: &'a Closed) -> Flow<'a> {
         let mut classes: Vec<&str> = p.created.iter().map(String::as_str).collect();
@@ -154,6 +183,8 @@ impl<'a> Flow<'a> {
             kinds: Vec::new(),
             owners: Vec::new(),
             ways: Vec::new(),
+            below: Vec::new(),
+            named: HashMap::new(),
             calls: Vec::new(),
             called: Vec::new(),
             same: Vec::new(),
@@ -213,13 +244,16 @@ impl<'a> Flow<'a> {
 
     /// The objects at `from` can come to `to`, as far as they are of the type.
     fn way(&mut self, from: Option<usize>, to: usize, ty: Option<&Type>) {
+        let Some(from) = from.filter(|f| *f != to) else { return };
         let class = match ty {
-            Some(Type::Class(c, _)) => Some(c.clone()),
+            Some(Type::Class(c, _)) => Some(self.named.get(c).copied().unwrap_or_else(|| {
+                self.below.push(self.below(c).into_iter().collect());
+                self.named.insert(c.clone(), self.below.len() - 1);
+                self.below.len() - 1
+            })),
             _ => None,
         };
-        if let Some(from) = from.filter(|f| *f != to) {
-            self.ways[from].push((to, class));
-        }
+        self.ways[from].push((to, class));
     }
 
     /// What the expression can give, and all that happens in it.
@@ -607,16 +641,16 @@ impl<'a> Flow<'a> {
 
     /// Follows the objects until each place has all that can come to it.
     fn solve(&mut self) {
-        let mut open: Vec<usize> = (0..self.kinds.len()).collect();
+        let mut open = Open::default();
+        open.extend(0..self.kinds.len());
         // What each place had when it was last looked at, and how many calls and ways it had then:
         // the same again leads nowhere new.
         let mut past: Vec<(Kinds, usize, usize)> = Vec::new();
         // The methods that the calls are known to run.
         let mut runs: HashSet<(usize, MethodKey)> = HashSet::new();
-        // The objects that are of a class, and whose method an object of a class has.
-        let mut below: HashMap<String, Kinds> = HashMap::new();
+        // Whose method an object of a class has.
         let mut owners: HashMap<(String, String), Option<String>> = HashMap::new();
-        while let Some(n) = open.pop() {
+        while let Some(n) = open.next() {
             past.resize_with(self.kinds.len().max(past.len()), Default::default);
             let (known, calls, ways) = &past[n];
             if *known == self.kinds[n] && *calls == self.called[n].len() && *ways == self.ways[n].len() {
@@ -643,21 +677,15 @@ impl<'a> Flow<'a> {
                     let this = self.at(Place::This(k));
                     self.kinds[this].insert(c);
                     open.extend(before..self.kinds.len());
-                    open.push(this);
                     let result = self.result(&(self.owners[this].clone()));
-                    open.push(result);
+                    open.extend([this, result]);
                 }
             }
             let others = std::mem::take(&mut self.ways[n]);
             for (i, (to, class)) in others.iter().enumerate() {
-                if let Some(of) = class
-                    && !below.contains_key(of)
-                {
-                    below.insert(of.clone(), self.below(of).into_iter().collect());
-                }
-                let only = class.as_ref().map(|of| &below[of]);
+                let only = class.map(|of| &self.below[of]);
                 if self.kinds[*to].add(if i < ways { &new } else { &all }, only) {
-                    open.push(*to);
+                    open.extend([*to]);
                 }
             }
             past[n] = (all, self.called[n].len(), others.len());

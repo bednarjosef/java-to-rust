@@ -4,9 +4,9 @@
 
 use super::edits::{Edits, at};
 use super::syntax::{parsed, still};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeMap;
-use syn::visit::{self, Visit};
 use syn::{Expr, ExprStruct, Item};
 
 /// The fewest places that have to make such a struct, and the fewest fields that they have in common.

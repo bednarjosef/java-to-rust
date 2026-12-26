@@ -65,6 +65,7 @@ features/BlockExpressionBeforeCast
 features/BlockExpressionBeforeOperator
 features/BooleanMethods
 features/BothOrNeither
+features/BoundOnlyInside
 features/BoxedArrayOverridingTypeVariableArray
 features/BoxedArrays
 features/BoxedIncrements
@@ -191,6 +192,7 @@ features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
 features/FieldsNamedOuter
 features/FieldsOfOneName
+features/FieldsTested
 features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
@@ -560,6 +562,7 @@ threads/ThreadedLoopBoundThroughBorrow
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/AddedLists
+whole-program/AddedUnlessThere
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
 whole-program/AnythingToGoOver
@@ -572,6 +575,7 @@ whole-program/ArraysOfNullFields
 whole-program/ArraysThatGrowByOne
 whole-program/AskedAnyway
 whole-program/AskedByInterface
+whole-program/AskedForNothing
 whole-program/AskedLater
 whole-program/AskedOfACopy
 whole-program/AskedThenLookedUp
@@ -588,10 +592,13 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
+whole-program/ByOwner
 whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
+whole-program/CastFarFromCatch
 whole-program/CastOfABoxToItsOwnType
+whole-program/CastsInTests
 whole-program/CastsInside
 whole-program/CastsOfValuesKnownToPass
 whole-program/CastsOfWhatIsFound
@@ -603,12 +610,14 @@ whole-program/ChangedInside
 whole-program/CharSequenceOrNull
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
+whole-program/CheckedConstants
 whole-program/CheckedTables
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
 whole-program/ClosedForNothing
 whole-program/CollectedByLoops
+whole-program/CollectedOwn
 whole-program/ComparableThroughInterface
 whole-program/Comparators
 whole-program/ComparedByContents
@@ -642,6 +651,7 @@ whole-program/EnumConstructorsBuildCollections
 whole-program/EnumCounts
 whole-program/EnumWithItsOwnValueOf
 whole-program/EqualByWhatIsIn
+whole-program/EqualWhereSaid
 whole-program/EscapesInText
 whole-program/EventsAndStates
 whole-program/ExactMoney
@@ -672,6 +682,7 @@ whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
 whole-program/FoundAtStart
 whole-program/FoundOrNoUse
+whole-program/FramesFilled
 whole-program/FunctionsInPlace
 whole-program/FunctionsOfFields
 whole-program/FunctionsOfItsOwn
@@ -684,6 +695,7 @@ whole-program/FuturesOfAPool
 whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
 whole-program/GivenBackAndKept
+whole-program/GivenEitherWay
 whole-program/GivenFromTheOutset
 whole-program/GuardsAndKinds
 whole-program/HandedIterators
@@ -699,6 +711,7 @@ whole-program/HuffmanCoder
 whole-program/IdentityMapsAndCopies
 whole-program/InferredIntersections
 whole-program/IntStreams
+whole-program/IteratorsBeside
 whole-program/ItselfOrAnother
 whole-program/JdkToStrings
 whole-program/KeptButNotRead
@@ -712,8 +725,10 @@ whole-program/KeptWhenFound
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
 whole-program/KindsInOneMatch
+whole-program/KindsOfPaths
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
+whole-program/LabelledSet
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
@@ -763,6 +778,7 @@ whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyValues
 whole-program/ManyVariables
 whole-program/MatrixPowers
+whole-program/MaybeSetsForLists
 whole-program/Merges
 whole-program/MethodReferenceArgumentNamedLikeItsParameters
 whole-program/MethodReferenceOnCapturedParameter
@@ -783,6 +799,7 @@ whole-program/Narrowed
 whole-program/NarrowedArrayCopyCast
 whole-program/NaturalOrderTrees
 whole-program/NestedNamesThatJoin
+whole-program/NeverMade
 whole-program/NextAtTheEnd
 whole-program/NobodyListens
 whole-program/NotesCopied
@@ -820,6 +837,8 @@ whole-program/OverloadsByArrays
 whole-program/OwnChains
 whole-program/OwnHashes
 whole-program/OwnLists
+whole-program/OwnSetsOfKinds
+whole-program/OwnSetsWalked
 whole-program/OwnTable
 whole-program/ParameterNullMessages
 whole-program/ParentsAreIndices
@@ -863,11 +882,13 @@ whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/ReversedTrees
+whole-program/RewrittenTree
 whole-program/RowsGivenAlong
 whole-program/RowsHeldTwice
 whole-program/RowsMadeOnce
 whole-program/RowsOfMaps
 whole-program/RowsOfText
+whole-program/RowsWalked
 whole-program/RunningEffects
 whole-program/SaidPlainly
 whole-program/SameBoxes
@@ -878,6 +899,8 @@ whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
+whole-program/SetOnlyElsewhere
+whole-program/SetsForLists
 whole-program/SetsOfTexts
 whole-program/SettingsInLines
 whole-program/SeveralAtOnce
@@ -948,6 +971,7 @@ whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
 whole-program/WalkedAsStream
+whole-program/WalkedOn
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WhatAllKindsHave

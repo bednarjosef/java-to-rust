@@ -10,9 +10,9 @@ use super::plainly::is_quiet;
 use super::steady::Takes;
 use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, parsed, times_alone};
 use super::typed::{Locals, Types, element};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
 /// How deep loops are in one another that still go over elements.

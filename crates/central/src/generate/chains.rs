@@ -462,6 +462,7 @@ pub fn gives(code: &str, word: &str) -> bool {
         if after.starts_with('.') {
             return !before.ends_with(['*', '&']);
         }
+        let before = before.strip_suffix("(*").map_or(before, |b| &before[..=b.len()]);
         if !after.starts_with([')', ',']) || !before.ends_with(['(', ' ']) {
             return false;
         }
@@ -707,7 +708,9 @@ impl Gen<'_> {
         self.aliases = aliases.iter().filter(steady).cloned().collect();
         let kept = (self.locals.clone(), self.narrow.clone(), self.pre.clone(), self.errors.clone());
         self.goal = Some(goal.clone());
+        self.asking = true;
         self.stmt(whole, &[], &Tail::None);
+        self.asking = false;
         self.goal = None;
         let found = self.worth.take();
         (self.locals, self.narrow, self.pre) = (kept.0, kept.1, kept.2);
@@ -768,6 +771,7 @@ impl Gen<'_> {
         if mentions(round.pattern, "mut") {
             return false;
         }
+        self.asking = false;
         let pre = std::mem::take(&mut self.pre);
         let top = std::mem::replace(&mut self.top, false);
         let kept = (self.locals.clone(), self.narrow.clone(), self.pre.clone(), self.errors.clone());
@@ -783,6 +787,7 @@ impl Gen<'_> {
         self.pre = pre;
         self.top = top;
         self.worth = worth.filter(|w| calm && !leaves(&w.code));
+        self.asking = self.worth.is_none();
         self.worth.is_some()
     }
 

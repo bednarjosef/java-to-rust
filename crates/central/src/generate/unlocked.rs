@@ -4,8 +4,8 @@
 use super::edits::{At, Edits, at};
 use super::locks::{TAKEN, Use, Uses, again_and_again, is_lock};
 use super::syntax::{all_functions, arguments, is_name, parsed, times_alone};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// The program with its locks only there.
