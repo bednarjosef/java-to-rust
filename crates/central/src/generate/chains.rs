@@ -66,6 +66,8 @@ enum End<'a> {
         value: &'a Expr,
     },
     Collect(&'a Expr),
+    /// The same, of characters or texts into one text.
+    Text(&'a Expr),
     /// The same, of lists that a loop of their own fills: the `let` of one, and that loop.
     Rows(&'a [Stmt]),
 }
@@ -209,7 +211,9 @@ fn parse<'a>(goal: &Goal, body: &'a [Stmt]) -> Option<(Vec<Step<'a>>, End<'a>)> 
         }
     }
     match end {
-        End::Sum(_, e) | End::First(e) | End::Collect(e) | End::Extreme { value: e, .. } => look(e),
+        End::Sum(_, e) | End::First(e) | End::Collect(e) | End::Text(e) | End::Extreme { value: e, .. } => {
+            look(e)
+        }
         End::Rows(two) => {
             let list = goal.local.as_ref().map_or("", |(l, _)| l);
             calm &= !super::body::uses(two, list);
@@ -318,6 +322,17 @@ fn ending<'a>(goal: &Goal, body: &'a [Stmt], steps: &mut Vec<Step<'a>>) -> Optio
                 && (crate::infer::fresh_empty(start) || sized(start).is_some()) =>
         {
             Some(End::Collect(&args[1]))
+        }
+        ExprKind::Op(name, args)
+            if name == "sb.push"
+                && args.len() == 2
+                && is_local(&args[0], local)
+                && !ends
+                && matches!(&start.kind, ExprKind::Op(new, _) if new == "sb.new")
+                && matches!(args[1].ty, Type::Char | Type::Str)
+                && !matches!(args[1].kind, ExprKind::Concat(_)) =>
+        {
+            Some(End::Text(&args[1]))
         }
         _ => None,
     }
@@ -567,7 +582,7 @@ impl Gen<'_> {
         let goal = Goal { local, otherwise, first };
         let (steps, end) = parse(&goal, body)?;
         if let Some((n, _)) = &goal.local
-            && !matches!(end, End::Collect(_) | End::Rows(_))
+            && !matches!(end, End::Collect(_) | End::Text(_) | End::Rows(_))
             && !self.reads.contains(n)
         {
             return None;
@@ -579,7 +594,14 @@ impl Gen<'_> {
         }
         let id = match (steps.first(), end) {
             (Some(Step::Test(e, _) | Step::Name(_, e)), _) => e.id,
-            (_, End::Sum(_, e) | End::First(e) | End::Collect(e) | End::Extreme { value: e, .. }) => e.id,
+            (
+                _,
+                End::Sum(_, e)
+                | End::First(e)
+                | End::Collect(e)
+                | End::Text(e)
+                | End::Extreme { value: e, .. },
+            ) => e.id,
             (_, End::Rows(two)) => match &two[0].kind {
                 StmtKind::Let { init: Some(new), .. } => new.id,
                 _ => return None,
@@ -615,13 +637,17 @@ impl Gen<'_> {
         let ty = self.f.locals[&(self.method.clone(), name.clone())];
         let size = self.is_position(name);
         let l = Local { null: worth.null, size, declared: true, ..Local::new("", worth.mode, ty) };
-        let inside = usize::from(!matches!(end, End::Collect(_) | End::Rows(_)));
+        let inside = usize::from(!matches!(end, End::Collect(_) | End::Text(_) | End::Rows(_)));
         if let Some(e) = next
             && self.assignments.get(name).copied().unwrap_or(0) == inside
             && direct(e, name)
         {
             // Where the function gives just this, its type says what it is.
-            let said = matches!(&self.ret, Ret::Value(t) if !self.f.null(*t)) && is_local(e, name) && !size;
+            let whole = match &e.kind {
+                ExprKind::Op(op, args) if op == "sb.text" => is_local(&args[0], name),
+                _ => is_local(e, name),
+            };
+            let said = matches!(&self.ret, Ret::Value(t) if !self.f.null(*t)) && whole && !size;
             let code = match worth.said {
                 Some((_, code)) if said => code,
                 _ if worth.prec < ATOM => format!("({})", worth.code),
@@ -703,7 +729,9 @@ impl Gen<'_> {
         }
         let before = match named.len() {
             0 => String::new(),
-            1 | 2 if matches!(end, End::Sum(..) | End::Collect(_)) => self.stmts(&named, &Tail::None),
+            1 | 2 if matches!(end, End::Sum(..) | End::Collect(_) | End::Text(_)) => {
+                self.stmts(&named, &Tail::None)
+            }
             _ => return None,
         };
         let within = |code: String| if before.is_empty() { code } else { format!("{{\n{before}{code}\n}}") };
@@ -894,6 +922,57 @@ impl Gen<'_> {
                 let code = format!("{}.collect::<{head}<_>>()", chain.code);
                 Worth { said: Some((kind, format!("{}.collect()", chain.code))), ..own(code, ATOM) }
             }
+            End::Text(value) => {
+                chain.filter()?;
+                if self.ty(ty?) != "String" || self.f.null(ty?) {
+                    return None;
+                }
+                let code = if value.ty == Type::Char {
+                    self.prim(value).0
+                } else {
+                    let v = self.val(value, false);
+                    if v.null {
+                        return None;
+                    }
+                    self.text_ref(&v)
+                };
+                if code.starts_with('&') {
+                    return None;
+                }
+                let whole = chain.pattern.trim_start_matches('&') == code && before.is_empty();
+                if matches!(value.kind, ExprKind::Char(_) | ExprKind::Str(_) | ExprKind::Local(_))
+                    && !bound(&chain.pattern).any(|w| mentions(&code, w))
+                    && before.is_empty()
+                    && let Some(n) = self.times(&chain)
+                {
+                    let text = match &value.kind {
+                        ExprKind::Char(c) => {
+                            format!("\"{}\"", super::text::escape(&char::from_u32(*c)?.to_string()))
+                        }
+                        _ if value.ty == Type::Char => format!("{code}.to_string()"),
+                        _ => code,
+                    };
+                    return Some(own(format!("{text}.repeat({n})"), ATOM));
+                }
+                let list = chain.code.strip_suffix(".iter()").filter(|_| whole && value.ty == Type::Str);
+                if let Some(list) = list {
+                    return Some(own(format!("{list}.concat()"), ATOM));
+                }
+                if let Some(text) = chain.code.strip_suffix(".chars()").filter(|_| whole) {
+                    return Some(own(format!("{text}.to_string()"), ATOM));
+                }
+                let lent = matches!(&value.kind, ExprKind::Local(n)
+                    if self.locals.get(n).is_some_and(|l| l.string == Some(true)));
+                if lent && whole {
+                    chain.code += ".map(String::as_str)";
+                } else {
+                    chain.map(&within(code));
+                    chain.copied();
+                }
+                let code = format!("{}.collect::<String>()", chain.code);
+                let said = ("String".to_string(), format!("{}.collect()", chain.code));
+                Worth { said: Some(said), ..own(code, ATOM) }
+            }
         };
         (!chain.broken).then_some(worth)
     }
@@ -990,6 +1069,14 @@ impl Gen<'_> {
             && !bound(x).any(|x| mentions(&code, x))
         {
             chain.code = format!("{walked}.position(|{x}| {tests})");
+            chain.pattern = i.to_string();
+        } else if let Some(walked) = chain.code.strip_suffix(".enumerate().rev()")
+            && let Some((i, x)) =
+                chain.pattern.strip_prefix('(').and_then(|p| p.strip_suffix(')')?.split_once(", "))
+            && !mentions(&tests, i)
+            && !bound(x).any(|x| mentions(&code, x))
+        {
+            chain.code = format!("{walked}.rposition(|{x}| {tests})");
             chain.pattern = i.to_string();
         } else {
             chain.code += &format!(".find(|{}| {tests})", chain.lent(&tests));
@@ -1139,6 +1226,7 @@ fn direct(e: &Expr, name: &str) -> bool {
         match &e.kind {
             ExprKind::Local(n) => n == name,
             ExprKind::Cast(e) | ExprKind::Unary { e, .. } => path(e, name),
+            ExprKind::Op(op, args) => op == "sb.text" && path(&args[0], name),
             ExprKind::Binary { l, r, .. } => {
                 path(l, name) && crate::infer::pure(r) || path(r, name) && crate::infer::pure(l)
             }

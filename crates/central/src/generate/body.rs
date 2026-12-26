@@ -126,8 +126,9 @@ struct Element {
     place: Expr,
     /// The name of its position, where that is used otherwise.
     position: Option<String>,
-    /// Where the loop starts.
+    /// The first position of the loop, or its last one if it goes back.
     first: usize,
+    back: bool,
 }
 
 /// How a loop that counts with `name` through `over` uses the two.
@@ -2325,23 +2326,19 @@ impl Gen<'_> {
         };
         // Going down in steps starts at the top, as `rev` of the whole range does.
         let locals = self.locals.clone();
-        // With `<=` there is a round more than there are characters.
-        if test != BinOp::Le
-            && let Some(code) = self.each_position(label, name, start, r, body, by, up)
+        if by == 1
+            && let Some((first, length)) = whole_way(start, r, test, up)
+            && let ExprKind::Op(op, args) = &length.kind
         {
-            self.locals = locals;
-            return Some(code);
-        }
-        if test == BinOp::Lt
-            && up
-            && by == 1
-            && let ExprKind::Int(first) = start.kind
-            && let ExprKind::Op(length, args) = &r.kind
-            && matches!(length.as_str(), "len" | "array.len")
-            && let Some(code) = self.each_element(label, name, first as usize, &args[0], body)
-        {
-            self.locals = locals;
-            return Some(code);
+            let code = match op.as_str() {
+                "str.len" if first == 0 => self.each_position(label, name, &args[0], body, !up),
+                "len" | "array.len" => self.each_element(label, name, first, !up, &args[0], body),
+                _ => None,
+            };
+            if let Some(code) = code {
+                self.locals = locals;
+                return Some(code);
+            }
         }
         let limits = self.limits.len();
         self.limits.extend(self.limit(&c));
@@ -2361,13 +2358,14 @@ impl Gen<'_> {
     }
 
     /// `for (int i = 0; i < v.length; i++)` that reads of `v` only `v[i]`: the elements themselves,
-    /// with their positions if those are used, too. Nothing can change `v` while the loop lends
+    /// with their positions if those are used, too. `back`: it starts at the last one. Nothing can change `v` while the loop lends
     /// its elements; rustc says so where something would.
     fn each_element(
         &mut self,
         label: Option<&str>,
         name: &str,
         first: usize,
+        back: bool,
         over: &Expr,
         body: &[Stmt],
     ) -> Option<String> {
@@ -2408,7 +2406,7 @@ impl Gen<'_> {
             None => format!("{}#{}?", self.element_name(over, ty), path_key(&at)),
         };
         let body = if named.is_some() { &body[1..] } else { body };
-        if named.is_some() && !used && first == 0 && reads == 1 {
+        if named.is_some() && !used && first == 0 && !back && reads == 1 {
             return Some(self.each(label, &core, over, body));
         }
         let position = used.then(|| {
@@ -2416,7 +2414,7 @@ impl Gen<'_> {
             let l = Local { size: true, natural: true, declared: true, ..Local::new("", Mode::Own, ty) };
             self.declare(name, l)
         });
-        Some(self.each_of(label, &core, ty, over, body, Some(Element { place: at, position, first })))
+        Some(self.each_of(label, &core, ty, over, body, Some(Element { place: at, position, first, back })))
     }
 
     /// What to call an element of the list.
@@ -2426,15 +2424,7 @@ impl Gen<'_> {
             ExprKind::Field { name, .. } | ExprKind::Static { name, .. } => snake(name),
             _ => String::new(),
         };
-        let one = match list.strip_suffix("ies") {
-            Some(stem) if stem.len() > 1 => format!("{stem}y"),
-            _ => match list.strip_suffix('s') {
-                Some(stem) if stem.len() > 2 && !stem.ends_with(['a', 'i', 's', 'u']) => stem.to_string(),
-                _ => String::new(),
-            },
-        };
-        // `char` is what it is, not which one.
-        if !one.is_empty() && !one.contains('_') && one != "char" {
+        if let Some(one) = crate::unions::one_of(&list).filter(|one| !one.contains('_')) {
             return one;
         }
         match self.f.shape(ty) {
@@ -2449,27 +2439,19 @@ impl Gen<'_> {
         .to_string()
     }
 
-    /// `for (int i = 0; i < v.length; i++)` where `i` only serves to read `v[i]`: the elements
-    /// themselves, with their positions if those are used, too.
-    #[allow(clippy::too_many_arguments)]
+    /// `for (int i = 0; i < s.length(); i++)` where `i` only serves to read `s.charAt(i)`: the
+    /// characters themselves, with their positions if those are used, too. `back`: from the last one.
     fn each_position(
         &mut self,
         label: Option<&str>,
         name: &str,
-        start: &Expr,
-        bound: &Expr,
+        text: &Expr,
         body: &[Stmt],
-        by: i64,
-        up: bool,
+        back: bool,
     ) -> Option<String> {
-        let ExprKind::Op(length, args) = &bound.kind else { return None };
-        if self.holds_parts(args.first()?) {
+        if self.holds_parts(text) {
             return None;
         }
-        if !matches!(start.kind, ExprKind::Int(0)) || by != 1 || !up || length != "str.len" {
-            return None;
-        }
-        let text = &args[0];
         let mut reads = 0;
         let mut others = 0;
         walk(
@@ -2487,7 +2469,11 @@ impl Gen<'_> {
             },
             &mut |_| {},
         );
-        if reads == 0 || !crate::infer::pure(text) || !self.steady(text, body) || self.edited(body, text) {
+        // The characters of a text do not know their positions from its end.
+        if reads == 0 || back && others > reads {
+            return None;
+        }
+        if !crate::infer::pure(text) || !self.steady(text, body) || self.edited(body, text) {
             return None;
         }
         let v = self.val(text, false);
@@ -2548,14 +2534,14 @@ impl Gen<'_> {
         let (pattern, items) = if others > reads {
             (format!("({rust}, {word}{c})"), format!("{from}.chars().enumerate()"))
         } else {
-            (format!("{word}{c}"), format!("{from}.chars()"))
+            (format!("{word}{c}"), format!("{from}.chars(){}", if back { ".rev()" } else { "" }))
         };
         if self.gathered(&Round { pattern: &pattern, items: &items, mode: Mode::Own, copy: true }, body) {
             self.chars.pop();
             self.names_used.remove(&c);
             return Some(String::new());
         }
-        let (mark, code) = self.looped(label, &[start, bound], body, &[]);
+        let (mark, code) = self.looped(label, &[text], body, &[]);
         self.chars.pop();
         self.names_used.remove(&c);
         Some(format!("{mark}for {pattern} in {} {{\n{code}}}", headed(&items)))
@@ -3024,6 +3010,11 @@ impl Gen<'_> {
         let (position, first) = element.as_ref().map_or((None, 0), |e| (e.position.clone(), e.first));
         let position = position.as_deref().or(counter);
         let (shown, walked) = numbered(position, first, shown, walked, items.mode);
+        let walked = match element.as_ref().is_some_and(|e| e.back) {
+            true if position.is_none() && first == 0 => stepped(walked, items.mode) + ".rev()",
+            true => walked + ".rev()",
+            false => walked,
+        };
         // A chain lends an element that can be missing as a whole, which its steps do not expect.
         if again.is_empty() && mode != Mode::Place {
             let round = Round { pattern: &shown, items: &walked, mode: items.mode, copy };
@@ -4234,6 +4225,20 @@ fn asks_position(body: &[Stmt], name: &str) -> bool {
         &mut |_| {},
     );
     found
+}
+
+/// The first position of a loop that goes through all of something from there on, in one direction or
+/// the other, and how much that something has.
+fn whole_way<'a>(start: &'a Expr, bound: &'a Expr, test: BinOp, up: bool) -> Option<(usize, &'a Expr)> {
+    if up {
+        let ExprKind::Int(first) = start.kind else { return None };
+        // With `<=` there is a round more than there are elements.
+        return matches!(test, BinOp::Lt | BinOp::Ne).then_some((usize::try_from(first).ok()?, bound));
+    }
+    let ExprKind::Int(last) = bound.kind else { return None };
+    let ExprKind::Binary { op: BinOp::Sub, l, r } = &start.kind else { return None };
+    let first = if test == BinOp::Gt { last + 1 } else { last };
+    matches!(r.kind, ExprKind::Int(1)).then_some((usize::try_from(first).ok()?, &**l))
 }
 
 /// The pattern and the elements of a loop that starts at the element `first`, with the position of

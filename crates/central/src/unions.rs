@@ -131,6 +131,14 @@ fn plain(e: &Expr) -> bool {
     }
 }
 
+/// What to call one of `things`, if the name says what they are and is one that Rust does not have
+/// for itself: `char` is what something is, not which one.
+pub fn one_of(things: &str) -> Option<String> {
+    let one = singular(things);
+    let known = one != things && one.len() > 2 && !one.ends_with(['a', 'i', 'u']) && one != "char";
+    (known && syn::parse_str::<syn::Ident>(&one).is_ok()).then_some(one)
+}
+
 /// `things` holds each `Thing`.
 pub fn singular(name: &str) -> String {
     match name {

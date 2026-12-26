@@ -92,12 +92,22 @@ impl Fill<'_> {
         // Numbers have a value before the loop, which is no trouble. What the loop does with them has
         // to be plain enough for a chain: `(0..n).map(|i| i * i).collect()`.
         if element.is_prim() {
-            let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }), .. }] =
-                &body[..]
-            else {
+            let (last, named) = body.split_last()?;
+            let StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) = &last.kind else {
                 return None;
             };
-            if !calm(value) || matches!(dims[0].kind, ExprKind::Int(_)) || pure(value) && !uses(value, i) {
+            let named = named.iter().map(|s| match &s.kind {
+                StmtKind::Let { init: Some(init), .. } => Some(init),
+                _ => None,
+            });
+            let named = named.collect::<Option<Vec<_>>>()?;
+            // An array of a size that is known is one of Rust's, unless its values are known, too.
+            let known = matches!(dims[0].kind, ExprKind::Int(_));
+            if !calm(value)
+                || !named.iter().all(|init| calm(init))
+                || known && !matches!(place.kind, ExprKind::Local(_))
+                || named.is_empty() && pure(value) && !uses(value, i)
+            {
                 return None;
             }
         } else if !dims.iter().all(|d| stays(d, body)) {
@@ -309,13 +319,7 @@ fn element_name(array: &Expr, element: &Type) -> String {
     if matches!(element, Type::Array(_) | Type::List(_)) {
         return "row".to_string();
     }
-    match name.strip_suffix("ies").filter(|n| n.len() > 1) {
-        Some(stem) => format!("{stem}y"),
-        None => match name.strip_suffix('s').filter(|n| n.len() > 2 && !n.ends_with(['a', 'i', 's', 'u'])) {
-            Some(one) => one.to_string(),
-            None => "item".to_string(),
-        },
-    }
+    crate::unions::one_of(name).unwrap_or_else(|| "item".to_string())
 }
 
 /// Whether the loop with this body can end early or leave out what comes last in the body, other

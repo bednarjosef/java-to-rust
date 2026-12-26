@@ -165,8 +165,11 @@ fn stmts(body: &mut Vec<Stmt>, given: &[String]) {
                 i = at;
                 continue;
             }
-            if let Some(s) = looped(&body[i], &body[i + 1], &body[i + 2..]) {
-                body.splice(i..i + 2, [s]);
+            let between = body[i + 1..].iter().take_while(|s| starts_plain(s, &body[i])).count();
+            let at = i + 1 + between;
+            if let Some(s) = body.get(at).and_then(|s| looped(&body[i], s, &body[at + 1..])) {
+                body[at] = s;
+                body.remove(i);
                 continue;
             }
             if waits(&body[i], &body[i + 1..]) {
@@ -369,6 +372,23 @@ fn on<'a>(e: &'a Expr, op: &str, name: &str) -> Option<&'a Expr> {
         ExprKind::Cast(e) => on(e, op, name),
         _ => None,
     }
+}
+
+/// Whether the statement only gives a local its first value, for which it does not matter whether it
+/// comes before `first` or after it: `int sum = 0;`.
+fn starts_plain(s: &Stmt, first: &Stmt) -> bool {
+    let (StmtKind::Let { init, .. }, StmtKind::Let { name, .. }) = (&s.kind, &first.kind) else {
+        return false;
+    };
+    let mut plain = uses(std::slice::from_ref(s), name) == 0;
+    if let Some(e) = init {
+        plain &= crate::infer::pure(e);
+        let mut see = |e: &Expr| {
+            plain &= !matches!(e.kind, ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Local(_));
+        };
+        walk_expr(e, &mut see, &mut |_| {});
+    }
+    plain
 }
 
 /// `it = xs.iter(); while (it.has_next()) { x = it.next(); .. }`

@@ -546,6 +546,7 @@ whole-program/AnyCollection
 whole-program/AnythingToGoOver
 whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayVariants
+whole-program/ArraysFromTheirNumbers
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
 whole-program/AskedByInterface
@@ -703,6 +704,7 @@ whole-program/LoopsBeside
 whole-program/LoopsOverElements
 whole-program/LoopsOverFixedArrayFields
 whole-program/LoopsOverWhatChanges
+whole-program/LoopsThatMakeTexts
 whole-program/LoopsThatTestAfterwards
 whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
@@ -779,6 +781,7 @@ whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
 whole-program/PickedOnce
+whole-program/PiecesIntoOneText
 whole-program/PiecesOfSides
 whole-program/PlacesInDeques
 whole-program/PlacesOfFiles
