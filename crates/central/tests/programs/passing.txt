@@ -991,6 +991,7 @@ whole-program/SplitParts
 whole-program/Spreadsheet
 whole-program/StackObjectsMovedIntoCollections
 whole-program/StacksThatAreEmpty
+whole-program/StandIns
 whole-program/StartsAndRests
 whole-program/StartsAnyCase
 whole-program/StartsWithNullArguments

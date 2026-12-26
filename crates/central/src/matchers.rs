@@ -44,6 +44,14 @@ pub fn gives_position(op: &str) -> bool {
 
 type Place = (String, String);
 
+/// Whether something still looks through a text as an object that a pattern gave.
+pub fn any(p: &Closed) -> bool {
+    let mut found = false;
+    let mut see = |e: &Expr| found |= matches!(&e.kind, ExprKind::Op(op, _) if op.starts_with("matcher."));
+    p.methods.values().filter_map(|m| m.body.as_ref()).for_each(|b| walk(b, &mut see, &mut |_| {}));
+    found
+}
+
 pub fn matchers(p: &mut Closed) {
     let mut any = false;
     let mut see = |e: &Expr| {
@@ -102,6 +110,7 @@ pub fn matchers(p: &mut Closed) {
         w.unnamed = unnamed(k.1.split('/').next().unwrap_or_default());
         rewrite_stmts(&mut body, &mut |e| w.library(e));
         w.named(&mut body);
+        declared(&mut body);
         let mut names = crate::tidy::names(&p.methods[&k].params, &body);
         w.list(&mut body, &mut names);
         rewrite_stmts(&mut body, &mut |e| w.at_once(e));
@@ -137,6 +146,62 @@ pub fn matchers(p: &mut Closed) {
         c.constants.iter_mut().flat_map(|k| &mut k.args).for_each(|e| rewrite(e, &mut number));
     }
     p.exprs = next + 1;
+}
+
+/// `Matcher m; if ((m = DATE.matcher(text)).matches()) ..` has the matcher before the test.
+fn declared(body: &mut Vec<Stmt>) {
+    let mut open: Vec<String> = Vec::new();
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Let { name, ty, init: None } = &s.kind
+            && is_lib(ty, "Matcher")
+        {
+            open.push(name.clone());
+        }
+    });
+    let mentions = |list: &[Stmt], name: &str| {
+        let mut n = 0;
+        walk(list, &mut |e| n += usize::from(is_local(e, name)), &mut |_| {});
+        n
+    };
+    for name in open {
+        let all = mentions(body, &name);
+        let mut found = false;
+        crate::stretches::each_list(body, &mut |list| {
+            for i in 0..list.len() {
+                if found || mentions(&list[i..=i], &name) != all {
+                    continue;
+                }
+                let StmtKind::If { c, .. } = &mut list[i].kind else { continue };
+                let Some(first) = begins(c, &name) else { continue };
+                let line = first.line;
+                let ty = first.ty.clone();
+                let own = Expr { kind: ExprKind::Local(name.clone()), ..first.clone() };
+                let ExprKind::Assign { value, .. } = std::mem::replace(first, own).kind else { continue };
+                let new = StmtKind::Let { name: name.clone(), ty, init: Some(*value) };
+                list.insert(i, Stmt { line, kind: new });
+                found = true;
+            }
+        });
+        if found {
+            crate::stretches::each_list(body, &mut |list| {
+                list.retain(|s| !matches!(&s.kind, StmtKind::Let { name: n, init: None, .. } if *n == name));
+            });
+        }
+    }
+}
+
+/// Where a test begins with giving the matcher its value.
+fn begins<'a>(c: &'a mut Expr, name: &str) -> Option<&'a mut Expr> {
+    if matches!(&c.kind, ExprKind::Assign { target, value } if is_local(target, name) && new_matcher(value).is_some())
+    {
+        return Some(c);
+    }
+    match &mut c.kind {
+        ExprKind::Op(_, args) => begins(args.first_mut()?, name),
+        ExprKind::Binary { l, .. } => begins(l, name),
+        ExprKind::Unary { e, .. } | ExprKind::Cast(e) => begins(e, name),
+        _ => None,
+    }
 }
 
 /// Whether what a text is asked for takes more than the methods of Rust's texts.
@@ -275,6 +340,7 @@ fn is_local(e: &Expr, name: &str) -> bool {
 fn new_matcher(e: &Expr) -> Option<(&Expr, &Expr)> {
     match &e.kind {
         ExprKind::Op(name, args) if name == "matcher.new" => Some((&args[0], &args[1])),
+        ExprKind::Op(name, args) if name == "needed" => new_matcher(&args[0]),
         _ => None,
     }
 }
