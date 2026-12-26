@@ -364,7 +364,7 @@ impl Gen<'_> {
             Some(l) if l.mode == Mode::Own && self.parting.contains(&e.id) => self.local_val(&l),
             _ => self.moved_out(obj)?,
         };
-        if from.boxed && self.pointer(class) == "Rc" {
+        if from.boxed && self.pointer(class) == "Rc" || self.is_counted(from.ty) {
             return None;
         }
         let from = self.solid(from, false);

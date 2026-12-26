@@ -5776,8 +5776,9 @@ impl Gen<'_> {
                     // `1d` and `0x1p3` are numbers in Java.
                     if let ExprKind::Str(text) = &args[0].kind
                         && let number = text.trim().to_ascii_lowercase()
-                        && (number.starts_with("0x") || number.parse::<f64>().is_err())
-                        && number.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                        && let number = number.trim_start_matches(['+', '-'])
+                        && (number.starts_with("0x") && number.contains('p')
+                            || number.strip_suffix(['d', 'f']).is_some_and(|n| n.parse::<f64>().is_ok()))
                     {
                         self.error("a number written in a way that Rust does not read");
                     }

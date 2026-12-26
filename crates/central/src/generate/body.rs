@@ -909,7 +909,8 @@ impl Gen<'_> {
             Shape::Class(c) => snake(&self.p.classes[c].short),
             _ => "current".to_string(),
         };
-        self.free_name(&base)
+        let base = if self.has_name(&base) { "current" } else { &base };
+        self.free_name(base)
     }
 
     /// The place as an `Option` of what a pattern can bind, and how the name then holds it.
@@ -1860,7 +1861,6 @@ impl Gen<'_> {
             && let Some(n) = null_local(c)
             && self.locals.get(&n).is_some_and(|l| l.null)
             && !self.narrow.contains_key(&n)
-            && !crate::specialize::assigns(rest, &n)
         {
             let mut used = false;
             walk(
@@ -1879,9 +1879,15 @@ impl Gen<'_> {
                 let nothing = without_missing(t, &n);
                 let other = self.block(nothing.as_deref().unwrap_or(t), &Tail::None);
                 let boxed = mode == Mode::Own && l.boxed;
-                self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
+                // What gets another value later keeps its own name for that.
+                let rust = match crate::specialize::assigns(rest, &n) {
+                    true => self.other_name(l.ty),
+                    false => l.rust.clone(),
+                };
+                let there = Local { rust: rust.clone(), mode, null: false, boxed, ..l };
+                self.narrow.insert(n.clone(), there);
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
-                return (let_some(&format!("{word}{}", l.rust), &subject, &other), 0);
+                return (let_some(&format!("{word}{rust}"), &subject, &other), 0);
             }
         }
         if e.is_empty()

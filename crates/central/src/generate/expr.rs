@@ -3055,7 +3055,7 @@ impl Gen<'_> {
         }
     }
 
-    fn has_name(&self, n: &str) -> bool {
+    pub fn has_name(&self, n: &str) -> bool {
         let is = |l: &Local, n: &str| {
             let named = |l: &Local| l.rust.trim_start_matches(['(', '*']).trim_end_matches(')') == n;
             named(l) || l.fields.as_ref().is_some_and(|f| f.values().any(named))
