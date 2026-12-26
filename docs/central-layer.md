@@ -209,6 +209,10 @@ would know twice, such as the action that an inner class is made in and that its
 too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
 ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
 `Unit { id, weapon: Weapon { unit_id: id } }`.
+What belongs to an object that is at hand wherever it is used does not keep it
+([`belongs.rs`](../crates/central/src/belongs.rs)): the states of a parser, the nodes of a tree or what
+walks a list are given their owner, `state.produce(parser)` and `walk.next(&ring)`, if the values of each
+method can be followed back to one owner.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is

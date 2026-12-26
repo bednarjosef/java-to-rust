@@ -24,6 +24,7 @@ mod any_kind;
 mod apart;
 mod asked;
 mod begun;
+mod belongs;
 mod bodies;
 mod bounds;
 mod bridges;
@@ -768,6 +769,10 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
+    if let Some(with) = left::tried("belongs", || belongs::improve(&closed)).flatten() {
+        closed = with;
+    }
+    passed_step("  belongs");
     left::passes(&mut closed, |p| {
         left::pass("statics", p, constants::improve);
         left::pass("alone", p, alone::improve);
