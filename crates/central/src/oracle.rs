@@ -641,6 +641,8 @@ impl Oracle<'_> {
             }
             let checked = self.checker.check(&drafts.iter().map(|(_, d)| d).collect::<Vec<_>>(), false)?;
             let mut better = None;
+            // Alone each of them would do; whether they all do with the other one gone, too, is next.
+            let mut fine: Vec<Repair> = Vec::new();
             for ((group, draft), checked) in drafts.into_iter().zip(checked) {
                 if !checked.errors.is_empty() {
                     if group.len() == 1 {
@@ -653,10 +655,10 @@ impl Oracle<'_> {
                     self.say(|| format!("does without {group:?}"));
                     better = Some((draft, checked));
                 } else {
-                    // Alone it would do; whether it does with the other one gone, too, is next.
-                    groups.push(group);
+                    fine.extend(group);
                 }
             }
+            groups.extend((!fine.is_empty()).then_some(fine));
             if let Some((draft, checked)) = better {
                 (best, accepted) = (draft, checked);
             }
