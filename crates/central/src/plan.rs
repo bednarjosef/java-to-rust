@@ -709,8 +709,10 @@ impl Plan {
             Shape::Entry | Shape::Opt => {
                 depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))
             }
-            Shape::Random | Shape::Input | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),
-            Shape::Builder | Shape::Iter | Shape::Stream => false,
+            Shape::Builder | Shape::Random | Shape::Input | Shape::Lines => {
+                d.has(&Repair::PoolNode(f.root(t.node)))
+            }
+            Shape::Iter | Shape::Stream => false,
             Shape::Lib(_) | Shape::Guarded => !f.takes_turns(t) || d.has(&Repair::Several(f.root(t.node))),
             _ => true,
         }
@@ -736,6 +738,7 @@ impl Plan {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
+            | Shape::Builder
             | Shape::Random
             | Shape::Input
             | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),

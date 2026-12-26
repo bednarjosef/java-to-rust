@@ -434,6 +434,7 @@ impl Gen<'_> {
 
     /// A value as part of a text.
     pub fn piece(&mut self, v: Val) -> Piece {
+        let v = self.builder_there(v);
         if self.literal() {
             let mut parts = self.written(v, false);
             return match parts.len() {
@@ -658,6 +659,7 @@ impl Gen<'_> {
         if !self.pooled_node(v.ty) {
             return v;
         }
+        let v = self.which_builder(v);
         let inner = self.container_ty(v.ty);
         let pool = self.pool(&inner);
         self.world(1);
