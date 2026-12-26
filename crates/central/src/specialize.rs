@@ -4,6 +4,7 @@
 //! variable, and every call of a method knows the implementations it can reach.
 
 use crate::ir::*;
+use crate::left::pass;
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -253,34 +254,36 @@ fn close_with(program: &Program, same: HashMap<String, Vec<Type>>) -> Result<Clo
     s.inline_accessors();
     s.order_statics();
     s.out.exprs = s.next;
-    crate::sorters::sorters(&mut s.out);
-    crate::built::build(&mut s.out);
-    crate::matchers::matchers(&mut s.out);
-    crate::simplify::simplify(&mut s.out);
-    crate::begun::begin(&mut s.out);
-    crate::chosen::choose(&mut s.out);
-    crate::formats::formats(&mut s.out);
-    crate::views::views(&mut s.out);
-    crate::always::always(&mut s.out);
-    dissolved(&mut s.out);
-    crate::opened::open(&mut s.out);
-    crate::unrelated::apart(&mut s.out);
-    crate::joined::join(&mut s.out);
-    crate::gathered::gather(&mut s.out);
+    let p = &mut s.out;
+    pass("sorters", p, crate::sorters::sorters);
+    pass("built", p, crate::built::build);
+    pass("matchers", p, crate::matchers::matchers);
+    pass("simplify", p, crate::simplify::simplify);
+    pass("begun", p, crate::begun::begin);
+    pass("chosen", p, crate::chosen::choose);
+    pass("formats", p, crate::formats::formats);
+    pass("views", p, crate::views::views);
+    pass("always", p, crate::always::always);
+    pass("dissolved", p, dissolved);
+    pass("opened", p, crate::opened::open);
+    pass("unrelated", p, crate::unrelated::apart);
+    pass("joined", p, crate::joined::join);
+    pass("gathered", p, crate::gathered::gather);
     Ok(s.out)
 }
 
 /// Takes away what the program can do without: one thing that goes can leave another without a use.
 pub fn dissolved(p: &mut Closed) {
-    if crate::settings::improve(p) {
-        crate::simplify::simplify(p);
+    let simplify = |p: &mut Closed| pass("simplify", p, crate::simplify::simplify);
+    if pass("settings", p, crate::settings::improve) {
+        simplify(p);
     }
     for round in 1..=12 {
-        if !crate::dissolve::dissolve(p) && !crate::settings::improve(p) {
+        if !crate::dissolve::dissolve(p) && !pass("settings", p, crate::settings::improve) {
             break;
         }
         crate::passed_step(&format!("    dissolved, round {round}"));
-        crate::simplify::simplify(p);
+        simplify(p);
         crate::passed_step("    simplified");
     }
 }
