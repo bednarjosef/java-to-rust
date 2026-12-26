@@ -59,7 +59,6 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
     }
     // Which of its arguments each call gives as copies, and which methods give copies.
     let mut given: HashMap<ExprId, Vec<usize>> = HashMap::new();
-    let mut seen_through = HashSet::new();
     let nowhere = Vec::new();
     let mut give = |e: &Expr, body: &[Stmt]| {
         let to = targets(p, e);
@@ -87,11 +86,7 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
         let body = m.body.as_ref().unwrap_or(&nowhere);
         walk(body, &mut |e| give(e, body), &mut |_| {});
     }
-    crate::dissolve::each_expr(p, &mut |e| {
-        if !read.contains(&e.id) {
-            seen_through.extend(targets(p, e));
-        }
-    });
+    let seen_through = seen_through(p, &read);
     let mut gives: HashSet<MethodKey> = p
         .methods
         .iter()
@@ -141,6 +136,35 @@ pub fn copied(p: &Closed, of: &Of, out: &mut Closed) {
             }
         });
     }
+}
+
+/// The methods whose value something else is done with than to go over it, there or where a method
+/// that gives it on is called.
+fn seen_through(p: &Closed, read: &HashSet<ExprId>) -> HashSet<MethodKey> {
+    let mut on: HashMap<ExprId, &MethodKey> = HashMap::new();
+    let mut given: HashMap<&MethodKey, Vec<MethodKey>> = HashMap::new();
+    for (k, m) in &p.methods {
+        returned(m, &mut |e| {
+            for call in parts(e).into_iter().filter(|e| matches!(e.kind, ExprKind::Call { .. })) {
+                on.insert(call.id, k);
+                given.entry(k).or_default().extend(targets(p, call));
+            }
+        });
+    }
+    let mut open = Vec::new();
+    crate::dissolve::each_expr(p, &mut |e| {
+        if !read.contains(&e.id) && !on.contains_key(&e.id) {
+            open.extend(targets(p, e));
+        }
+    });
+    let mut out = HashSet::new();
+    while let Some(k) = open.pop() {
+        if !out.contains(&k) {
+            open.extend(given.get(&k).into_iter().flatten().cloned());
+            out.insert(k);
+        }
+    }
+    out
 }
 
 /// The values that `e` is one of, but for `null`.
@@ -443,12 +467,12 @@ impl Walks<'_> {
         }
     }
 
-    /// The calls whose value is gone over right where it is given.
+    /// The calls whose value is gone over right where it is given, or that nothing is done with.
     fn read_at_once(&self, body: &[Stmt], out: &mut HashSet<ExprId>) {
         let read = std::cell::RefCell::new(out);
         walk(body, &mut |e| read.borrow_mut().extend(self.walked(e).into_iter().map(|a| a.id)), &mut |s| {
-            if let StmtKind::Each { over, .. } = &s.kind {
-                read.borrow_mut().insert(over.id);
+            if let StmtKind::Each { over: e, .. } | StmtKind::Expr(e) = &s.kind {
+                read.borrow_mut().insert(e.id);
             }
         });
     }

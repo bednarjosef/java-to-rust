@@ -657,6 +657,7 @@ whole-program/FunctionsThatFill
 whole-program/FuturesOfAPool
 whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
+whole-program/GivenEitherWay
 whole-program/HandedIterators
 whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
