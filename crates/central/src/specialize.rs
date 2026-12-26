@@ -37,6 +37,8 @@ pub struct Closed {
     pub untested: HashSet<ExprId>,
     /// The methods that each class says it has, with code or without, by class and name.
     pub declared: BTreeSet<(String, String)>,
+    /// The enums with a constant whose making fails, where something sees that.
+    pub failing: BTreeSet<String>,
     /// The statics that get a value before anything reads them.
     pub given: HashSet<(String, String)>,
     /// The classes whose only object is gone: what it had are statics.

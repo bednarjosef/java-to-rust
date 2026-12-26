@@ -589,6 +589,7 @@ whole-program/ChangedInside
 whole-program/CharSequenceOrNull
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
+whole-program/CheckedConstants
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject

@@ -9,6 +9,7 @@ use crate::specialize::{Closed, MethodKey, Static};
 use crate::touches::Touches;
 use hashbrown::HashMap;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// How many steps the work for all statics takes at most, and how deep its calls go.
@@ -100,8 +101,12 @@ struct Work<'p> {
     now: usize,
     /// It changed something that was there before.
     changed: bool,
+    /// It came to something that fails.
+    fails: bool,
     steps: usize,
     depth: usize,
+    /// The statics that fail, by their places.
+    failed: Vec<usize>,
 }
 
 pub fn improve(p: &mut Closed) {
@@ -125,7 +130,7 @@ pub fn improve(p: &mut Closed) {
     if !p.statics.iter().any(wanted) {
         return;
     }
-    let found = evaluate(p, &wanted);
+    let (found, _) = evaluate(p, &wanted);
     for (i, kind) in found {
         let s = &mut p.statics[i];
         let init = s.init.as_mut().expect("it has been worked out");
@@ -155,8 +160,30 @@ fn takes_work(e: &Expr) -> bool {
     works
 }
 
+/// The enums that cannot be made: one of the constants fails.
+pub fn failing(p: &Closed) -> BTreeSet<String> {
+    let enums: Vec<(&String, &Class)> = p.classes.iter().filter(|(_, c)| !c.constants.is_empty()).collect();
+    // The objects of those that have more than a few values are in a static of the enum.
+    let table = |s: &Static| {
+        matches!(&s.ty, Type::Array(of) if matches!(**of, Type::Class(..)))
+            && p.classes.get(&s.class).is_some_and(|c| !c.constants.is_empty())
+    };
+    let (_, mut w) = evaluate(p, &table);
+    let mut out: BTreeSet<String> = w.failed.iter().map(|i| p.statics[*i].class.clone()).collect();
+    for (name, c) in enums {
+        for k in &c.constants {
+            w.fails = false;
+            let known = w.constant(&name.as_str().into(), &k.name.as_str().into());
+            if known.is_err() && w.fails {
+                out.insert(name.clone());
+            }
+        }
+    }
+    out
+}
+
 /// The values of the statics that are wanted, by their places, as far as they can be found.
-fn evaluate(p: &Closed, wanted: &dyn Fn(&Static) -> bool) -> Vec<(usize, ExprKind)> {
+fn evaluate<'p>(p: &'p Closed, wanted: &dyn Fn(&Static) -> bool) -> (Vec<(usize, ExprKind)>, Work<'p>) {
     let last = p.statics.iter().rposition(wanted).unwrap_or(0);
     let mut places: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for (i, s) in p.statics.iter().enumerate() {
@@ -169,13 +196,15 @@ fn evaluate(p: &Closed, wanted: &dyn Fn(&Static) -> bool) -> Vec<(usize, ExprKin
         constants: HashMap::new(),
         now: 0,
         changed: false,
+        fails: false,
         steps: STEPS,
         depth: 0,
+        failed: Vec::new(),
     };
     let mut touches: Option<Touches> = None;
     let mut out = Vec::new();
     for (i, s) in p.statics.iter().enumerate().take(last + 1) {
-        (w.now, w.changed, w.depth) = (i + 1, false, 0);
+        (w.now, w.changed, w.fails, w.depth) = (i + 1, false, false, 0);
         let mut frame = Frame { locals: Vec::new(), this: Value::Null };
         let value = match &s.init {
             None => Ok(first(&s.ty)),
@@ -192,6 +221,9 @@ fn evaluate(p: &Closed, wanted: &dyn Fn(&Static) -> bool) -> Vec<(usize, ExprKin
                 w.values[i] = Some(value);
             }
             Err(Unknown) => {
+                if w.fails {
+                    w.failed.push(i);
+                }
                 let Some(init) = &s.init else { continue };
                 let body = [Stmt { line: init.line, kind: StmtKind::Expr(init.clone()) }];
                 let touches = touches.get_or_insert_with(|| Touches::find(p));
@@ -207,7 +239,7 @@ fn evaluate(p: &Closed, wanted: &dyn Fn(&Static) -> bool) -> Vec<(usize, ExprKin
             }
         }
     }
-    out
+    (out, w)
 }
 
 /// Marks what the value leads to as something that is not known any more.
@@ -527,7 +559,11 @@ impl<'p> Work<'p> {
                 self.call(&(class.clone(), ctor.clone()), f.this.clone(), args)?;
             }
             StmtKind::Fields => {}
-            StmtKind::Construct { .. } | StmtKind::Throw(_) | StmtKind::Try { .. } => return Err(Unknown),
+            StmtKind::Throw(_) => {
+                self.fails = true;
+                return Err(Unknown);
+            }
+            StmtKind::Construct { .. } | StmtKind::Try { .. } => return Err(Unknown),
         }
         Ok(End::Next)
     }
@@ -751,7 +787,7 @@ impl<'p> Work<'p> {
         if fits != n && self.p.traps { Err(Unknown) } else { Ok(Value::Int(fits)) }
     }
 
-    fn binary(&self, op: BinOp, l: &Value, r: &Value, ty: &Type) -> Known<Value> {
+    fn binary(&mut self, op: BinOp, l: &Value, r: &Value, ty: &Type) -> Known<Value> {
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             let same = match (l, r) {
                 (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
@@ -794,6 +830,7 @@ impl<'p> Work<'p> {
         }
         let long = matches!(ty, Type::I64 | Type::Size);
         let by = if long { b & 63 } else { b & 31 } as u32;
+        self.fails |= matches!(op, BinOp::Div | BinOp::Rem) && b == 0;
         let n = match op {
             BinOp::Add => a.checked_add(b),
             BinOp::Sub => a.checked_sub(b),

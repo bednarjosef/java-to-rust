@@ -208,32 +208,34 @@ pub const STARTING: [&str; 5] = [
     "java.lang.NoClassDefFoundError",
 ];
 
-/// Whether the constants can be made as the program starts: nobody sees when that is, and none of
-/// them asks for what is in the table before it is there.
-fn made_early(p: &Program, c: &Class) -> bool {
-    let mut caught = false;
-    for m in p.classes.iter().flat_map(|c| &c.methods) {
+/// Whether something in these takes what a class fails with as it starts.
+pub fn starts_watched<'a>(mut methods: impl Iterator<Item = &'a Method>) -> bool {
+    methods.any(|m| {
+        let mut caught = false;
         walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
             if let StmtKind::Try { catches, .. } = &s.kind {
                 caught |= catches.iter().flat_map(|c| &c.classes).any(|c| STARTING.contains(&c.as_str()));
             }
         });
-    }
+        caught
+    })
+}
+
+/// Whether the constants can be made as the program starts: nobody sees when that is, and none of
+/// them asks for what is in the table before it is there.
+fn made_early(p: &Program, c: &Class) -> bool {
     let own = c.methods.iter().filter(|m| makes(m)).count();
     run(p, c).into_iter().enumerate().all(|(i, body)| {
-        let (mut shows, mut throws) = (false, false);
-        walk(
-            body,
-            &mut |e| match &e.kind {
-                ExprKind::Op(op, _) => {
-                    shows |= ["out.", "err.", "input."].iter().any(|k| op.starts_with(k)) || op == "sys.exit";
-                }
-                ExprKind::Field { class, .. } => shows |= i >= own && *class == c.name,
-                _ => {}
-            },
-            &mut |s| throws |= matches!(s.kind, StmtKind::Throw(_)),
-        );
-        !shows && !(caught && throws)
+        let mut shows = false;
+        let mut look = |e: &Expr| match &e.kind {
+            ExprKind::Op(op, _) => {
+                shows |= ["out.", "err.", "input."].iter().any(|k| op.starts_with(k)) || op == "sys.exit";
+            }
+            ExprKind::Field { class, .. } => shows |= i >= own && *class == c.name,
+            _ => {}
+        };
+        walk(body, &mut look, &mut |_| {});
+        !shows
     })
 }
 

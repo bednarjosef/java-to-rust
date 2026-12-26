@@ -1458,11 +1458,14 @@ impl Gen<'_> {
     }
 
     /// Refuses the constants of an enum whose making a program can tell from giving their fields'
-    /// values where they are asked for: one that runs code of its own, or one that can fail in a
-    /// program that goes on after such a failure.
+    /// values where they are asked for: one that runs code of its own, or one that fails in a program
+    /// that goes on after such a failure.
     fn check_constants(&mut self, i: usize) {
-        let watched = self.catches_errors();
         for c in self.plan.families[i].classes.clone() {
+            if self.p.failing.contains(&c) {
+                self.error("an enum whose making fails, in a program that sees that");
+                return;
+            }
             for k in self.p.classes[&c].constants.clone() {
                 let Some(m) = self.p.methods.get(&(c.clone(), k.ctor.clone())).cloned() else { continue };
                 self.method = (c.clone(), k.ctor.clone());
@@ -1473,61 +1476,8 @@ impl Gen<'_> {
                     self.error("an enum whose constructor does more than fill in its fields");
                     return;
                 }
-                let args = k.args.iter().map(|a| Stmt { line: a.line, kind: StmtKind::Expr(a.clone()) });
-                if watched && self.making_can_fail(&args.chain(body.iter().cloned()).collect::<Vec<_>>()) {
-                    self.error(format!("the constant {} of an enum, whose making can fail", k.name));
-                    return;
-                }
             }
         }
-    }
-
-    /// Whether the program has a catch that takes what a class fails with while it starts.
-    fn catches_errors(&self) -> bool {
-        let mut found = false;
-        for m in self.p.methods.values() {
-            walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
-                if let StmtKind::Try { catches, .. } = &s.kind {
-                    found |= catches
-                        .iter()
-                        .flat_map(|c| &c.classes)
-                        .any(|c| crate::enums::STARTING.contains(&c.as_str()));
-                }
-            });
-        }
-        found
-    }
-
-    /// Whether running the code can throw, or divide by what may be zero.
-    fn making_can_fail(&self, body: &[Stmt]) -> bool {
-        let mut found = false;
-        let mut seen = HashSet::new();
-        let mut work: Vec<MethodKey> = Vec::new();
-        let mut look = |body: &[Stmt], work: &mut Vec<MethodKey>| {
-            let mut throws = false;
-            walk(
-                body,
-                &mut |e| {
-                    if let ExprKind::Binary { op: BinOp::Div | BinOp::Rem, r, .. }
-                    | ExprKind::Update { op: BinOp::Div | BinOp::Rem, value: r, .. } = &e.kind
-                    {
-                        found |= !e.ty.is_float() && !matches!(r.kind, ExprKind::Int(n) if n != 0);
-                    }
-                },
-                &mut |s| throws |= matches!(s.kind, StmtKind::Throw(_)),
-            );
-            found |= throws;
-            work.extend(crate::touches::calls(self.p, body));
-        };
-        look(body, &mut work);
-        while let Some(k) = work.pop() {
-            if seen.insert(k.clone())
-                && let Some(b) = self.p.methods.get(&k).and_then(|m| m.body.as_ref())
-            {
-                look(b, &mut work);
-            }
-        }
-        found
     }
 
     /// The value that the constant `k` gives to a field.
