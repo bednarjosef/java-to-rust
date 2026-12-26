@@ -18,6 +18,7 @@ pub mod certain;
 pub mod chained;
 mod chains;
 pub mod changed;
+mod command;
 mod compared;
 mod cursors;
 pub mod direct;
@@ -408,6 +409,8 @@ pub struct Gen<'a> {
     pub panics: bool,
     /// Whether it asks for one of its files by a name that only a run tells.
     pub asks: bool,
+    /// Something takes several elements at a time, as the crate `itertools` does.
+    pub itertools: bool,
     /// Whether something catches what the machine raises.
     pub guards: bool,
 
@@ -463,6 +466,8 @@ pub struct Gen<'a> {
     alone: bool,
     /// The function that is written next goes straight to a call, which says what it takes.
     given_away: bool,
+    /// The next closure is the first of several that get their type from it.
+    first_given: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -707,6 +712,7 @@ impl<'a> Gen<'a> {
             told: start.told.clone(),
             panics: false,
             asks: false,
+            itertools: false,
             guards: false,
             method: MethodKey::default(),
             group: MethodKey::default(),
@@ -736,6 +742,7 @@ impl<'a> Gen<'a> {
             handed: 0,
             alone: false,
             given_away: false,
+            first_given: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),

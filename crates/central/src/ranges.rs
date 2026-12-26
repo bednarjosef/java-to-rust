@@ -107,7 +107,11 @@ impl Count {
         let block = |start: Expr, end: Expr, by: i64, name: &str, body: Vec<Stmt>| {
             let ty = start.ty.clone();
             let i = || Box::new(new(ty.clone(), ExprKind::Local(name.to_string())));
-            let test = if by > 0 { BinOp::Lt } else { BinOp::Gt };
+            let test = match by {
+                _ if op == "stream.range_closed" => BinOp::Le,
+                1.. => BinOp::Lt,
+                _ => BinOp::Gt,
+            };
             let step = ExprKind::Update {
                 target: i(),
                 op: if by > 0 { BinOp::Add } else { BinOp::Sub },
@@ -133,7 +137,7 @@ impl Count {
             ])
         };
         match (op.as_str(), &args[..]) {
-            ("stream.range", [start, end]) | ("stream.range_by", [start, end, _]) => {
+            ("stream.range" | "stream.range_closed", [start, end]) | ("stream.range_by", [start, end, _]) => {
                 let by = match args.get(2).map(|a| &a.kind) {
                     None => 1,
                     Some(ExprKind::Int(by)) if *by != 0 => *by,

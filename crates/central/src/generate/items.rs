@@ -2326,7 +2326,10 @@ impl Gen<'_> {
                 texts.insert(i, text);
             }
         }
-        let mut code = String::new();
+        let mut code = self.command_struct(&format!(
+            "{free}{main}{}",
+            texts.values().map(String::as_str).collect::<String>()
+        ));
         if !constants.is_empty() {
             code.push_str(&constants);
             code.push('\n');
@@ -2457,6 +2460,12 @@ impl Gen<'_> {
         if !linked.is_empty() {
             out.insert_str(0, &format!("use indexmap::{};\n", list(&linked)));
         }
+        if code.contains("#[derive(Parser)]") {
+            out.push_str("use clap::Parser;\n");
+        }
+        if self.itertools {
+            out.push_str("use itertools::Itertools;\n");
+        }
         let format = code.contains("fmt::");
         let write = code.split("write!(").skip(1).any(|rest| !rest.starts_with("f,"))
             || code.contains("f.write_char(");
@@ -2466,7 +2475,7 @@ impl Gen<'_> {
             (false, true) => out.push_str("use std::fmt::Write;\n"),
             _ => {}
         }
-        if code.contains(".write_all(") {
+        if code.contains(".write_all(") || code.contains("stdout().flush()") {
             let bare = !write && !words.has("Write");
             out.push_str(if bare { "use std::io::Write;\n" } else { "use std::io::Write as _;\n" });
         }

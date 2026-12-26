@@ -27,6 +27,7 @@ impl Gen<'_> {
             && match self.f.shape(elem) {
                 Shape::Prim(p) => !matches!(p, Type::F32 | Type::F64),
                 Shape::Str => true,
+                Shape::Entry => self.partly_ordered(elem) == Some(true),
                 Shape::Class(c) => {
                     let family = self.family(c);
                     family.form == Form::Constants
@@ -36,7 +37,6 @@ impl Gen<'_> {
                                 .iter()
                                 .any(|m| self.p.implementation(m, "compareTo/1").is_some())
                 }
-                Shape::Entry => self.partly_ordered(elem) == Some(true),
                 _ => false,
             };
         let of = match self.f.shape(elem).clone() {
