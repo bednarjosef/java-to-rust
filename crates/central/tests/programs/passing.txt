@@ -399,6 +399,7 @@ features/PublicCloneOfDates
 features/QualifiedInnerCreation
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
+features/QuestionsWithNames
 features/QuietInitializerCalls
 features/QuotientsOfMixedNumbers
 features/RangeAnalysisLoops
@@ -572,6 +573,7 @@ whole-program/ArraysThatGrowByOne
 whole-program/AskedAnyway
 whole-program/AskedByInterface
 whole-program/AskedLater
+whole-program/AskedOfACopy
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
@@ -601,6 +603,7 @@ whole-program/ChangedInside
 whole-program/CharSequenceOrNull
 whole-program/CharacterSteps
 whole-program/CharactersInPairs
+whole-program/CheckedTables
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
@@ -656,6 +659,7 @@ whole-program/FieldsWithOneValue
 whole-program/FilledByOthers
 whole-program/FilledFromTheStart
 whole-program/FilledInAfterwards
+whole-program/FilledInBraces
 whole-program/FilledInSteps
 whole-program/FilledInTurn
 whole-program/FilledThenGiven
@@ -707,6 +711,7 @@ whole-program/KeptOrders
 whole-program/KeptWhenFound
 whole-program/KeysWithOwnEquals
 whole-program/KindsAsked
+whole-program/KindsInOneMatch
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
