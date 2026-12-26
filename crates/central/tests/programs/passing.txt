@@ -888,6 +888,7 @@ whole-program/OneOrTheOther
 whole-program/OnePerKind
 whole-program/OneStepAtAKey
 whole-program/OneStepCanFail
+whole-program/OnesBefore
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrderKept
