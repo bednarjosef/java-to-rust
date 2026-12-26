@@ -5864,6 +5864,14 @@ impl Gen<'_> {
             "str.trim_start" | "str.trim_end" => {
                 Val { mode: Mode::Ref, ..out!("{}.{}()", text!(0), &name[4..]) }
             }
+            "str.distance" => {
+                self.helpers.insert("distance");
+                out!("distance({}, {})", self.text_of(&args[0]), self.text_of(&args[1]))
+            }
+            "str.distance_ignore_case" => {
+                self.helpers.insert("distance");
+                out!("distance(&{}.to_lowercase(), &{}.to_lowercase())", text!(0), text!(1))
+            }
             "str.compare_ignore_case" => {
                 let code = format!("{}.to_lowercase().cmp(&{}.to_lowercase()) as i32", text!(0), text!(1));
                 self.own_val(code, AS, ty)

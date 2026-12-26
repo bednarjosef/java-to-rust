@@ -96,6 +96,7 @@ features/CodePointReader
 features/Colours
 features/ComparableImpl
 features/CompareToNull
+features/ComparedByHowFar
 features/ComparedWithItself
 features/CompoundAssignIndexedByLength
 features/CompoundAssignmentsThatThrow

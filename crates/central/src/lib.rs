@@ -41,6 +41,7 @@ mod construct;
 mod copies;
 mod counts;
 mod dissolve;
+mod distances;
 mod drained;
 mod early;
 mod elements;
@@ -780,6 +781,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         left::pass("ahead", p, ahead::improve);
         left::pass("made", p, made::improve);
         left::pass("rest", p, rest::improve);
+        left::pass("distances", p, distances::improve);
     });
     passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
