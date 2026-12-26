@@ -71,6 +71,7 @@ features/BoxedArrays
 features/BoxedIncrements
 features/Boxing
 features/BuilderChainsCaught
+features/BuildersGivenBack
 features/CallsThroughManyLambdas
 features/CapturedLocals
 features/CastMessages
@@ -90,12 +91,14 @@ features/ChosenThenTested
 features/ClassCastCaught
 features/ClassNumberTests
 features/CloneCloneable
+features/ClonesOfItself
 features/ClosureDefaultMethods
 features/ClosureForms
 features/CodePointReader
 features/Colours
 features/ComparableImpl
 features/CompareToNull
+features/ComparedByHowFar
 features/ComparedWithItself
 features/CompoundAssignIndexedByLength
 features/CompoundAssignmentsThatThrow
@@ -131,6 +134,7 @@ features/CopiedInside
 features/CountedByHand
 features/CountedDown
 features/CountedInConstructors
+features/CountedOnFromNothing
 features/CountingLoops
 features/CovariantArrayStoreValues
 features/CovariantConstantBodies
@@ -207,12 +211,12 @@ features/FloatingPrinting
 features/FloatingPrintingSweep
 features/FloatingRemainders
 features/FloorModExceptions
+features/FloorsOfTwoSizes
 features/ForEachEnumIterable
 features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
-features/FormatsHandedOn
 features/FormatsWithNames
 features/FoundOrNot
 features/FoundWhereItIsMissing
@@ -231,6 +235,7 @@ features/GoesOnWithAPart
 features/GrowingArrays
 features/GuardedCasts
 features/HalvesOfCharacters
+features/HalvesOfItsOwn
 features/HeapArrayBoundsGuards
 features/HeldInBranches
 features/Hello
@@ -309,6 +314,7 @@ features/LoopsInLoopsThatLook
 features/LoopsOverKnownLengths
 features/LoopsOverPossiblyNullArrays
 features/LoopsToTextLength
+features/LoopsWithoutEnd
 features/MainArguments
 features/MainArgumentsPlain
 features/MainClassInitializerInTry
@@ -381,6 +387,7 @@ features/ObjectLevelInheritance
 features/ObjectValueIdentity
 features/Objects
 features/ObjectsMadeInLambdaBodies
+features/OneAfterAnother
 features/OnlyOneBelow
 features/OrderOfChanges
 features/OverflowAnalysis
@@ -389,6 +396,7 @@ features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnEqualsByHand
 features/OwnedTypeArguments
+features/PartsOfALine
 features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments
@@ -406,6 +414,7 @@ features/QualifiedInnerCreation
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
 features/QuestionsWithNames
+features/QueuesThatGrow
 features/QuietInitializerCalls
 features/QuotientsOfMixedNumbers
 features/RangeAnalysisLoops
@@ -428,6 +437,7 @@ features/SeparateToStringGroups
 features/SharedArrayIncrements
 features/SharedStringsInSwitchesAndConstructors
 features/ShiftDistances
+features/ShownBeforeAChange
 features/SlotsOfAnyKind
 features/SmallIntegers
 features/SmallTypesInContainers
@@ -449,6 +459,7 @@ features/StaticInit
 features/StaticObjectFields
 features/StaticUpdates
 features/StaticsNamedAlikeButCase
+features/StaticsThatCountUp
 features/StdNamedClasses
 features/StepsInTests
 features/StringArrayElementEqualsLoopVar
@@ -534,6 +545,7 @@ features/UnrelatedComparisons
 features/UnsignedParseNull
 features/ValuesOfManyKinds
 features/Varargs
+features/VisitorsWithoutFields
 features/WhileNegatedPattern
 features/WideTextInPlace
 features/WidenedAndNarrowed
@@ -541,6 +553,8 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+porter/FormatsBehindTests
+porter/FormatsHandedOn
 porter/TablesThatShareRows
 projects/library
 projects/protected_accessors
@@ -572,6 +586,8 @@ threads/SynchronizedCounter
 threads/ThreadedLoopBoundThroughBorrow
 threads/WaitingItsTurn
 threads/WaitsForAll
+threads/WhatComesThen
+threads/WorkInHalves
 threads/WorkersOnOneDepot
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
@@ -613,12 +629,14 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuffersOfBytes
 whole-program/BuildersAsSequences
+whole-program/BuildersInSeveralPlaces
 whole-program/BuildersUsedAgain
 whole-program/BuiltByName
 whole-program/BuiltFromAnother
 whole-program/ByOwner
 whole-program/BytesAsText
 whole-program/BytesOfFiles
+whole-program/CallsInARow
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastFarFromCatch
@@ -670,6 +688,7 @@ whole-program/DecidedByConstants
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
 whole-program/DoWhileNarrowedCondition
+whole-program/EitherText
 whole-program/EitherWay
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
@@ -739,6 +758,7 @@ whole-program/GivenBackAndKept
 whole-program/GivenEitherWay
 whole-program/GivenFromTheOutset
 whole-program/GridAskedWhole
+whole-program/GroupsOfShared
 whole-program/GuardsAndKinds
 whole-program/HandedIterators
 whole-program/HandedOnByAMethod
@@ -746,6 +766,7 @@ whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
 whole-program/HarbourInParts
+whole-program/HashesByKind
 whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
 whole-program/HexLines
@@ -759,6 +780,8 @@ whole-program/IntStreams
 whole-program/IteratorsBeside
 whole-program/ItselfOrAnother
 whole-program/JdkToStrings
+whole-program/JoinedBesideOwn
+whole-program/JoinedKinds
 whole-program/JoinedParts
 whole-program/KeepsWhatItTakes
 whole-program/KeptButNotRead
@@ -792,6 +815,7 @@ whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LanguagesPassedAlong
 whole-program/LastFew
+whole-program/LateStaticsShown
 whole-program/LentClosures
 whole-program/LentFunctions
 whole-program/LentIfThere
@@ -804,6 +828,7 @@ whole-program/ListedAndReadAtOnce
 whole-program/ListenersOfUnits
 whole-program/ListsAndSets
 whole-program/ListsFromMaps
+whole-program/ListsInABag
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
 whole-program/ListsLent
@@ -871,6 +896,7 @@ whole-program/NeededInAnyCase
 whole-program/NestedNamesThatJoin
 whole-program/NeverMade
 whole-program/NextAtTheEnd
+whole-program/NoValueForTheKey
 whole-program/NobodyListens
 whole-program/NodeSpans
 whole-program/NotesCopied
@@ -897,6 +923,7 @@ whole-program/OnePerKind
 whole-program/OneStepAtAKey
 whole-program/OneStepCanFail
 whole-program/OneWriter
+whole-program/OnesBefore
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrderKept
@@ -916,6 +943,7 @@ whole-program/OwnLists
 whole-program/OwnSetsOfKinds
 whole-program/OwnSetsWalked
 whole-program/OwnTable
+whole-program/PairsOfShared
 whole-program/ParameterNullMessages
 whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
@@ -932,6 +960,7 @@ whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
+whole-program/PickedFromStream
 whole-program/PickedOnce
 whole-program/PiecesIntoOneText
 whole-program/PiecesOfSides
@@ -951,6 +980,8 @@ whole-program/PrintsThenExits
 whole-program/PrintsThenFails
 whole-program/PutTogetherByMethods
 whole-program/QueriesOfWorld
+whole-program/QueuesAndLists
+whole-program/QueuesByWay
 whole-program/QueuesOfSharedObjects
 whole-program/QuietHooks
 whole-program/RangesAndCollectors
@@ -971,6 +1002,7 @@ whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/ReversedTrees
 whole-program/RewrittenTree
+whole-program/RingsAsStreams
 whole-program/RowsGivenAlong
 whole-program/RowsHeldTwice
 whole-program/RowsMadeOnce
@@ -984,6 +1016,7 @@ whole-program/SameFromTheStart
 whole-program/SameKindAsOther
 whole-program/SameNamedAnonymousClasses
 whole-program/SameNames
+whole-program/SameStackAfterwards
 whole-program/SameTrees
 whole-program/SameUnitAgain
 whole-program/ScannerLooksAhead
@@ -992,6 +1025,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SealedPages
 whole-program/SetOnlyElsewhere
 whole-program/SetsForLists
+whole-program/SetsOfSetsShared
 whole-program/SetsOfTexts
 whole-program/SettingsCopied
 whole-program/SettingsInLines
@@ -1009,6 +1043,7 @@ whole-program/SmallCollectionMethods
 whole-program/SmallObjectsFilledFirst
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
+whole-program/SoftBuilders
 whole-program/SortedCopies
 whole-program/SortedSubMaps
 whole-program/SoughtBySame
@@ -1027,6 +1062,7 @@ whole-program/StaticsMadeOfStatics
 whole-program/Steps
 whole-program/StepsAndTables
 whole-program/StepsSometimes
+whole-program/StockByPrice
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
 whole-program/StreamsOfWalks
@@ -1045,6 +1081,7 @@ whole-program/TakenAndWalkedOnce
 whole-program/TakenAtOnce
 whole-program/TakesOverTheRest
 whole-program/TestsForThere
+whole-program/TestsShown
 whole-program/TestsThatFail
 whole-program/TextEncodings
 whole-program/TextLayout
@@ -1086,6 +1123,7 @@ whole-program/WaysToBegin
 whole-program/WhatAllKindsHave
 whole-program/WhereItWas
 whole-program/WholeObjectParameterNamedObj
+whole-program/WideTextRead
 whole-program/WidenedOnTheWay
 whole-program/WithOneThingChanged
 whole-program/WordedFailures

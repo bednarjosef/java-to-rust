@@ -613,6 +613,19 @@ impl Oracle<'_> {
             if checked.errors.len() < fewest.0 {
                 fewest = (checked.errors.len(), round);
             }
+            // Where only loans are in the way, what is worked out while something is lent can go before it.
+            if !moved
+                && checked.errors.iter().all(|e| e.borrows)
+                && let Some(main) = self.settled(draft.written.main.clone(), &draft.support)?
+            {
+                let mut draft = draft;
+                draft.written.main = main;
+                let checked = self.checker.check(&[&draft], Of::Build)?.pop().expect("one for the draft");
+                if checked.errors.is_empty() {
+                    return Ok(Repaired::Fine(draft, checked));
+                }
+                return Ok(Repaired::Refused(draft, checked.errors));
+            }
             // In a large program each round takes long, and what is left can be left open.
             let stuck = self.large && round >= fewest.1 + STUCK;
             if !moved || stuck || round + 1 == rounds {

@@ -235,6 +235,19 @@ What belongs to an object that is at hand wherever it is used does not keep it
 ([`belongs.rs`](../crates/central/src/belongs.rs)): the states of a parser, the nodes of a tree or what
 walks a list are given their owner, `state.produce(parser)` and `walk.next(&ring)`, if the values of each
 method can be followed back to one owner.
+A record that is made anew with most of what the old one had is changed instead
+([`renewed.rs`](../crates/central/src/renewed.rs)), if the field that gets it is the only holder of the old
+one: `unit = new Unit(unit.name(), unit.route(), speed)` is `self.unit.speed = speed`, and the route has
+one owner.
+A part that is made for one object and stays with it is known by that object
+([`paired.rs`](../crates/central/src/paired.rs)), if others keep it too or are handed both: where a grid
+lists the views of its units and an aim is at a view, they have the units, `units[at].view.x`, and each
+unit owns its view.
+A queue whose order looks at something beside its elements, as the nodes of a graph go by `dist[node]`, has
+that in each of them ([`carried.rs`](../crates/central/src/carried.rs)):
+`open.push(Reverse((dist[node], node)))`. A text that an object
+keeps to go through it letter by letter is a list of its letters
+([`lettered.rs`](../crates/central/src/lettered.rs)), if it can have others than those of ASCII.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
@@ -480,3 +493,7 @@ and writes both lists anew.
 
 [`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the
 programs of `corpus/benchmarks` as Java and as Rust.
+
+[`tools/ports/port.py`](../tools/ports/port.py) ports real projects, from small libraries to a simulator
+of 70,000 lines, and compares them with Java. How they do, and what is open, is in
+[porter-plans.md](porter-plans.md).

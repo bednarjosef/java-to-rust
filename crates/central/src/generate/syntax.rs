@@ -150,6 +150,14 @@ pub fn still(e: &Expr) -> bool {
         Expr::Unary(u) => still(&u.expr),
         Expr::Cast(c) => still(&c.expr),
         Expr::Struct(s) => s.rest.is_none() && s.fields.iter().all(|f| still(&f.expr)),
+        // `world.rows[row.0]`: the object that the name stands for, whatever it holds.
+        Expr::Index(i) => match (&*i.expr, &*i.index) {
+            (Expr::Field(pool), Expr::Field(id)) => {
+                let first = matches!(&id.member, syn::Member::Unnamed(n) if n.index == 0);
+                first && is_name(&pool.base, "world") && still(&id.base)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }

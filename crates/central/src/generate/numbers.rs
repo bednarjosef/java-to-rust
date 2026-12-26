@@ -185,6 +185,7 @@ impl Gen<'_> {
             ExprKind::Int(_) => (0, 0),
             // A character takes a conversion either way.
             ExprKind::Cast(c) if c.ty == Type::Char => (0, 0),
+            ExprKind::Op(name, _) if name == "enum.ordinal" => (0, 0),
             _ if let Some(int) = crate::positions::widened(e) => match self.fits(int) {
                 true => self.leaves(int),
                 false => (0, 1),
@@ -266,6 +267,7 @@ impl Gen<'_> {
                 (v.code, v.prec)
             }
             ExprKind::Op(name, args) if is_length(name) => (self.length(name, &args[0]), ATOM),
+            ExprKind::Op(name, _) if name == "enum.ordinal" => self.index_code(e),
             ExprKind::Op(name, args) => {
                 let (a, b) = if matches!(args[0].kind, ExprKind::Int(_)) { (1, 0) } else { (0, 1) };
                 let (a, b) = (self.in_size(&args[a]), self.in_size(&args[b]));

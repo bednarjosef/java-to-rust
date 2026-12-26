@@ -32,6 +32,7 @@ mod builders;
 mod built;
 mod byte_places;
 mod cached;
+mod carried;
 mod causes;
 mod characters;
 mod chosen;
@@ -45,6 +46,7 @@ mod counts;
 mod delegated;
 mod digests;
 mod dissolve;
+mod distances;
 mod drained;
 mod early;
 mod elements;
@@ -61,8 +63,10 @@ mod files;
 mod fill;
 mod filled;
 mod flags;
+mod forks;
 mod formats;
 mod functional;
+mod futures;
 mod gathered;
 mod generate;
 mod given;
@@ -74,6 +78,7 @@ mod held;
 mod infer;
 pub mod ir;
 mod iterators;
+mod its_own;
 pub mod java;
 mod joined;
 mod keepers;
@@ -88,6 +93,7 @@ mod layout;
 pub mod left;
 mod lent;
 mod lent_texts;
+mod lettered;
 mod letters;
 mod listed;
 mod locks;
@@ -108,6 +114,7 @@ mod oracle;
 mod ordered;
 mod other;
 mod outset;
+mod paired;
 mod parts;
 mod passed;
 mod patterns;
@@ -120,6 +127,8 @@ mod positions;
 mod printing;
 mod ranges;
 mod remembered;
+mod renewed;
+mod rest;
 mod said;
 mod same;
 mod selfsame;
@@ -136,6 +145,7 @@ mod spelled;
 mod spent;
 mod spread;
 mod stand_ins;
+mod stateless;
 mod still;
 mod stores;
 mod stretches;
@@ -386,9 +396,11 @@ impl Output {
 /// anything to it.
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
-        apart, assured, certain, chained, direct, goes_last, itself, maybe, one_name, otherwise, passes_on,
-        placed, plainly, repeated, shorter, spared, spelled, steady, sure, tails, through, unbraced, unused,
-        usual, which,
+        added, alike, apart, asides, assured, attempted, cases, caught, certain, chained, changed, direct,
+        fields, flat, function_names, gathered, goes_last, guards, heads, itself, locks, lone, looked,
+        lookups, maker, matched, maybe, one_name, otherwise, passes_on, peeks, pieces, placed, plainly,
+        repeated, shorter, spared, spelled, steady, stripped, sure, tails, through, twins, unbraced,
+        unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -399,6 +411,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "chained" => chained::chained(text),
         "direct" => direct::direct(text),
         "elements" => steady::elements(text, &none),
+        "heads" => heads::heads(text),
         "itself" => itself::itself(text, &none).map(|(new, _)| new),
         "lent" => steady::lent(text, &none),
         "maybe" => maybe::maybe(text),
@@ -424,6 +437,37 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
         "which" => which::which(text),
+        "taken" => locks::taken(text),
+        "peeks" => peeks::peeks(text),
+        "made" => maker::made(text, true),
+        "usual" => usual::usual(text),
+        "whole" => whole::whole(text),
+        "cases" => cases::cases(text, &none),
+        "gathered" => gathered::gathered(text),
+        "flat" => flat::flat(text),
+        "attempted" => attempted::attempted(text),
+        "caught" => caught::caught(text),
+        "guards" => guards::guarded(text, &none),
+        "lookups" => lookups::lookups(text),
+        "changed" => changed::changed(text),
+        "names" => function_names::function_names(text),
+        "unlocked" => unlocked::unlocked(text),
+        "released" => locks::released(text),
+        "asides" => asides::asides(text),
+        "lone" => lone::lone(text),
+        "pieces" => pieces::pieces(text),
+        "looked" => looked::looked(text),
+        "stripped" => stripped::stripped(text),
+        "matched" => matched::matched(text),
+        "sized" => walked::sized(text),
+        "walked" => walked::walked(text),
+        "added" => added::added(text),
+        "fields" => fields::named(text),
+        "kept" => fields::kept(text),
+        "defaults" => fields::defaults(text),
+        "cloned" => fields::cloned(text),
+        "alike" => alike::merged(text),
+        "twins" => twins::merged(text),
         _ => None,
     }
 }
@@ -798,6 +842,12 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
+    if let Some(with) = left::tried("renewed", || renewed::improve(&closed)).flatten() {
+        closed = with;
+    }
+    if let Some(with) = left::tried("paired", || paired::improve(&closed)).flatten() {
+        closed = with;
+    }
     if let Some(with) = left::tried("belongs", || belongs::improve(&closed)).flatten() {
         closed = with;
     }
@@ -808,6 +858,8 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         left::pass("drained", p, drained::improve);
         left::pass("ahead", p, ahead::improve);
         left::pass("made", p, made::improve);
+        left::pass("rest", p, rest::improve);
+        left::pass("distances", p, distances::improve);
     });
     passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
@@ -848,6 +900,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("sentinels", sentinels::improve),
         ("truths", truths::improve),
         ("turned", turned::improve),
+        ("carried", carried::improve),
         ("ordered", ordered::improve),
         ("twice", twice::improve),
         ("given", given::improve),
@@ -862,6 +915,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("asked", asked::improve),
         ("parts", parts::improve),
         ("latest", latest::improve),
+        ("lettered", lettered::improve),
         ("letters", letters::improve),
         ("waits", waits::improve),
         ("guards", guards::improve),

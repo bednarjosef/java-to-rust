@@ -34,6 +34,7 @@ mod given;
 pub mod goes_last;
 pub mod guards;
 pub mod hashes;
+pub mod heads;
 mod hidden;
 pub mod holders;
 pub mod ids;
@@ -125,6 +126,7 @@ pub use expr::{Words, mentions, with};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
+pub use orders::{THEN, compared as steps_of};
 pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
@@ -360,6 +362,8 @@ pub struct Gen<'a> {
     /// Whether a static is a constant, where that has been asked.
     pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
     pub held: std::cell::RefCell<HashMap<(String, String), Option<unchanged::Held>>>,
+    /// The statics that the first value of another one sets.
+    given_at_start: std::cell::OnceCell<HashSet<(String, String)>>,
     /// The names of the statics that are worked out when something first asks for them.
     late: HashSet<String>,
     /// Enums whose constants are listed somewhere.
@@ -680,6 +684,7 @@ impl<'a> Gen<'a> {
             tables: Default::default(),
             constants: Default::default(),
             held: Default::default(),
+            given_at_start: std::cell::OnceCell::new(),
             late: HashSet::new(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
@@ -796,6 +801,7 @@ impl<'a> Gen<'a> {
             ("Path", &["Path", "PathBuf"][..]),
             ("Big", &["BigInt"][..]),
             ("Uuid", &["Uuid"][..]),
+            ("Pattern", &["Captures", "Match", "Regex"][..]),
         ]
         .into_iter()
         .filter(|(kind, _)| self.f.uses_library(kind))
@@ -956,8 +962,8 @@ impl<'a> Gen<'a> {
 
     /// Whether values of the kind of `t`, other than objects, are in a pool of the world.
     pub fn pooled_node(&self, t: Ty) -> bool {
-        (self.is_container(t) || matches!(self.f.shape(t), Shape::Random | Shape::Input | Shape::Lines))
-            && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
+        let alone = matches!(self.f.shape(t), Shape::Builder | Shape::Random | Shape::Input | Shape::Lines);
+        (alone || self.is_container(t)) && self.d.has(&Repair::PoolNode(self.f.root(t.node)))
     }
 
     /// This function reads the world, or changes it.
@@ -1000,7 +1006,8 @@ impl<'a> Gen<'a> {
         places.extend(self.f.fields.iter().map(|((_, n), t)| (2, n.clone(), *t)));
         places.extend(self.f.statics.iter().map(|((_, n), t)| (2, n.clone(), *t)));
         places.extend(self.f.locals.iter().map(|((_, n), t)| (2, n.clone(), *t)));
-        places.retain(|p| self.is_container(p.2) && self.pooled_node(p.2));
+        let named = |t: Ty| self.is_container(t) || *self.f.shape(t) == Shape::Builder;
+        places.retain(|p| named(p.2) && self.pooled_node(p.2));
         places.sort_by(|a, b| (&a.1, a.2.node).cmp(&(&b.1, b.2.node)));
         fn depth(f: &Facts, t: Ty, left: u8) -> u8 {
             let inner = f.node(t).args.iter().map(|a| if left == 0 { 0 } else { depth(f, *a, left - 1) });
@@ -1133,6 +1140,7 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(name);
                 name.to_string()
             }
+            Shape::Builder => "String".to_string(),
             Shape::Array | Shape::List => match self.f.length(t) {
                 Some(n) => format!("[{}; {n}]", args[0]),
                 None => format!("Vec<{}>", args[0]),
@@ -1185,7 +1193,6 @@ impl<'a> Gen<'a> {
             Shape::Prim(p) => prim(p).to_string(),
             Shape::Void | Shape::Unknown => "()".to_string(),
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
-            Shape::Builder => "String".to_string(),
             Shape::Lib(name) => match crate::kinds::kind(name) {
                 Some(kind) if self.d.has(&Repair::Several(self.f.root(t.node))) => {
                     format!("Arc<{}>", kind.owned)
@@ -1211,6 +1218,7 @@ impl<'a> Gen<'a> {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
+            | Shape::Builder
             | Shape::Random
             | Shape::Input
             | Shape::Lines => {

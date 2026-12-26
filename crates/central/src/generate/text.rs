@@ -325,6 +325,12 @@ impl Gen<'_> {
                 self.pieces(&args[0], out)
             }
             ExprKind::Op(name, args) if name == "array.text" => self.pieces(&args[0], out),
+            ExprKind::Op(name, _)
+                if name == "sb.text"
+                    && matches!(&shown(e).kind, ExprKind::Local(n) if self.given_later.contains(n)) =>
+            {
+                self.pieces(shown(e), out)
+            }
             // The text of a copy is that of the original, but for its order.
             ExprKind::Op(name, args)
                 if (name.starts_with("map.copy_") || name.starts_with("set.copy_"))
@@ -428,6 +434,7 @@ impl Gen<'_> {
 
     /// A value as part of a text.
     pub fn piece(&mut self, v: Val) -> Piece {
+        let v = self.builder_there(v);
         if self.literal() {
             let mut parts = self.written(v, false);
             return match parts.len() {
@@ -541,6 +548,12 @@ impl Gen<'_> {
                 let owner = self.family(c).members.clone().into_iter();
                 let owner = owner.filter_map(|m| self.p.implementation(&m, "toString/0")).next();
                 let key = (owner.expect("the owner of its text"), "toString/0".to_string());
+                // The text can be missing itself.
+                let call = match (self.f.null(self.f.returns[&key]), self.lends(&key)) {
+                    (false, _) => call,
+                    (true, true) => format!("{call}.unwrap_or(\"null\")"),
+                    (true, false) => format!("{call}.as_deref().unwrap_or(\"null\")"),
+                };
                 if self.by_loan(c, &self.group_of(&key), None) {
                     self.world(1);
                     let (name, prec) = (self.type_name(c), v.prec);
@@ -659,6 +672,7 @@ impl Gen<'_> {
         if !self.pooled_node(v.ty) {
             return v;
         }
+        let v = self.which_builder(v);
         let inner = self.container_ty(v.ty);
         let pool = self.pool(&inner);
         self.world(1);
@@ -753,6 +767,14 @@ impl Gen<'_> {
         walk_expr(
             e,
             &mut |e| {
+                if let ExprKind::Call { class, method, args, .. } = &e.kind {
+                    let group = self.group_of(&(class.clone(), method.clone()));
+                    let changed = |i: usize| self.d.mutable_params.contains(&(group.clone(), i.to_string()));
+                    out.extend(args.iter().enumerate().filter_map(|(i, a)| match &a.kind {
+                        ExprKind::Local(n) if changed(i) => Some(n.clone()),
+                        _ => None,
+                    }));
+                }
                 let changed = match &e.kind {
                     ExprKind::Op(name, args) if crate::touches::changes(name) => args.first(),
                     ExprKind::Call { class, method, recv: Some(recv), .. }
@@ -788,16 +810,38 @@ impl Gen<'_> {
             {
                 now(code, spec);
             } else if let [Piece::Code(code, spec)] = &mut out[from..]
-                && lends_part(p)
+                && (lends_part(p) || self.is_changing_field(p))
                 && !code.ends_with("to_string())")
-                && parts[i + 1..]
-                    .iter()
-                    .any(|q| !crate::infer::pure(q) && self.plan.touches.ordered(self.p, p, q))
+                && parts[i + 1..].iter().any(|q| self.changes_text(p, q))
+            {
+                now(code, spec);
+            } else if let [Piece::Code(code, spec)] = &mut out[from..]
+                && mentions(code, "world")
+                && parts[i + 1..].iter().any(|q| self.gives_world(q))
+                && syn::parse_str(code).is_ok_and(|e| lends_world(&e))
             {
                 now(code, spec);
             }
         }
         self.given_later = outer;
+    }
+
+    /// Whether the later part changes what this one shows, which is read, not only where it is.
+    fn changes_text(&self, part: &Expr, later: &Expr) -> bool {
+        let text = || Expr { kind: ExprKind::Op("text".into(), vec![part.clone()]), ty: Type::Str, ..*part };
+        let ordered = |e: &Expr| self.plan.touches.ordered(self.p, e, later);
+        !crate::infer::pure(later) && (ordered(part) || ordered(&text()))
+    }
+
+    /// Whether the text is that of a field with more than a value: a builder, or a list.
+    fn is_changing_field(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Op(name, args) if matches!(name.as_str(), "text" | "sb.text") => {
+                self.is_changing_field(&args[0])
+            }
+            ExprKind::Field { .. } => !self.is_value(self.f.of(e)),
+            _ => false,
+        }
     }
 
     /// The value whose text is wanted: one that is asked for it itself has to be there.
@@ -808,6 +852,7 @@ impl Gen<'_> {
 
     /// Whether one of the parts `later` changes what the text of the local `e` shows.
     fn changed_by(&self, e: &Expr, later: &[&Expr]) -> bool {
+        let e = shown(e);
         let ExprKind::Local(n) = &e.kind else { return false };
         let ty = self.f.of(e);
         if self.is_value(ty) || self.given_later.contains(n) {
@@ -853,10 +898,15 @@ impl Gen<'_> {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
                     // What is lent is written as what it lends, and what may be lent as it is.
                     let code = code.strip_suffix(".into_owned()").unwrap_or(code);
+                    let (mark, bare) = super::chains::marked(code);
                     // A static that is worked out late cannot be written as it is.
                     let small = |c: &str| c.contains(|c: char| c.is_lowercase());
                     let name = code.strip_prefix('*').filter(|c| small(c)).unwrap_or(code);
-                    if is_name(name) && !matches!(name, "true" | "false") || code == "self" {
+                    if self.late.contains(bare) {
+                        // The lock would show itself.
+                        text.push_str(&format!("{{{spec}}}"));
+                        args.push(format!("{mark}*{bare}"));
+                    } else if is_name(name) && !matches!(name, "true" | "false") || code == "self" {
                         text.push_str(&format!("{{{name}{spec}}}"));
                     } else {
                         text.push_str(&format!("{{{spec}}}"));
@@ -1467,6 +1517,34 @@ fn now(code: &mut String, spec: &mut String) {
     } else {
         *code = format!("format!(\"{{:{spec}}}\", {code})");
         spec.clear();
+    }
+}
+
+/// The value whose text the expression is.
+fn shown(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Op(name, args) if matches!(name.as_str(), "text" | "sb.text") && args.len() == 1 => {
+            shown(&args[0])
+        }
+        _ => e,
+    }
+}
+
+/// Whether the code gives a loan of what the functions share.
+fn lends_world(e: &syn::Expr) -> bool {
+    use syn::Expr::*;
+    match e {
+        Reference(e) => lends_world(&e.expr),
+        Field(e) => lends_world(&e.base),
+        Index(e) => lends_world(&e.expr),
+        Paren(e) => lends_world(&e.expr),
+        Path(e) => e.path.is_ident("world"),
+        Block(e) => matches!(e.block.stmts.last(), Some(syn::Stmt::Expr(e, None)) if lends_world(e)),
+        MethodCall(e) => {
+            let lends = ["as_str", "as_deref", "as_ref", "unwrap", "unwrap_or", "expect"];
+            lends.iter().any(|name| e.method == name) && lends_world(&e.receiver)
+        }
+        _ => false,
     }
 }
 

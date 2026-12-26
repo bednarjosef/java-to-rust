@@ -11,7 +11,7 @@ use super::edits::{Edits, at};
 use super::rounds::each_function;
 use super::syntax::{bare, times_alone};
 use quote::ToTokens;
-use syn::{Block, Expr, Stmt};
+use syn::{Expr, Stmt};
 
 /// The program with such values given away last.
 pub fn goes_last(text: &str) -> Option<String> {

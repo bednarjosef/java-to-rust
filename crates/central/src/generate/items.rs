@@ -179,12 +179,26 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
             })
         })
     };
+    // One that another one counts up on its way.
+    let whole: String = first.iter().map(|(.., code)| format!("{code};\n")).collect();
     let lets = first.iter().map(|(name, ty, code)| {
         let number = code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '_' || c == '.');
         let ty = if number && asked(name) { format!(": {ty}") } else { String::new() };
-        format!("let {name}{ty} = {code};\n")
+        let changes = is_set(&whole, name) || whole.contains(&format!("&mut {name}"));
+        format!("let {}{name}{ty} = {code};\n", if changes { "mut " } else { "" })
     });
     (lets.collect(), fields, left)
+}
+
+/// Whether the code gives the variable another value: `next += 1`.
+fn is_set(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let after = code[at + name.len()..].trim_start();
+        let after = after.trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>']);
+        let before = &code[..at];
+        let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+        whole && !before.ends_with("let ") && after.starts_with("= ")
+    })
 }
 
 impl Gen<'_> {
@@ -249,6 +263,7 @@ impl Gen<'_> {
             Wanted::Part(class, write) => self.write_part(&class, write),
             Wanted::Display(i) => {
                 let text = self.of_objects(i, "toString/0", Ret::Display, "", "");
+                self.shown_unchanged(i);
                 let mut text = super::shown::straight(&text).unwrap_or(text);
                 let mut to = "f";
                 let fields = self.plan.families[i].classes.iter().flat_map(|c| &self.p.classes[c].fields);
@@ -1150,6 +1165,22 @@ impl Gen<'_> {
         found
     }
 
+    /// Has the objects in a pool if their text changes them, which Rust's `Display` cannot.
+    fn shown_unchanged(&mut self, i: usize) {
+        let family = self.plan.families[i].clone();
+        let changes = |m: &String| {
+            let owner = self.p.implementation(m, "toString/0");
+            owner
+                .is_some_and(|o| self.d.mutable_self.contains(&self.group_of(&(o, "toString/0".to_string()))))
+        };
+        if family.storage != Storage::Pooled
+            && family.form != Form::Constants
+            && family.members.iter().any(changes)
+        {
+            self.repair(Repair::Pool(family.name));
+        }
+    }
+
     /// Gives the fields that a pattern takes from the object names: those of an enum's variant, or
     /// those that the kind of the object holds. `loan`: how the match lends them.
     fn bind_fields(&mut self, class: &str, loan: &str) -> Vec<(String, String)> {
@@ -1509,7 +1540,10 @@ impl Gen<'_> {
         let value = there(self);
         let value = value.strip_prefix("&*").map_or(value.clone(), str::to_string);
         let patterns: Vec<String> = members.iter().map(|m| self.one_field(m, &self.head(m), &rust)).collect();
-        let what = self.p.classes[class].source.clone();
+        let what = self.p.classes[class].source.as_deref().map(|of| match of.split_once('<') {
+            Some((of, _)) => crate::simplify::simple(of).to_string(),
+            None => of.to_string(),
+        });
         let rest = match what {
             _ if members.len() == family.members.len() => String::new(),
             Some(what) => {
@@ -2359,7 +2393,7 @@ impl Gen<'_> {
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
-        if code.contains("thread::scope") {
+        if code.contains("thread::scope") || code.contains("rayon::") {
             // Several threads can have it at once.
             code = super::ops::replace_word(&code, "Rc", "Arc");
         }

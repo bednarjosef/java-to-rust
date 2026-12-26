@@ -3,7 +3,7 @@
 
 use crate::infer::Facts;
 use crate::specialize::{Closed, MethodKey};
-use crate::{elements, handed, keyed, only};
+use crate::{elements, handed, its_own, keyed, only};
 use hashbrown::{HashMap, HashSet};
 
 /// What was tried so far.
@@ -42,6 +42,10 @@ impl Tries {
             return None;
         }
         if let Some(next) = methods.iter().find_map(|m| handed::followed(p, f, m, &self.pooled)) {
+            self.followed = true;
+            return Some(next);
+        }
+        if let Some(next) = methods.iter().find_map(|m| its_own::read(p, m)) {
             self.followed = true;
             return Some(next);
         }

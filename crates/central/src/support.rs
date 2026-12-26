@@ -48,6 +48,7 @@ const PARTS: &[Part] = &[
     part("clock", &["nanos", "millis"], &[], file!("clock")),
     part("grouped", &["grouped"], &[], file!("grouped")),
     part("length", &["length"], &[], file!("length")),
+    part("distance", &["distance"], &[], file!("distance")),
     part("start_of", &["start_of"], &[], file!("start_of")),
     part("to_char", &["to_char"], &[], file!("to_char")),
     part("substring", &["substring"], &["start_of"], file!("substring")),

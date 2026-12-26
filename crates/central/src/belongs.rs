@@ -22,6 +22,10 @@ type FieldKey = (String, String);
 
 /// The program without such fields, or `None` where it has none.
 pub fn improve(p: &Closed) -> Option<Closed> {
+    // What a thread locks, it finds by the fields that lead there.
+    if crate::renewed::at_once(p) {
+        return None;
+    }
     let mut out: Option<Closed> = None;
     let mut known = Known::default();
     // A team can be the company's once its people do not lead back to it.

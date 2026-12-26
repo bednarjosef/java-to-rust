@@ -41,6 +41,14 @@ pub fn without(p: &mut Closed) -> bool {
             found.remove(class);
         }
     }
+    // What it was made with besides, or what a class above it has, would be lost.
+    crate::dissolve::each_expr(p, &mut |e| {
+        if let (ExprKind::New { args, .. }, Type::Class(c, _)) = (&e.kind, &e.ty)
+            && args.len() != 1
+        {
+            found.remove(c);
+        }
+    });
     let stay = others(p, &found);
     found.retain(|c, _| !stay.contains(c));
     // One in another one is that when the other one is what is around it.

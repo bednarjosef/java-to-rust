@@ -358,7 +358,8 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
     }
 
     private void goes(List<JCExpression> args, Symbol called, Type method) {
-        if (method == null) {
+        // The library goes over a collection as it is.
+        if (method == null || called == null || !classes.containsKey(called.owner)) {
             return;
         }
         List<Type> params = method.getParameterTypes();

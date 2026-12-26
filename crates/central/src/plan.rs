@@ -217,6 +217,11 @@ impl Decisions {
         f.node(t).written && !f.settled.contains(&f.root(t.node))
     }
 
+    /// Whether each place that has the container has to have the same one: a copy would not do.
+    pub fn one(&self, f: &Facts, t: Ty) -> bool {
+        self.changes(f, t) || f.node(t).written && f.node(t).told_apart
+    }
+
     /// How much has been decided, by kinds of decisions.
     pub fn count(&self) -> String {
         let sets = [
@@ -698,14 +703,16 @@ impl Plan {
             }
             Shape::Array | Shape::List | Shape::Deque | Shape::Set | Shape::Map => {
                 d.has(&Repair::PoolNode(f.root(t.node)))
-                    || !d.changes(f, t)
+                    || !d.one(f, t)
                         && (depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1)))
             }
             Shape::Entry | Shape::Opt => {
                 depth > 8 || n.args.iter().all(|a| self.is_value(f, d, *a, depth + 1))
             }
-            Shape::Random | Shape::Input | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),
-            Shape::Builder | Shape::Iter | Shape::Stream => false,
+            Shape::Builder | Shape::Random | Shape::Input | Shape::Lines => {
+                d.has(&Repair::PoolNode(f.root(t.node)))
+            }
+            Shape::Iter | Shape::Stream => false,
             Shape::Lib(_) | Shape::Guarded => !f.takes_turns(t) || d.has(&Repair::Several(f.root(t.node))),
             _ => true,
         }
@@ -731,6 +738,7 @@ impl Plan {
             | Shape::Deque
             | Shape::Set
             | Shape::Map
+            | Shape::Builder
             | Shape::Random
             | Shape::Input
             | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),

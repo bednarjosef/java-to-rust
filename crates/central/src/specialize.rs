@@ -1447,13 +1447,15 @@ impl<'a> Specializer<'a> {
             ExprKind::Assign { target, value } => {
                 ExprKind::Assign { target: b(self, target), value: b(self, value) }
             }
-            ExprKind::Update { target, op, value, at, post } => ExprKind::Update {
-                target: b(self, target),
-                op: *op,
-                value: b(self, value),
-                at: at.clone(),
-                post: *post,
-            },
+            ExprKind::Update { target, op, value, at, post } => {
+                let target = b(self, target);
+                if matches!(target.ty, Type::Boxed(_)) {
+                    // What is counted on has to be there.
+                    self.out.needed.insert(target.id);
+                }
+                let value = b(self, value);
+                ExprKind::Update { target, op: *op, value, at: at.clone(), post: *post }
+            }
             ExprKind::Unary { op, e } => ExprKind::Unary { op: *op, e: b(self, e) },
             ExprKind::Binary { op, l, r } => ExprKind::Binary { op: *op, l: b(self, l), r: b(self, r) },
             ExprKind::Logic { and, l, r } => ExprKind::Logic { and: *and, l: b(self, l), r: b(self, r) },
@@ -1514,9 +1516,22 @@ impl<'a> Specializer<'a> {
                             *t = first;
                         }
                     }
+                    let found = |g: &Self, v: &str| {
+                        let found = m.params.iter().zip(&args).find_map(|(p, a)| g.find(&p.ty, v, &a.ty));
+                        g.widest(found.unwrap_or(Type::Any))
+                    };
                     for v in m.tparams.iter().skip(targs.len()) {
-                        let found = m.params.iter().zip(&args).find_map(|(p, a)| self.find(&p.ty, v, &a.ty));
-                        targs.push(self.widest(found.unwrap_or(Type::Any)));
+                        targs.push(found(self, v));
+                    }
+                    // Where the source has a `?`, the arguments can say more.
+                    let mut said = false;
+                    for (t, v) in targs.iter_mut().zip(&m.tparams).filter(|(t, _)| **t == Type::Null) {
+                        *t = found(self, v);
+                        said = true;
+                    }
+                    if said && hollow(&ty) && m.kind == MethodKind::Static {
+                        let subst = m.tparams.iter().cloned().zip(targs.iter().cloned()).collect();
+                        ty = self.ty(&m.ret, &subst);
                     }
                 }
                 let on = match on {

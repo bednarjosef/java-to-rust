@@ -358,7 +358,12 @@ final class JavaOps {
             newVirtualThreadPerTaskExecutor/0=pool.new""");
         ops("java.util.concurrent.ForkJoinPool", "commonPool/0=pool.new");
         ops("java.util.concurrent.Future", "get/0=task.join");
-        ops("java.util.concurrent.CompletableFuture", "supplyAsync/1=task.run runAsync/1=task.run get/0=task.join join/0=task.join");
+        ops("java.util.concurrent.CompletableFuture", """
+            supplyAsync/1=task.run runAsync/1=task.run supplyAsync/2=task.run_by runAsync/2=task.run_by get/0=task.join
+            join/0=task.join completedFuture/1=task.done allOf/1=task.all_of thenApply/1=task.then thenAccept/1=task.then
+            thenRun/1=task.then thenApplyAsync/1=task.then thenAcceptAsync/1=task.then thenRunAsync/1=task.then
+            thenApplyAsync/2=task.then thenAcceptAsync/2=task.then thenRunAsync/2=task.then thenCompose/1=task.then_task
+            thenCombine/2=task.with thenAcceptBoth/2=task.with thenCombineAsync/2=task.with""");
         ops("java.util.Scanner", """
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
             next/0=input.next_word hasNext/0=input.has_word nextDouble/0=input.next_f64 close/0=input.close
