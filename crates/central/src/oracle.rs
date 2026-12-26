@@ -14,11 +14,12 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, guarded, guards, hashes, holders, iterated, itself, locks, lone,
-    looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks,
-    pieces, placed, plainly, repeated, root, shorter, spared, stacks, steady, stripped, sure, syntax, tails,
-    through, twins, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
+    added, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained, changed,
+    direct, fields, first, flat, function_names, gathered, guarded, guards, hashes, holders, iterated,
+    itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise,
+    outright, parted, peeks, pieces, placed, plainly, repeated, root, shorter, spared, stacks, steady,
+    stripped, sure, syntax, tails, through, twins, uncopied, unfolded, unlocked, unused, usual, walked,
+    which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -826,6 +827,7 @@ impl Oracle<'_> {
         let assured: Step = &|main, support| Some((assured::assured(main)?, support));
         let sure: Step = &|main, support| Some((sure::sure(main)?, support));
         let guarded: Step = &|main, support| Some((guarded::guarded(main)?, support));
+        let branches: Step = &|main, support| Some((branches::branches(main)?, support));
         let peeks: Step = &|main, support| Some((peeks::peeks(main)?, support));
         let made: Step = &|main, support| Some((maker::made(main, true)?, support));
         let made_by_steps: Step = &|main, support| Some((maker::made(main, false)?, support));
@@ -913,6 +915,7 @@ impl Oracle<'_> {
             sure,
             guarded,
             repeated,
+            branches,
             plain,
         ];
         // Each place that these change is a matter of its own.

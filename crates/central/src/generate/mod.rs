@@ -11,6 +11,7 @@ pub mod assured;
 pub mod attempted;
 mod bindings;
 mod body;
+pub mod branches;
 mod by_equals;
 pub mod cases;
 pub mod caught;
