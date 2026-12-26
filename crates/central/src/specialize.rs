@@ -340,6 +340,9 @@ fn made_simple(p: &mut Closed) {
     pass("widened", p, crate::widened::widened);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
+    if pass("builders", p, crate::builders::merge) {
+        pass("dissolved", p, dissolved);
+    }
     pass("opened", p, crate::opened::open);
     pass("unrelated", p, crate::unrelated::apart);
     pass("joined", p, crate::joined::join);

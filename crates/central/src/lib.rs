@@ -27,6 +27,7 @@ mod begun;
 mod bodies;
 mod bounds;
 mod bridges;
+mod builders;
 mod built;
 mod cached;
 mod characters;

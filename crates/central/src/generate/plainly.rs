@@ -594,8 +594,13 @@ impl Look<'_> {
         let own = hold(&more.op);
         // `a - (b + c)`, and a rounded number depends on what is added first.
         let whole = sign == "+" && !self.is_float(&more.left);
+        let value_of = value;
         let (value, by) = (part(value, own), part(&more.right, if whole { own } else { own + 1 }));
+        // Of two numbers that are known, rustc finds out what does not fit.
+        let known =
+            |e: &Expr| matches!(bare(e), Expr::Lit(_) | Expr::Unary(_)) || self.at(e).ends_with("::MAX");
         let fine = super::typed::is_number(&kind)
+            && !(known(value_of) && known(&more.right))
             && times(more.right.to_token_stream(), &syn::Ident::new(&name, proc_macro2::Span::call_site()))
                 == 0
             && !value.contains('\n')
