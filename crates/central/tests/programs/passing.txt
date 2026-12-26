@@ -708,6 +708,7 @@ whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
 whole-program/MadeEntries
 whole-program/MadeOfRows
+whole-program/MadeWhenAskedFor
 whole-program/MadeWhereMissing
 whole-program/MadeWhole
 whole-program/ManyFieldsMostlyEmpty
