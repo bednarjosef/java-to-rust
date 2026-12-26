@@ -35,7 +35,7 @@ fn whole(p: &mut Closed, at: usize, touches: &Touches) -> Option<()> {
     let mut ends = false;
     let mut see = |e: &Expr| {
         let changed = match &e.kind {
-            ExprKind::Op(op, args) if touches::changes(op) => args.first(),
+            ExprKind::Op(op, args) if touches::changes(op) => touches::changed(op, args),
             ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
                 ExprKind::Index { array, .. } => Some(&**array),
                 ExprKind::Static { .. } => Some(&**target),

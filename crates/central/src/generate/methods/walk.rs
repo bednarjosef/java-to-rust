@@ -7,6 +7,7 @@ use crate::generate::ids::Pool;
 use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name, values};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
+use quote::ToTokens;
 use std::collections::BTreeSet;
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
@@ -250,7 +251,9 @@ impl<'a> Walk<'a> {
         let mut first = String::new();
         if let Some(last) = changing.iter().rposition(|c| *c) {
             for (i, p) in parts.iter().enumerate().take(last + 1) {
-                if !changing[i] && still(p) {
+                let later = parts[i + 1..=last].iter().zip(&changing[i + 1..=last]);
+                let same = || !later.filter(|(_, changes)| **changes).any(|(by, _)| can_change(by, p));
+                if !changing[i] && still(p) && same() {
                     continue;
                 }
                 let name = match p {
@@ -509,6 +512,19 @@ fn shared(e: &Expr) -> bool {
         Expr::Try(t) => shared(&t.expr),
         _ => is_name(e, "world"),
     }
+}
+
+/// Whether working out `by` can give the field `e` of something another value: `self.now` beside
+/// `self.swap(world)`.
+fn can_change(by: &Expr, e: &Expr) -> bool {
+    let named = |f: &syn::ExprField| matches!(f.member, syn::Member::Named(_));
+    if !matches!(e, Expr::Field(f) if named(f)) {
+        return false;
+    }
+    let (mut of, mut names) = (HashSet::new(), HashSet::new());
+    names_in(e.to_token_stream(), &mut of);
+    names_in(by.to_token_stream(), &mut names);
+    !of.is_disjoint(&names)
 }
 
 /// `main` with what is shared as a value of its own, if it hands it to no function.

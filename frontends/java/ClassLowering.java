@@ -1127,7 +1127,10 @@ final class ClassLowering {
             case JCFieldAccess s -> select(s);
             case JCBinary b -> binary(b);
             case JCUnary u -> unary(u);
-            case JCAssign a -> expr(type(a.type), a, Json.node("Assign", "target", target(a.lhs), "value", value(a.rhs, a.lhs.type)));
+            case JCAssign a -> {
+                foundFirst(a.lhs, a.rhs);
+                yield expr(type(a.type), a, Json.node("Assign", "target", target(a.lhs), "value", value(a.rhs, a.lhs.type)));
+            }
             case JCAssignOp a -> compound(a);
             case JCConditional c -> expr(type(c.type), c, Json.node("Cond", "c", value(c.cond), "t", value(c.truepart, c.type),
                     "e", value(c.falsepart, c.type)));
@@ -1141,7 +1144,7 @@ final class ClassLowering {
             case JCTypeCast c -> c.expr.type.isPrimitive() || c.type.isPrimitive() ? value(c.expr, c.type)
                     : cast(value(c.expr), type(c.type), c);
             case JCInstanceOf i -> instance(i);
-            case JCArrayAccess a -> expr(type(a.type), a, Json.node("Index", "array", needed(value(a.indexed), a.indexed), "index",
+            case JCArrayAccess a -> expr(type(a.type), a, Json.node("Index", "array", object(a.indexed), "index",
                     value(a.index, JavaFrontend.symbols.intType)));
             case JCMethodInvocation m -> call(m);
             case JCNewClass n -> create(n);
@@ -1175,7 +1178,7 @@ final class ClassLowering {
             return op("\"Any\"", s, "class_of", List.of(expr("\"Str\"", s, Json.tuple("Str", Json.string(type(s.selected.type))))));
         }
         if (s.sym instanceof VarSymbol v) {
-            return field(v, v.isStatic() ? null : needed(value(s.selected), s.selected), s);
+            return field(v, v.isStatic() ? null : object(s.selected), s);
         }
         return unsupported(s, "the name " + s);
     }
@@ -1368,6 +1371,7 @@ final class ClassLowering {
                 // One more than a character is worked out as an int.
                 Type at = u.operator.type.getParameterTypes().head;
                 at = at.hasTag(TypeTag.CHAR) ? JavaFrontend.symbols.intType : at;
+                foundFirst(u.arg, null);
                 boolean post = u.hasTag(JCTree.Tag.POSTINC) || u.hasTag(JCTree.Tag.POSTDEC);
                 boolean up = u.hasTag(JCTree.Tag.PREINC) || u.hasTag(JCTree.Tag.POSTINC);
                 yield expr(type(u.type), u, Json.node("Update", "target", target(u.arg), "op", up ? "\"Add\"" : "\"Sub\"",
@@ -1377,7 +1381,67 @@ final class ClassLowering {
         };
     }
 
+    /** The objects that an assignment changes a part of, where the program can tell that Java finds them first, and once. */
+    private final Set<JCTree> foundFirst = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** Notes the object that {@code place} is a part of, if finding it or working out {@code value} can do something. */
+    private void foundFirst(JCExpression place, JCExpression value) {
+        JCExpression bare = TreeInfo.skipParens(place);
+        boolean element = bare instanceof JCArrayAccess;
+        JCExpression object = bare instanceof JCArrayAccess a ? a.indexed
+                : bare instanceof JCFieldAccess f && f.sym instanceof VarSymbol v && !v.isStatic() ? f.selected : null;
+        if (object == null) {
+            return;
+        }
+        JCExpression from = TreeInfo.skipParens(object);
+        while (from instanceof JCTypeCast c) {
+            from = TreeInfo.skipParens(c.expr);
+        }
+        if (from instanceof JCIdent id && (id.sym.owner.kind != Kind.TYP || TreeInfo.name(id).contentEquals("this"))) {
+            // A variable is another object only once the value gives it one: `last.next = last = node`.
+            if (!element && value != null && TreeInfo.name(id) != null && gives(value, id.sym)) {
+                foundFirst.add(object);
+            }
+        } else if (acts(from) || !element && value != null && acts(value)) {
+            foundFirst.add(object);
+        }
+    }
+
+    /** Whether the expression gives the variable another value. */
+    private static boolean gives(JCExpression value, Symbol variable) {
+        boolean[] found = new boolean[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitAssign(JCAssign a) {
+                found[0] |= TreeInfo.symbol(a.lhs) == variable;
+                super.visitAssign(a);
+            }
+        }.scan(value);
+        return found[0];
+    }
+
+    /** Whether working out the expression calls something or changes something. */
+    private static boolean acts(JCExpression e) {
+        boolean[] found = new boolean[1];
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void scan(JCTree t) {
+                found[0] |= t instanceof JCMethodInvocation || t instanceof JCNewClass || t instanceof JCAssign || t instanceof JCAssignOp
+                        || t instanceof JCUnary u && u.getTag().isIncOrDecUnaryOp();
+                super.scan(t);
+            }
+        }.scan(e);
+        return found[0];
+    }
+
+    /** The object that {@code e} gives, which has to be there. */
+    private String object(JCExpression e) {
+        String object = needed(value(e), e);
+        return foundFirst.contains(e) ? op(e.type, e, "found.first", List.of(object)) : object;
+    }
+
     String compound(JCAssignOp a) {
+        foundFirst(a.lhs, a.rhs);
         if (isString(a.lhs.type)) {
             List<String> parts = new ArrayList<>(List.of(value(a.lhs)));
             parts(a.rhs, parts);
@@ -1913,6 +1977,24 @@ final class ClassLowering {
         return args.size() == bounds ? all : op(result, at, "stream.limit", List.of(all, args.getFirst()));
     }
 
+    /** Why the method finds nothing, if it looks for a box of one type among those of another: no {@code Integer} is equal to a {@code Long}. */
+    private static String amongOthers(MethodSymbol sym, Type siteType, List<JCExpression> given) {
+        String name = sym.name.toString();
+        if (given.isEmpty() || !Set.of("get", "getOrDefault", "containsKey", "containsValue", "contains", "remove", "indexOf", "lastIndexOf").contains(name)
+                || sym.params().head == null || sym.params().head.type.tsym != JavaFrontend.symbols.objectType.tsym) {
+            return null;
+        }
+        Type library = JavaFrontend.types.asSuper(siteType, sym.owner);
+        List<Type> of = library == null ? List.of() : library.getTypeArguments();
+        if (of.isEmpty()) {
+            return null;
+        }
+        Type held = JavaFrontend.types.unboxedType(name.equals("containsValue") ? of.getLast() : of.getFirst());
+        Type wanted = JavaFrontend.types.unboxedTypeOrType(given.getFirst().type);
+        return !held.isPrimitive() || !wanted.isPrimitive() || held.getTag() == wanted.getTag() ? null
+                : "a look for " + JavaFrontend.types.boxedClass(wanted).name + " among " + JavaFrontend.types.boxedClass(held).name + ", which Java never finds";
+    }
+
     String invoke(JCTree at, MethodSymbol wanted, Type instance, String receiver, Type siteType, JCExpression site,
             List<String> args, List<JCExpression> given, Type result, boolean direct) {
         // `super.clone()` is not that of the class itself.
@@ -1938,6 +2020,10 @@ final class ClassLowering {
             if (mine == null && its != null && isKept(siteType)) {
                 return op("\"Bool\"", at, "equals", List.of(receiver, all(args.getFirst(), other, its, given.getFirst())));
             }
+        }
+        String among = receiver == null || siteType == null || given == null ? null : amongOthers(sym, siteType, given);
+        if (among != null) {
+            return unsupported(at, result, among);
         }
         ClassSymbol owner = (ClassSymbol) sym.owner;
         if (owner.getQualifiedName().contentEquals(Library.PREFIX + "java.util.AbstractList") && (name.equals("subList") || name.equals("listIterator"))
@@ -2464,6 +2550,7 @@ final class ClassLowering {
 
     String create(JCNewClass n) {
         ClassSymbol c = (ClassSymbol) n.type.tsym;
+        JavaFrontend.raised |= c.getQualifiedName().contentEquals(JavaFrontend.CHANGED);
         if (n.def != null) {
             c = n.def.sym;
             Type base = c.getInterfaces().isEmpty() ? c.getSuperclass() : c.getInterfaces().head;
@@ -3385,6 +3472,9 @@ final class ClassLowering {
             List<JCExpression> alternatives = c.param.vartype instanceof JCTypeUnion u ? u.alternatives : List.of(c.param.vartype);
             List<String> caught = new ArrayList<>();
             for (JCExpression a : alternatives) {
+                if (a.type.tsym.getQualifiedName().contentEquals(JavaFrontend.CHANGED)) {
+                    JavaFrontend.waiting.add(place(c));
+                }
                 type(a.type);
                 caught.add(all.name((ClassSymbol) a.type.tsym));
             }
