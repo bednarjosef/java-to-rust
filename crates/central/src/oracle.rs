@@ -918,8 +918,10 @@ impl Oracle<'_> {
             pieces, names, placed, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name,
             asides, lone,
         ];
-        let (main, support) =
-            self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
+        let (main, support) = self.stepped(main, support, &[(&steps, false), (&singly, true)])?;
+        // What a step has written in the place of something else can be there several times.
+        let main = self.outright(main, &support)?;
+        let (main, support) = self.stepped(main, support, &[(&last, false)])?;
         let main = self.where_fine(main, &support, &itself::itself)?;
         let main = self.used(main, &support)?;
         let main = self.apart(main, &support)?;
