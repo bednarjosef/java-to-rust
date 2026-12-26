@@ -283,6 +283,7 @@ public class JavaFrontend {
         if (parsed) {
             task.analyze();
             library.methods.use(units);
+            Sequences.rewrite(units);
         }
         // What javac says of code that can run stands in the way; the rest of the program may name
         // classes that are not there.
