@@ -87,6 +87,7 @@ mod latest;
 mod layout;
 pub mod left;
 mod lent;
+mod lettered;
 mod letters;
 mod listed;
 mod locks;
@@ -838,6 +839,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         ("asked", asked::improve),
         ("parts", parts::improve),
         ("latest", latest::improve),
+        ("lettered", lettered::improve),
         ("letters", letters::improve),
         ("waits", waits::improve),
         ("guards", guards::improve),

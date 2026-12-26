@@ -5710,6 +5710,21 @@ impl Gen<'_> {
                 let x = self.needle(&args[1]);
                 out!("{}.{}({x})", text!(0), &name[4..])
             }
+            // A list of letters.
+            "str.starts_with_from" if !self.is_text(self.f.of(&args[0])) => {
+                let v = self.container(&args[0], false);
+                let list = tight(&v.code, v.prec, ATOM);
+                let from = self.index_code(&args[2]);
+                if let ExprKind::Str(word) = &args[1].kind {
+                    let letters: Vec<String> = word.chars().map(|c| format!("{c:?}")).collect();
+                    let from = tight(&from.0, from.1, 36);
+                    return out!("{list}[{from}..].starts_with(&[{}])", letters.join(", "));
+                }
+                let from = tight(&from.0, from.1, 75);
+                let word = self.text_of(&args[1]);
+                let word = tight(word.trim_start_matches('&'), ATOM, ATOM);
+                out!("{word}.chars().enumerate().all(|(i, c)| {list}.get({from} + i) == Some(&c))")
+            }
             "str.starts_with_from" => {
                 let x = self.needle(&args[1]);
                 let i = self.index_code(&args[2]);
@@ -5993,12 +6008,30 @@ impl Gen<'_> {
             "str.from_range" => {
                 let fate = self.index_fate("TextIndex", false).0;
                 let v = self.container(&args[0], false);
-                let (from, n) = (self.index_code(&args[1]), self.index_code(&args[2]));
-                let from = tight(&from.0, from.1, 75);
+                let from = self.index_code(&args[1]);
+                let many = |g: &mut Self, least: u8| {
+                    let n = g.index_code(&args[2]);
+                    tight(&n.0, n.1, least)
+                };
+                // What says how many there are by where they end.
+                let end = match &args[2].kind {
+                    ExprKind::Binary { op: BinOp::Sub, l, r } if same_value(r, &args[1]) => Some(l),
+                    _ => None,
+                };
                 let range = match (&args[1].kind, &args[2].kind) {
-                    (ExprKind::Int(0), _) => format!("..{}", tight(&n.0, n.1, 36)),
+                    (ExprKind::Int(0), _) => format!("..{}", many(self, 36)),
                     (ExprKind::Int(from), ExprKind::Int(n)) => format!("{from}..{}", from + n),
-                    _ => format!("{from}..{from} + {}", tight(&n.0, n.1, 76)),
+                    _ if let Some(end) = end => {
+                        let from = tight(&from.0, from.1, 36);
+                        let whole = matches!(&end.kind, ExprKind::Op(op, of)
+                            if op == "array.len" && same_value(&of[0], &args[0]));
+                        let end = if whole { String::new() } else { self.index_code(end).0 };
+                        format!("{from}..{end}")
+                    }
+                    _ => {
+                        let from = tight(&from.0, from.1, 75);
+                        format!("{from}..{from} + {}", many(self, 76))
+                    }
                 };
                 let whole = tight(&v.code, v.prec, ATOM);
                 // The numbers of characters.

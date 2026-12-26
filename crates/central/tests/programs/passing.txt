@@ -1060,6 +1060,7 @@ whole-program/WalksTwoLists
 whole-program/WhatAllKindsHave
 whole-program/WhereItWas
 whole-program/WholeObjectParameterNamedObj
+whole-program/WideTextRead
 whole-program/WidenedOnTheWay
 whole-program/WithOneThingChanged
 whole-program/WordedFailures
