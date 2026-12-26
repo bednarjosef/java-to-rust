@@ -850,6 +850,7 @@ whole-program/ValuesThroughFunctions
 whole-program/ValuesWhereMissing
 whole-program/VisitorsOfKinds
 whole-program/WaitingLines
+whole-program/WalkedAsStream
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
 whole-program/WholeObjectParameterNamedObj

@@ -128,7 +128,7 @@ final class Iterators {
             }
             super.visitApply(m);
             JCExpression items = exact.contains(m) ? null : calls(m, "iterator");
-            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))) {
+            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super")) && !endless(items)) {
                 result = walk("of", items);
             } else if (m.args.isEmpty() && m.meth instanceof JCFieldAccess of && of.name.contentEquals("emptyIterator")
                     && of.selected.toString().endsWith("Collections")) {
@@ -137,6 +137,20 @@ final class Iterators {
                         com.sun.tools.javac.util.List.nil()));
             }
         }
+    }
+
+    /** Whether the expression makes a stream that may have no end. */
+    private static boolean endless(JCExpression e) {
+        boolean[] found = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitApply(JCMethodInvocation m) {
+                String name = String.valueOf(TreeInfo.name(m.meth));
+                found[0] |= name.equals("generate") || name.equals("iterate") && m.args.size() == 2;
+                super.visitApply(m);
+            }
+        }.scan(e);
+        return found[0];
     }
 
     /** Leaves the type of the variable to what it gets, as {@code var} does. */

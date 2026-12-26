@@ -1573,12 +1573,14 @@ final class ClassLowering {
 
     /** The stream of what a {@code Spliterator} gives. */
     private String streamed(JCTree at, JCExpression parts, Type result) {
-        Type element = result.getTypeArguments().head;
         JCExpression from = parts;
         Type iterator = iterator(parts.type);
         if (parts instanceof JCMethodInvocation m && m.meth instanceof JCFieldAccess of && of.name.contentEquals("spliterator") && m.args.isEmpty()) {
             if (all.ours(of.selected.type.tsym)) {
-                return unsupported(at, "Iterable.spliterator");
+                MethodSymbol own = inherited(of.selected.type, "iterator");
+                Type gives = JavaFrontend.types.memberType(of.selected.type, own).getReturnType();
+                return taken(at, invoke(at, own, own.type, needed(value(of.selected), of.selected), of.selected.type, null, List.of(), null,
+                        gives, false), gives, result);
             }
             return op(result, at, "stream", List.of(needed(value(of.selected), of.selected)));
         }
@@ -1587,13 +1589,19 @@ final class ClassLowering {
             from = m.args.head;
             iterator = JavaFrontend.types.asSuper(from.type, JavaFrontend.elements.getTypeElement("java.util.Iterator"));
         }
+        return taken(at, value(from), iterator, result);
+    }
+
+    /** The stream of what the iterator gives. */
+    private String taken(JCTree at, String from, Type iterator, Type result) {
+        Type element = result.getTypeArguments().head;
         String it = fresh("iterator");
         String local = expr(type(iterator), at, Json.tuple("Local", Json.string(it)));
         String more = invoke(at, member(iterator.tsym, "hasNext"), member(iterator.tsym, "hasNext").type, local, iterator, null,
                 List.of(), null, JavaFrontend.symbols.booleanType, false);
         String next = invoke(at, member(iterator.tsym, "next"), member(iterator.tsym, "next").type, local, iterator, null,
                 List.of(), null, element, false);
-        before.add(stmt(at, Json.node("Let", "name", Json.string(it), "ty", type(iterator), "init", value(from))));
+        before.add(stmt(at, Json.node("Let", "name", Json.string(it), "ty", type(iterator), "init", from)));
         return op(result, at, "stream.until_none", List.of(expr(Json.tuple("Fn", "[]", type(element)), at, Json.node("Lambda", "params", "[]",
                 "body", Json.list(List.of(stmt(at, Json.tuple("Return", expr(type(element), at, Json.node("Cond", "c", more, "t", next, "e",
                         expr("\"Null\"", at, "\"Null\"")))))))))));
@@ -2821,6 +2829,13 @@ final class ClassLowering {
             }
         }
         throw new NoSuchElementException(type + "." + name);
+    }
+
+    /** The method without parameters that an object of the type has by the name. */
+    static MethodSymbol inherited(Type type, String name) {
+        return JavaFrontend.types.closure(type).stream().flatMap(t -> StreamSupport.stream(t.tsym.members().getSymbols().spliterator(), false))
+                .filter(s -> s instanceof MethodSymbol m && m.name.contentEquals(name) && m.params().isEmpty())
+                .map(s -> (MethodSymbol) s).findFirst().orElseThrow();
     }
 
     /** What says more about the failure of a file than that there is one. */
