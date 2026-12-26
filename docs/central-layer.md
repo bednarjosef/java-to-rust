@@ -208,7 +208,8 @@ complaints that are left after a few rounds without
 progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such a function would do
 is still known, so that the rest of the program is written as if it were there.
 
-**The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
+**The accepted text is made to read well** (`generate/`), by steps that look at the tree of the text by way of
+one walk ([`visit.rs`](../crates/central/src/visit.rs)) and change the text itself: tests of what an object is become patterns
 ([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
 for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
