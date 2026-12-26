@@ -23,7 +23,7 @@ RE2J = ("https://github.com/google/re2j", "23434d1c2305", "java")
 JSOUP = ("https://github.com/jhy/jsoup", "d90d57521d93", "src/main/java")
 LOX = ("https://github.com/munificent/craftinginterpreters", "71981404a0e2", "java")
 JSON = ("https://github.com/ralfstx/minimal-json", "c091e6985620", "com.eclipsesource.json/src/main/java")
-CRFORGE = ("https://github.com/voonhous/crforge", "5bcfbf134988", "core/main/java")
+CRFORGE = ("https://github.com/voonhous/crforge", "5bcfbf134988", "core/src/main/java")
 ALGORITHMS = ("https://github.com/TheAlgorithms/Java", "c01edae7b36b", "src/main/java")
 TDIGEST = "com.tdunning:t-digest:3.3"
 
@@ -143,10 +143,16 @@ def port(name, central, work, options, main=None):
     start = next(p for r in roots if (p := r / (main.replace(".", "/") + ".java")).exists())
     (at / "classes").mkdir(exist_ok=True)
     javac = ["javac", "-nowarn", "-encoding", "UTF-8", "-d", at / "classes", "-sourcepath", joined(roots)]
-    code, _, err = ran([*javac, *(paths or ["-proc:none"]), start], at)
+    # What a processor adds to a class is only seen in the files that javac is given.
+    files = sorted({start, *(f for r in roots for f in r.rglob("*.java"))}) if processors else [start]
+    ours = {"--classpath": "--class-path", "--processorpath": "--processor-path"}
+    code, _, err = ran([*javac, *([ours.get(p, p) for p in paths] or ["-proc:none"]), *files], at)
     if code:
-        return f"javac fails: {err.strip().splitlines()[0]}"
-    java = ran(["java", "-cp", joined([at / "classes", *libraries, *roots]), main, *arguments], at)
+        said = err.strip().splitlines()
+        return f"javac fails: {next((line for line in said if 'error: ' in line), said[0])}"
+    # Java finds resources beside the sources, as the porter does.
+    resources = [r.with_name("resources") for r in roots]
+    java = ran(["java", "-cp", joined([at / "classes", *libraries, *roots, *resources]), main, *arguments], at)
     (at / "expected").write_text(java[1])
 
     began = time.time()
