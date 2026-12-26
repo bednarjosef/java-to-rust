@@ -15,7 +15,7 @@ use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
     function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups, maker, maybe,
     methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
-    spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
+    spared, stacks, steady, stripped, syntax, tails, twins, uncopied, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -248,6 +248,8 @@ pub fn settle(
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     // What a part of a thing gets a name for is asked of the thing's own name.
     let (main, support) = oracle.stepped(main, support, &[repeated, elements])?;
+    let main = oracle.uncopied(main, &support)?;
+    passed_step("loans instead of copies");
     let main = oracle.outright(main, &support)?;
     passed_step("names for what is there");
     let main = oracle.where_fine(main, &support, &iterated::iterated)?;
@@ -347,6 +349,13 @@ pub fn settle(
     let support = (format(&texts.main), texts.support.map(|s| format(&s)));
     Ok(Some(output(support.0, support.1, open)))
 }
+
+/// Where an error is, and what it is about.
+type Places = Vec<(usize, usize)>;
+
+/// Which of the changes that an act has marked in a text rustc has something against, by its errors, in
+/// which round.
+type Refuses<'a> = &'a dyn Fn(&str, &[&Places], usize) -> Vec<usize>;
 
 /// Gives the program with other functions, all but the refused ones, and which are new.
 type Act<'a> = &'a dyn Fn(&str, &HashSet<String>) -> Option<(String, HashSet<String>)>;
@@ -787,9 +796,34 @@ impl Oracle<'_> {
 
     /// The program with names for what is there, but where rustc has something against one.
     fn outright(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        let refuses = |text: &str, places: &[&Places], _| {
+            places.iter().flat_map(|p| outright::refuses(text, p).into_iter().flatten()).collect()
+        };
+        self.where_marked(main, support, &outright::outright, &refuses)
+    }
+
+    /// The program with loans of what is only looked at, but where rustc has something against one.
+    fn uncopied(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+        const SEARCHED: usize = 4;
+        let refuses = |text: &str, places: &[&Places], round| {
+            let functions = arms::Functions::of(text);
+            let refuses = |p: &&Places| uncopied::refuses(text, p, &functions, round >= SEARCHED);
+            places.iter().flat_map(refuses).collect()
+        };
+        self.where_marked(main, support, &uncopied::uncopied, &refuses)
+    }
+
+    /// The program after an act that marks each of its changes, without those that rustc refuses.
+    fn where_marked(
+        &self,
+        main: String,
+        support: &Option<String>,
+        act: &dyn Fn(&str, &HashSet<usize>) -> Option<String>,
+        refuses: Refuses,
+    ) -> Result<String, Refusal> {
         let mut refused = HashSet::new();
-        for _ in 0..12 {
-            let Some(text) = outright::outright(&main, &refused) else { break };
+        for round in 0..12 {
+            let Some(text) = act(&main, &refused) else { break };
             let written = Written { main: text, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
             let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -797,11 +831,10 @@ impl Oracle<'_> {
                 return Ok(outright::unmarked(&draft.written.main));
             }
             let known = refused.len();
-            for e in &checked.errors {
-                self.say(|| format!("without this name: {}", e.rendered));
-                let places: Vec<_> = e.about.iter().chain(&e.spans).copied().collect();
-                refused.extend(outright::refuses(&draft.written.main, &places).into_iter().flatten());
-            }
+            let places: Vec<Places> =
+                checked.errors.iter().map(|e| e.about.iter().chain(&e.spans).copied().collect()).collect();
+            checked.errors.iter().for_each(|e| self.say(|| format!("without this: {}", e.rendered)));
+            refused.extend(refuses(&draft.written.main, &places.iter().collect::<Vec<_>>(), round));
             if refused.len() == known {
                 break;
             }
