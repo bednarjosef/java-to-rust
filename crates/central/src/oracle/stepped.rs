@@ -9,6 +9,7 @@
 use super::{Draft, Oracle, Step};
 use crate::generate::Written;
 use crate::generate::arms::Functions;
+use crate::generate::syntax::parsed;
 use crate::generate::units::Units;
 use crate::{Refusal, passed_step};
 use hashbrown::{HashMap, HashSet};
@@ -69,9 +70,14 @@ impl Oracle<'_> {
             let mut texts = vec![(now.clone(), Functions::of(&now.0))];
             for (i, step) in steps.iter().enumerate() {
                 let (last, _) = &texts[i];
-                let next = step(&last.0, last.1.clone()).map(|(new, with)| {
+                let next = step(&last.0, last.1.clone()).and_then(|(new, with)| {
+                    // What cannot be read would keep all of the steps after it from what they do.
+                    if parsed(&new).is_none() {
+                        self.say(|| format!("step {i} does not write Rust"));
+                        return None;
+                    }
                     let stay = over.iter().filter(|(_, n)| **n > i).map(|(name, _)| name.clone()).collect();
-                    (Functions::kept(&last.0, &new, &stay), with)
+                    Some((Functions::kept(&last.0, &new, &stay), with))
                 });
                 let next = next.unwrap_or_else(|| last.clone());
                 let functions = Functions::of(&next.0);

@@ -1,14 +1,15 @@
 //! What every call of a function gives it is not asked for: `self.add_node(value)`, and the function
-//! has the `None`s that a new node begins with.
+//! has the `None`s that a new node begins with, or asks for `WIDTH` itself.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, all_times, arguments, is_name, parsed, times_alone};
+use super::syntax::{all_functions, all_times, arguments, is_name, parsed, renamed, times_alone};
 use crate::visit::{self, Visit};
 use hashbrown::HashMap;
 use quote::ToTokens;
 use syn::{Expr, Pat};
 
-/// The program without the parameters that are fields of a new object and always the same.
+/// The program without the parameters that are always the same constant, or that are fields of a new
+/// object and always the same.
 pub fn spared(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let mut calls = Calls(HashMap::new());
@@ -34,9 +35,25 @@ pub fn spared(text: &str) -> Option<String> {
         }
         let mut kept: Vec<usize> = Vec::new();
         for (i, p) in params.iter().enumerate() {
-            let value = &text[at(calls[0].args[i])];
-            let always = is_said(calls[0].args[i]) && calls.iter().all(|c| text[at(c.args[i])] == *value);
-            match only_field(body, p).filter(|_| always) {
+            let given = calls[0].args[i];
+            let value = &text[at(given)];
+            if calls.iter().any(|c| text[at(c.args[i])] != *value) {
+                kept.push(i);
+                continue;
+            }
+            if is_name(given, "None")
+                && let Some(places) = put_only(body, p)
+            {
+                places.into_iter().for_each(|at| edits.put(at, value));
+                continue;
+            }
+            if is_constant(given)
+                && let Some(name) = stays(body, p)
+            {
+                renamed(body.to_token_stream(), &name, value, &mut edits);
+                continue;
+            }
+            match only_field(body, p).filter(|_| is_said(given)) {
                 // `Node { left }`
                 Some((field, true)) => edits.put(field.end..field.end, format!(": {value}")),
                 Some((field, false)) => edits.put(field, value),
@@ -79,6 +96,75 @@ fn is_said(e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether it is a constant of the program.
+pub fn is_constant(e: &Expr) -> bool {
+    let Expr::Path(p) = e else { return false };
+    let is = |i: &syn::Ident| {
+        i.to_string().chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    };
+    p.path.get_ident().is_some_and(|i| is(i) && i.to_string().len() > 1)
+}
+
+/// The name of a parameter that is nothing else in the function, and never changes.
+fn stays(body: &syn::Block, p: &syn::FnArg) -> Option<String> {
+    let syn::FnArg::Typed(p) = p else { return None };
+    let Pat::Ident(name) = &*p.pat else { return None };
+    (name.mutability.is_none() && is_one(&body.stmts, &name.ident)).then(|| name.ident.to_string())
+}
+
+/// Whether the name is for one thing only in the statements, which is never lent to be changed, and
+/// something else can be written wherever it is.
+pub fn is_one(stmts: &[syn::Stmt], name: &syn::Ident) -> bool {
+    struct Names<'a> {
+        name: &'a syn::Ident,
+        other: bool,
+    }
+    impl<'a> Visit<'a> for Names<'_> {
+        fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+            self.other |= p.ident == *self.name;
+            visit::visit_pat_ident(self, p);
+        }
+
+        // `Node { width }`
+        fn visit_field_value(&mut self, f: &'a syn::FieldValue) {
+            self.other |= f.colon_token.is_none() && is_name(&f.expr, &self.name.to_string());
+            visit::visit_field_value(self, f);
+        }
+
+        fn visit_expr_reference(&mut self, r: &'a syn::ExprReference) {
+            self.other |= r.mutability.is_some() && is_name(&r.expr, &self.name.to_string());
+            visit::visit_expr_reference(self, r);
+        }
+
+        fn visit_macro(&mut self, m: &'a syn::Macro) {
+            arguments(m).into_iter().flatten().for_each(|e| self.visit_expr(e));
+        }
+    }
+    let mut names = Names { name, other: false };
+    stmts.iter().for_each(|s| names.visit_stmt(s));
+    !names.other
+}
+
+/// Where the parameter is put somewhere, if that is all that is done with it.
+fn put_only(body: &syn::Block, p: &syn::FnArg) -> Option<Vec<At>> {
+    struct Puts<'a>(&'a str, Vec<At>);
+    impl<'a> Visit<'a> for Puts<'_> {
+        fn visit_expr_assign(&mut self, a: &'a syn::ExprAssign) {
+            if is_name(&a.right, self.0) {
+                self.1.push(at(&*a.right));
+            }
+            visit::visit_expr_assign(self, a);
+        }
+    }
+    let syn::FnArg::Typed(p) = p else { return None };
+    let Pat::Ident(name) = &*p.pat else { return None };
+    let own = name.ident.to_string();
+    let mut puts = Puts(&own, Vec::new());
+    puts.visit_block(body);
+    let all = times_alone(body.to_token_stream(), &name.ident);
+    (all > 0 && all == puts.1.len()).then_some(puts.1)
 }
 
 /// The value of the one field that the parameter is for, and whether it is the field's name as well.
@@ -135,6 +221,22 @@ impl<'a> Visit<'a> for Calls<'a> {
 #[cfg(test)]
 mod tests {
     use super::spared;
+
+    #[test]
+    fn a_constant_is_not_handed_over() {
+        let text = "fn at(x: usize, width: usize) -> usize {\nx % width\n}\n\n\
+             fn main() {\nprintln!(\"{}\", at(9, WIDTH) + at(3, WIDTH));\n}\n";
+        let new = spared(text).unwrap();
+        assert!(new.contains("fn at(x: usize) -> usize {\nx % WIDTH\n}"), "{new}");
+        assert!(new.contains("at(9) + at(3)"), "{new}");
+        assert_eq!(spared(&text.replace("3, WIDTH", "3, HEIGHT")), None);
+        assert_eq!(spared(&text.replace("width: usize", "mut width: usize")), None);
+        let text = "impl Room {\nfn empty(&mut self, a: Option<i32>) {\nself.a = a;\n}\n\
+             fn new(&mut self) {\nself.empty(None);\n}\n}\n";
+        let new = spared(text).unwrap();
+        assert!(new.contains("fn empty(&mut self) {\nself.a = None;\n}"), "{new}");
+        assert!(new.contains("self.empty();"), "{new}");
+    }
 
     #[test]
     fn what_is_always_the_same_is_not_asked_for() {

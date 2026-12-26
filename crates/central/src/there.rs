@@ -3,6 +3,7 @@
 //! has. And the parameters that a method reads through before anything else: whoever calls it has to
 //! have a value for them.
 
+use crate::dissolve::takes_fields;
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Place, Places, spread};
@@ -181,7 +182,7 @@ fn sides(e: &Expr, out: &mut HashSet<ExprId>) {
 }
 
 /// The lists of statements directly in an expression.
-fn bodies(e: &Expr, f: &mut impl FnMut(&[Stmt])) {
+pub fn bodies(e: &Expr, f: &mut impl FnMut(&[Stmt])) {
     match &e.kind {
         ExprKind::Lambda { body, .. } => f(body),
         ExprKind::Match { arms, .. } => arms.iter().for_each(|a| f(&a.body)),
@@ -190,7 +191,7 @@ fn bodies(e: &Expr, f: &mut impl FnMut(&[Stmt])) {
 }
 
 /// The lists of statements directly in a statement.
-fn lists(s: &Stmt, f: &mut impl FnMut(&[Stmt])) {
+pub fn lists(s: &Stmt, f: &mut impl FnMut(&[Stmt])) {
     match &s.kind {
         StmtKind::If { t, e, .. } => {
             f(t);
@@ -406,38 +407,48 @@ fn guards(p: &Closed) -> HashSet<FieldKey> {
         }
         _ => None,
     };
-    let mut look = |e: &Expr| {
-        let own: Option<&Expr> = match &e.kind {
-            ExprKind::Op(op, args)
-                if ["set.add", "set.remove", "has", "len", "is_empty"].contains(&&**op) =>
-            {
-                if op == "set.add" {
-                    field(&args[0]).into_iter().for_each(|f| *adds.entry(f).or_default() += 1);
-                }
-                args.first()
-            }
-            ExprKind::Assign { target, value } if matches!(&value.kind, ExprKind::Op(op, _) if op.starts_with("set.new")) => {
-                Some(target)
-            }
-            _ => None,
-        };
-        children(
-            e,
-            &mut |x| {
-                if !own.is_some_and(|own| std::ptr::eq(own, x)) {
-                    known.extend(field(x));
-                }
-            },
-            &mut |_| {},
-        );
-    };
+    let is_new = |e: &Expr| matches!(&e.kind, ExprKind::Op(op, _) if op.starts_with("set.new"));
     let mut kept = Vec::new();
-    for m in p.methods.values() {
+    for (k, m) in &p.methods {
+        // A constructor that takes the values of all fields: what they are is said where it is called.
+        let whole = takes_fields(&k.1);
+        let mut look = |e: &Expr| {
+            let own: Option<&Expr> = match &e.kind {
+                ExprKind::Op(op, args)
+                    if ["set.add", "set.remove", "has", "len", "is_empty"].contains(&&**op) =>
+                {
+                    if op == "set.add" {
+                        field(&args[0]).into_iter().for_each(|f| *adds.entry(f).or_default() += 1);
+                    }
+                    args.first()
+                }
+                ExprKind::Assign { target, value } if whole || is_new(value) => Some(target),
+                ExprKind::New { ctor, args } if takes_fields(ctor) => {
+                    let Type::Class(c, _) = &e.ty else { return };
+                    let names = p.methods.get(&(c.clone(), ctor.clone())).map_or(&[][..], |m| &m.params);
+                    let others = names.iter().zip(args).filter(|(_, a)| !is_new(a));
+                    known.extend(others.map(|(q, _)| (c.clone(), q.name.clone())));
+                    None
+                }
+                _ => None,
+            };
+            children(
+                e,
+                &mut |x| {
+                    if !own.is_some_and(|own| std::ptr::eq(own, x)) {
+                        known.extend(field(x));
+                    }
+                },
+                &mut |_| {},
+            );
+        };
         walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |s| {
             stmt_children(s, &mut |x| kept.extend(field(x)), &mut |_| {});
         });
     }
     known.extend(kept);
+    let given = p.statics.iter().filter(|s| s.init.as_ref().is_some_and(|e| !is_new(e)));
+    known.extend(given.map(|s| (s.class.clone(), s.name.clone())));
     adds.into_iter().filter(|(name, n)| *n == 1 && !known.contains(name)).map(|(name, _)| name).collect()
 }
 
@@ -1119,7 +1130,7 @@ fn made_for(e: &Expr) -> Option<(&Expr, &str, &Expr)> {
 }
 
 /// Whether an operation fails where its first operand is missing.
-fn reads_through(op: &str) -> bool {
+pub fn reads_through(op: &str) -> bool {
     matches!(
         op,
         "len" | "is_empty" | "array.len" | "enum.name" | "enum.ordinal" | "entry.key" | "entry.value"
@@ -1259,11 +1270,11 @@ impl<'a> Demand<'a> {
                 self.lacks(&args[1]).then_some(false)
             }
             // Whoever put it into the set before would have failed after that.
-            ExprKind::Op(op, args) if op == "set.add" => {
+            ExprKind::Op(op, args) if op == "set.add" || op == "has" => {
                 let guards = place(&args[0])
                     .and_then(|set| set.fields.last().map(|f| self.effects.guards.contains(f)))
                     .unwrap_or(false);
-                (guards && self.lacks(&args[1])).then_some(true)
+                (guards && self.lacks(&args[1])).then_some(op == "set.add")
             }
             _ => None,
         }

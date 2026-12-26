@@ -5,6 +5,7 @@
 //! gets the name of the field that it is.
 
 use super::edits::{At, Edits, at};
+use super::same::same;
 use super::syntax::{all_fields, all_functions, arguments, is_name, parsed, renamed, times_alone};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
@@ -17,6 +18,7 @@ pub fn one_name(text: &str) -> Option<String> {
     for moves in [false, true, true, true] {
         now = once(now.as_deref().unwrap_or(text), moves).or(now);
     }
+    now = same(now.as_deref().unwrap_or(text)).or(now);
     for _ in 0..2 {
         now = without_numbers(now.as_deref().unwrap_or(text)).or(now);
     }
@@ -112,6 +114,9 @@ fn is_free(of: &syn::Ident, to: &syn::Ident, then: &[Stmt]) -> bool {
     again && !uses.again && uses.all.len() + uses.other == there
 }
 
+/// How the names of methods begin that say what they do.
+const VERBS: [&str; 8] = ["add_", "build_", "create_", "find_", "get_", "make_", "new_", "take_"];
+
 /// What a value can be called after the part of something that it is: `view` and `entity_view` for
 /// `entity.view`.
 fn part_names(e: &Expr, base: &str) -> Vec<String> {
@@ -123,7 +128,9 @@ fn part_names(e: &Expr, base: &str) -> Vec<String> {
             if m.args.is_empty() && ["as_str", "as_deref", "as_ref", "clone", "unwrap"].contains(&&*name) {
                 return part_names(&m.receiver, base);
             }
-            if name.ends_with(base) { vec![name] } else { Vec::new() }
+            // What a method does is no name for what it gives.
+            let does = VERBS.iter().any(|v| name.starts_with(v));
+            if name.ends_with(base) && !does { vec![name] } else { Vec::new() }
         }
         Expr::Field(f) => {
             let syn::Member::Named(name) = &f.member else { return Vec::new() };
@@ -529,14 +536,16 @@ mod tests {
         let after = "fn f() -> V {\n    let mut words = V::new();\n    words.push(1);\n        words.shown();\n    words\n}\n";
         assert_eq!(one_name(before).as_deref(), Some(after));
         assert_eq!(
-            one_name("fn f() {\n    let list = V::new();\n    let words = list;\n    list.b(words);\n}\n"),
-            None
+            one_name("fn f() {\n    let list = V::new();\n    let words = list;\n    list.b(words);\n}\n")
+                .as_deref(),
+            Some("fn f() {\n    let list = V::new();\n        list.b(list);\n}\n")
         );
         assert_eq!(
             one_name(
                 "fn f() {\n    let list = 1;\n    let p = P { list: 2 };\n    let words = list;\n    g(words, p);\n}\n"
-            ),
-            None
+            )
+            .as_deref(),
+            Some("fn f() {\n    let list = 1;\n    let p = P { list: 2 };\n        g(list, p);\n}\n")
         );
     }
 }

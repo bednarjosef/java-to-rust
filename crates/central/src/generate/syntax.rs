@@ -125,7 +125,7 @@ pub fn first_in(e: &Expr, part: &At) -> bool {
                 of(&[&b.left, &b.right])
             }
         }
-        Expr::Call(c) => of(&c.args.iter().collect::<Vec<_>>()),
+        Expr::Call(c) => of(&std::iter::once(&*c.func).chain(&c.args).collect::<Vec<_>>()),
         Expr::MethodCall(c) => of(&std::iter::once(&*c.receiver).chain(&c.args).collect::<Vec<_>>()),
         Expr::Field(f) => of(&[&f.base]),
         Expr::Index(i) => of(&[&i.expr, &i.index]),

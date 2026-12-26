@@ -111,7 +111,7 @@ pub fn through(text: &str, what: What, refused: &HashSet<String>) -> Option<(Str
                 let other = methods.get(&(way.clone(), !changes));
                 let base = other.map(|n| n.trim_end_matches("_mut").to_string());
                 let alone = way.list.is_some() || !ways.iter().any(|(w, _)| w != way && w.ends_like(way));
-                let base = base.or_else(|| look.name(way, &names).filter(|_| alone));
+                let base = base.or_else(|| look.name(way, &names, alone));
                 let made_now = base.and_then(|base| new_method(&file, &look, way, changes, &base));
                 let Some((name, code)) = made_now else { continue };
                 names.insert((way.of.clone(), name.clone()));
@@ -137,7 +137,7 @@ pub fn through(text: &str, what: What, refused: &HashSet<String>) -> Option<(Str
 }
 
 /// Where the methods of a type begin, after what makes one of its objects.
-fn open(file: &syn::File, of: &str) -> Option<At> {
+pub fn open(file: &syn::File, of: &str) -> Option<At> {
     file.items.iter().find_map(|i| match i {
         Item::Impl(i) if i.trait_.is_none() && type_name(&i.self_ty).is_some_and(|n| n == of) => {
             let first = i.items.iter().map_while(|i| match i {
@@ -305,8 +305,8 @@ impl Look<'_> {
     }
 
     /// What a method can be called that goes the way: `view`, or `unit_view` if something else is called
-    /// that.
-    fn name(&self, way: &Way, names: &HashSet<(String, String)>) -> Option<String> {
+    /// that, or other ways lead to a view as well, so that it is not `alone`.
+    fn name(&self, way: &Way, names: &HashSet<(String, String)>, alone: bool) -> Option<String> {
         let last = way.last()?;
         let free = |name: &String| {
             let taken = |name: String| names.contains(&(way.of.clone(), name));
@@ -316,7 +316,7 @@ impl Look<'_> {
                 && syn::parse_str::<syn::Ident>(name).is_ok()
         };
         let longer = || Some(format!("{}_{last}", super::snake(&self.kept_in(way)?)));
-        Some(last.to_string()).filter(free).or_else(|| longer().filter(free))
+        Some(last.to_string()).filter(|n| alone && free(n)).or_else(|| longer().filter(free))
     }
 
     /// What is at the end of the way, if that is copied.
