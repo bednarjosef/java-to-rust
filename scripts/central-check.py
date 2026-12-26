@@ -167,10 +167,14 @@ def crates(work):
                                              f"[dependencies]\n{wanted.group(1)}\n\n[workspace]\n")
         r = run(["cargo", "build", "--release", "--quiet", "--message-format=json"], cwd=made, check=True)
     names = [l.split(" ")[0].replace("-", "_") for l in wanted.group(1).splitlines()]
-    out = ["-L", f"dependency={made / 'target/release/deps'}"]
+    # Cargo may keep each crate in a directory of its own.
+    out, places = [], set()
     for message in map(json.loads, r.stdout.splitlines()):
-        if message.get("target", {}).get("name") in names:
-            out += [x for f in message["filenames"] if f.endswith(".rlib") for x in ("--extern", f"{message['target']['name']}={f}")]
+        files = message.get("filenames", [])
+        places |= {pathlib.Path(f).parent for f in files}
+        if (name := message.get("target", {}).get("name")) in names:
+            out += [x for f in files if f.endswith(".rlib") for x in ("--extern", f"{name}={f}")]
+    out += [x for p in sorted(places) for x in ("-L", f"dependency={p}")]
     return out
 
 

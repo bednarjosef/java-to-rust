@@ -1597,6 +1597,11 @@ impl<'a> Visit<'a> for Look<'_> {
                 {
                     Some(vec![(at(s), String::new())])
                 }
+                // `rows[at];` ends the program where there is no such row.
+                Stmt::Expr(Expr::Index(i), Some(_)) if !matches!(&*i.index, Expr::Lit(_)) => {
+                    let lent = if matches!(&*i.index, Expr::Range(_)) { "&" } else { "" };
+                    Some(vec![(at(s), format!("_ = {lent}{};", self.at(i)))])
+                }
                 // `rows[3];`
                 Stmt::Expr(e @ (Expr::Index(_) | Expr::Field(_) | Expr::Path(_) | Expr::Lit(_)), Some(_))
                     if is_quiet(e) =>
@@ -1761,6 +1766,12 @@ mod tests {
         let new = "const N: i32 = 3;\nfn f(x: i32) {\ng(N >= x);\n}\n";
         assert_eq!(plainly(text).as_deref(), Some(new));
         becomes("g(ptr::eq(&o.rows, &o.rows), ptr::eq(k, m));", "g(true, ptr::eq(k, m));");
+    }
+
+    #[test]
+    fn a_place_that_may_be_missing_is_asked_for() {
+        becomes("rows[at];\ng();", "_ = rows[at];\ng();");
+        becomes("rows[3];\ng();", "g();");
     }
 
     #[test]
