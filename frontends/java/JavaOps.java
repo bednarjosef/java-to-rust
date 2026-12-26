@@ -121,6 +121,9 @@ final class JavaOps {
         // An encoding is its name.
         types("Str", "java.nio.charset.Charset");
         ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
+        // A language is its name, too: those that a program can have here change nothing that it does.
+        types("Str", "java.util.Locale");
+        ops("java.util.Locale", "toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         // What a program reads that is not its input is a text.

@@ -840,6 +840,9 @@ final class ClassLowering {
             if (owner.getQualifiedName().contentEquals("java.nio.charset.StandardCharsets")) {
                 return literal(v.name.toString().replace('_', '-'), JavaFrontend.symbols.stringType, at);
             }
+            if (owner.getQualifiedName().contentEquals("java.util.Locale") && LOCALES.containsKey(v.name.toString())) {
+                return expr("\"Str\"", at, Json.tuple("Str", Json.string(LOCALES.get(v.name.toString()))));
+            }
             return unsupported(at, "the library field " + owner.getQualifiedName() + "." + v.name);
         }
         Type type = at instanceof JCExpression e && e.type != null ? e.type : v.type;
@@ -1039,7 +1042,11 @@ final class ClassLowering {
                 out.add(value(a));
                 continue;
             }
-            if (own || !understood(args.get(i))) {
+            // One that the method takes for what it is; a list of them has them.
+            boolean said = called == null || JavaFrontend.types.isSameType(
+                    JavaFrontend.types.erasure(called.type.getParameterTypes().get(Math.min(i, called.type.getParameterTypes().size() - 1))),
+                    JavaFrontend.types.erasure(a.type));
+            if (own || !(said && understood(a))) {
                 out.add(value(args.get(i), params.get(i)));
             }
         }
@@ -1110,6 +1117,9 @@ final class ClassLowering {
             return unsupported(m, "a class that is missing");
         }
         JCExpression site = meth instanceof JCFieldAccess s ? s.selected : null;
+        if (locale(m)) {
+            return expr("\"Str\"", m, Json.tuple("Str", Json.string("en")));
+        }
         if (site != null && printer(site)) {
             String stream = ((JCFieldAccess) site).name.toString();
             String name = sym.name.toString();
@@ -1245,11 +1255,25 @@ final class ClassLowering {
         }
     }
 
+    /** The languages whose texts are those of no language in particular. */
+    private static final Map<String, String> LOCALES =
+            Map.of("ROOT", "", "ENGLISH", "en", "US", "en_US", "UK", "en_GB", "CANADA", "en_CA");
+
     /** Whether the argument only says what is always so: that text is UTF-8, or no language's in particular. */
     static boolean understood(JCExpression e) {
-        return TreeInfo.symbol(TreeInfo.skipParens(e)) instanceof VarSymbol v && v.isStatic()
-                && Set.of("java.nio.charset.StandardCharsets.UTF_8", "java.util.Locale.ROOT", "java.util.Locale.US",
-                        "java.util.Locale.ENGLISH", "java.util.Locale.UK").contains(v.owner.getQualifiedName() + "." + v.name);
+        e = TreeInfo.skipParens(e);
+        if (e.type != null && e.type.tsym != null && e.type.tsym.getQualifiedName().contentEquals("java.util.Locale")) {
+            // There are no others: what makes them is refused.
+            return e instanceof JCIdent || e instanceof JCFieldAccess || e instanceof JCMethodInvocation m && locale(m);
+        }
+        return TreeInfo.symbol(e) instanceof VarSymbol v && v.isStatic()
+                && (v.owner.getQualifiedName() + "." + v.name).equals("java.nio.charset.StandardCharsets.UTF_8");
+    }
+
+    /** {@code Locale.getDefault()} */
+    private static boolean locale(JCMethodInvocation m) {
+        return TreeInfo.symbol(m.meth) instanceof MethodSymbol s && s.name.contentEquals("getDefault")
+                && s.owner.getQualifiedName().contentEquals("java.util.Locale");
     }
 
     /** The stream of numbers from a {@code Random}: how many, if that is said, and between which two. */
@@ -2167,9 +2191,9 @@ final class ClassLowering {
 
     String expressionStatement(JCExpressionStatement s) {
         if (s.expr instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol set && set.name.contentEquals("setAll")
-                && set.owner.getQualifiedName().contentEquals("java.util.Arrays") && m.args.last() instanceof JCLambda each
-                && each.body instanceof JCExpression value && TreeInfo.skipParens(m.args.head) instanceof JCIdent array) {
-            return fill(s, array, each, value);
+                && set.owner.getQualifiedName().contentEquals("java.util.Arrays") && LibraryCalls.filled(m.args)
+                && m.args.last() instanceof JCLambda each && each.body instanceof JCExpression value) {
+            return fill(s, m.args.head, each, value);
         }
         if (s.expr instanceof JCMethodInvocation m && TreeInfo.name(m.meth) != null) {
             boolean isThis = TreeInfo.name(m.meth).contentEquals("this");

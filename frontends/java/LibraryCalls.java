@@ -20,8 +20,14 @@ final class LibraryCalls {
         return switch (method.name.toString()) {
             case "regionMatches" -> on != null && steady(on) && given.subList(given.size() - 4, given.size()).stream().allMatch(LibraryCalls::steady);
             case "isValidCodePoint" -> steady(given.getFirst());
+            case "setAll" -> filled(given);
             default -> false;
         };
+    }
+
+    /** Whether {@code Arrays.setAll(a, i -> ..)} is a loop over the array. */
+    static boolean filled(List<JCExpression> given) {
+        return given.getLast() instanceof JCLambda each && each.body instanceof JCExpression && steady(given.getFirst());
     }
 
     /** What the call is, with the receiver first in {@code args}, if it has one; or null where it is nothing special. */
