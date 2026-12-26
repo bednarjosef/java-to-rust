@@ -20,6 +20,9 @@ const LINES: usize = 80;
 /// How many values are empty at first where that is said of all of them at once.
 const EMPTY: usize = 6;
 
+/// The same where there are no others.
+const ALL_EMPTY: usize = 3;
+
 /// How many fields an object has from another one at least where only the others are said.
 const KEPT: usize = 3;
 
@@ -952,9 +955,10 @@ impl<'a> Visit<'a> for Long<'a, '_> {
             Some(name) if name == "Self" => Some(self.within.clone()),
             name => name,
         };
+        let empty = s.fields.iter().filter(|f| empty(&f.expr)).count();
         if let Some(of) = of
             && s.rest.is_none()
-            && s.fields.iter().filter(|f| empty(&f.expr)).count() >= EMPTY
+            && (empty >= EMPTY || empty >= ALL_EMPTY && empty == s.fields.len())
             && self.structs.able(&of)
         {
             self.found.push((of, s));
@@ -1067,5 +1071,9 @@ Table {{ name, a: 0, b: 0, c: 1, d: 0, e: 0, f: 0, g: false, rows: Vec::new() }}
         let new = defaults(&text).unwrap();
         assert!(new.contains("#[derive(Clone, Debug, Default)]"));
         assert!(new.contains("Table {\nname,\nc: 1,\n..Default::default()\n}"), "{new}");
+        let pair = "struct Pair {\na: i32,\nb: String,\nc: bool,\n}\nfn pair() -> Pair {
+Pair { a: 0, b: String::new(), c: false }\n}\n";
+        assert!(defaults(pair).unwrap().contains("{\nPair::default()\n}"));
+        assert_eq!(defaults(&pair.replace("a: 0", "a: 1")), None);
     }
 }

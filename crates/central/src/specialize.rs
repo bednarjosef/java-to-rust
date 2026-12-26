@@ -27,6 +27,8 @@ pub struct Closed {
     pub names: BTreeMap<String, String>,
     /// The texts of the files that the program finds by name.
     pub resources: BTreeMap<String, String>,
+    /// The whole numbers that the source writes in base 16.
+    pub hex: HashSet<i64>,
     /// The statics, by class and name, with their first values, in the order they get them.
     pub statics: Vec<Static>,
     pub exprs: u32,
@@ -293,6 +295,7 @@ fn close_with(
             messages: program.messages.clone(),
             names: program.names.clone(),
             resources: program.resources.clone(),
+            hex: program.hex.iter().copied().collect(),
             manner: program.manner,
             traps: program.overflow == Overflow::Trap,
             ..Closed::default()

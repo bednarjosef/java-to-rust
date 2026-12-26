@@ -29,6 +29,9 @@ pub struct Program {
     #[serde(default)]
     pub containers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub classes: Vec<Class>,
+    /// The whole numbers that the source writes in base 16, and never in base 10.
+    #[serde(default)]
+    pub hex: Vec<i64>,
     /// What the front end left out that no expression stands for: where, and what it is.
     #[serde(default)]
     pub open: Vec<(String, String)>,

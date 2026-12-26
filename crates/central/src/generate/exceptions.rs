@@ -759,7 +759,7 @@ impl Gen<'_> {
             classes = some;
         }
         let compared = if self.kinds_compared { ", PartialEq" } else { "" };
-        let mut out = format!("/// What can go wrong.\n#[derive(Clone, Debug{compared})]\nenum Error {{\n");
+        let mut out = format!("#[derive(Debug, Clone{compared})]\nenum Error {{\n");
         // The kinds, each with the pattern for its message, and with what that gives.
         let mut kinds: Vec<(String, String, Raised)> = Vec::new();
         for k in &classes {

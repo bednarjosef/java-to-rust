@@ -60,6 +60,10 @@ public class JavaFrontend {
     static final Map<String, String> resources = new TreeMap<>();
     /** Whether the program asks for any. */
     static boolean asks;
+    /** The whole numbers that the source writes in base 16, and those that it writes in base 10. */
+    static final Set<Long> hex = new TreeSet<>();
+    static final Set<Long> decimal = new HashSet<>();
+    static final Map<JCCompilationUnit, CharSequence> texts = new HashMap<>();
     /** Whether the program asks what a thread is called. */
     static boolean names;
     /** Whether the program reads its standard input. */
@@ -1132,7 +1136,20 @@ final class Lowering {
                 "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
                         Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
                                 "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),
+                "hex", Json.list(JavaFrontend.hex.stream().filter(n -> !JavaFrontend.decimal.contains(n)).map(n -> n.toString()).toList()),
                 "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
+    }
+
+    /** Whether the number that starts there is written in base 16. */
+    static boolean isHex(JCCompilationUnit unit, int at) {
+        CharSequence text = JavaFrontend.texts.computeIfAbsent(unit, u -> {
+            try {
+                return u.sourcefile.getCharContent(true);
+            } catch (IOException e) {
+                return "";
+            }
+        });
+        return at >= 0 && at + 1 < text.length() && text.charAt(at) == '0' && Character.toLowerCase(text.charAt(at + 1)) == 'x';
     }
 
     private static String[] resources() {

@@ -10,8 +10,6 @@ use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 
-const ABOUT: &str = "/// Everything that the functions of the program share.\n";
-
 /// Names of classes that say nothing of what is in them.
 const EMPTY: [&str; 9] =
     ["Main", "App", "Application", "Program", "Demo", "Test", "Example", "Solution", "Runner"];
@@ -102,7 +100,7 @@ pub fn named(
         from = at.end;
     });
     out.push_str(&text[from..]);
-    Some(out.replacen(ABOUT, "", 1))
+    Some(out)
 }
 
 /// The program with `world` for `world_`, where nothing of ours has that name any more.
@@ -251,7 +249,7 @@ fn replaced(tokens: TokenStream, f: &mut impl FnMut(std::ops::Range<usize>, &str
 mod tests {
     use super::*;
 
-    const TEXT: &str = "/// Everything that the functions of the program share.\nstruct World {\ncount: i32,\n}\n\n\
+    const TEXT: &str = "struct World {\ncount: i32,\n}\n\n\
                         impl World {\nfn next(&mut self) -> i32 { self.count += 1; self.count }\n}\n\n\
                         fn main() {\nlet mut world = World { count: 0 };\nprintln!(\"{} world\", world.next());\n}\n";
 

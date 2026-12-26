@@ -44,6 +44,7 @@ mod counts;
 mod delegated;
 mod dissolve;
 mod drained;
+mod dressed;
 mod early;
 mod elements;
 mod endings;
@@ -317,6 +318,13 @@ impl Output {
         std::iter::once(&*self.main).chain(modules).chain(self.support.as_deref())
     }
 
+    /// The program with the last touches.
+    fn dressed(mut self) -> Output {
+        (self.main, self.support) = dressed::dressed(self.main, self.support);
+        passed_step("the last touches");
+        self
+    }
+
     /// The program in several files, if it is large.
     fn apart(mut self, explain: bool) -> Output {
         let directory = std::env::temp_dir().join(format!("central-files-{}", std::process::id()));
@@ -415,7 +423,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "through_loans" => ways(through::What::Loans),
         "unused" => unused::unused(text, support, &none).map(|(new, _)| new),
         "which" => which::which(text),
-        _ => None,
+        _ => dressed::touch(name, text),
     }
 }
 
@@ -502,7 +510,10 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     characters::improve(&mut program);
     ranges::count(&mut program);
     delegated::improve(&mut program);
-    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
+    let apart = |done: Output| {
+        let done = done.dressed();
+        if options.one_file { done } else { done.apart(options.explain) }
+    };
     // With functions for the objects that are no more than that, if all of the program works out so. In
     // a large one something is left open either way, and starting again takes as long as all of it.
     let large = program.classes.iter().map(|c| c.methods.len()).sum::<usize>() > MANY;

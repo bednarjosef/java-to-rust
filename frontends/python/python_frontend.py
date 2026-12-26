@@ -11,7 +11,7 @@ import pathlib
 import sys
 import traceback
 
-from output import Output
+from output import Output, in_hex
 from program import Declared
 from scopes import Refused
 from shapes import Again, Types
@@ -30,7 +30,7 @@ def core(file):
         # An empty dict or `None` can say later what it is: then everything is read again.
         types.start()
         try:
-            return Output(Declared(tree, types), file, text).program()
+            return Output(Declared(tree, types), file, text).program(in_hex(tree, text))
         except Again:
             continue
 
