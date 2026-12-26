@@ -261,6 +261,7 @@ struct Infer<'a> {
 }
 
 pub fn infer(p: &Closed) -> Facts {
+    let _unchanged = p.unchanged();
     let facts = Facts {
         nodes: Vec::new(),
         // The one at 0 stands for what is never so.

@@ -667,13 +667,17 @@ fn accepted(
             closed = with;
             facts = infer::infer(&closed);
         }
+        let unchanged = closed.unchanged();
         facts.positions = positions::find(&closed, &facts);
-        if let Some(with) = simplify::decided(&closed, &facts.positions) {
+        let decided = simplify::decided(&closed, &facts.positions);
+        drop(unchanged);
+        if let Some(with) = decided {
             closed = with;
             if !large {
                 continue;
             }
         }
+        let unchanged = closed.unchanged();
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
         facts.pointers = pointers::find(&closed, &facts);
@@ -729,6 +733,7 @@ fn accepted(
         };
         let done =
             left::guarded(|| oracle::settle(program, written, &facts, options, &mut known, &mut write));
+        drop(unchanged);
         known.retain(|r| {
             let (repair, kind): (fn(u32) -> Repair, u32) = match r {
                 Repair::PoolNode(kind) => (Repair::PoolNode, *kind),
