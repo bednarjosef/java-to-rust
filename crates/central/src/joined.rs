@@ -10,6 +10,10 @@ use crate::touches::UNSAID;
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Where a constructor makes an object for its own: the owner, the field, the constructor of the object
+/// and which of the arguments the owner is.
+type Home<'a> = (&'a str, &'a str, &'a str, Option<usize>);
+
 /// A class whose objects are parts of others.
 struct Part {
     class: String,
@@ -134,9 +138,7 @@ fn found<'a>(p: &'a Closed) -> Option<Part> {
     let ctors = |class: &str| -> Vec<(&MethodKey, &Method)> {
         p.methods.iter().filter(|(k, m)| k.0 == class && m.kind == MethodKind::Ctor).collect()
     };
-    // The objects that constructors give their own fields: the owner, the field, the constructor and
-    // where that gets the owner.
-    let mut homes: HashMap<&str, Vec<(&str, &str, &str, Option<usize>)>> = HashMap::new();
+    let mut homes: HashMap<&str, Vec<Home>> = HashMap::new();
     for (k, m) in p.methods.iter().filter(|(_, m)| m.kind == MethodKind::Ctor) {
         for s in straight(m.body.as_deref().unwrap_or_default()) {
             if let Some((class, field, ctor, args)) = makes(s) {
