@@ -211,6 +211,7 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
+features/FormatsHandedOn
 features/FormatsWithNames
 features/FoundOrNot
 features/FoundWhereItIsMissing
