@@ -833,6 +833,9 @@ fn is(p: &Closed, t: &Type, class: &Type) -> Option<bool> {
         (a, b) if solid(a) && solid(b) && bare(a) != bare(b) => Some(false),
         (Type::Array(_), b) if solid(b) => Some(false),
         (a, Type::Array(_)) if solid(a) => Some(false),
+        // A list is no array, and neither is a number or a text.
+        (a, b) if holds(a) && (solid(b) || matches!(b, Type::Array(_))) => Some(false),
+        (a, b) if holds(b) && (solid(a) || matches!(a, Type::Array(_))) => Some(false),
         // A text, a number or an array is no function.
         (Type::Fn(..), b) if solid(b) || matches!(b, Type::Array(_)) => Some(false),
         (a, Type::Fn(..)) if solid(a) || matches!(a, Type::Array(_)) => Some(false),
@@ -866,6 +869,10 @@ fn bare(t: &Type) -> &Type {
         Type::Boxed(t) => t,
         t => t,
     }
+}
+
+fn holds(t: &Type) -> bool {
+    matches!(t, Type::List(_) | Type::Deque(_) | Type::Set(_) | Type::Map(..))
 }
 
 /// A type that has values of its own kind only.

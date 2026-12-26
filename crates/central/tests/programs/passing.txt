@@ -737,6 +737,7 @@ whole-program/HandedOnEverywhere
 whole-program/HandedOnIterators
 whole-program/HandedOver
 whole-program/HarbourInParts
+whole-program/HashesByKind
 whole-program/HeldByTwoWhileChanged
 whole-program/HeldTwice
 whole-program/HitsThatWait
