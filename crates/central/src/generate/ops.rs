@@ -4120,10 +4120,13 @@ impl Gen<'_> {
                 let code = self.owned_items(from, elem);
                 let other =
                     matches!(self.f.shape(self.f.of(&args[0])), Shape::Set | Shape::Map | Shape::Deque);
-                if let Some(code) = code.strip_suffix(".into_iter()").filter(|_| !other) {
+                let given = code.strip_suffix(".into_iter()").filter(|_| !other);
+                // A method that gives an iterator has not made a list yet.
+                let lazy = matches!((&args[0].kind, &args[0].ty), (ExprKind::Call { .. }, Type::Stream(_)));
+                if let Some(code) = given.filter(|_| !lazy) {
                     return self.made(code.to_string(), ty);
                 }
-                self.made(format!("{code}.collect::<Vec<_>>()"), ty)
+                self.made(format!("{}.collect::<Vec<_>>()", given.unwrap_or(&code)), ty)
             }
             // ---- lists
             "list.new" => self.made("Vec::new()".into(), ty),

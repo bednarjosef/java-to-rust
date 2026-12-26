@@ -173,7 +173,7 @@ fn still(f: &Expr) -> bool {
 }
 
 /// `Stream.until_none(() -> it.hasNext() ? it.next() : null)`
-fn is_source(e: &Expr) -> bool {
+pub fn is_source(e: &Expr) -> bool {
     let ExprKind::Op(op, args) = &e.kind else { return false };
     let [Expr { kind: ExprKind::Lambda { params, body, .. }, .. }] = &args[..] else { return false };
     let [Stmt { kind: StmtKind::Return(Some(Expr { kind: ExprKind::Cond { e, .. }, .. })), .. }] = &body[..]
