@@ -4,7 +4,7 @@
 use super::{Function, How, MARK};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::ids::Pool;
-use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name};
+use crate::generate::syntax::{arguments, bare, goes_first, is_name, names_in, still, type_name, values};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 use syn::punctuated::Punctuated;
@@ -32,12 +32,15 @@ const CHANGING: [&str; 16] = [
 ];
 
 /// The function that the walk is in.
+#[derive(Default)]
 struct Here<'a> {
     /// It is one that becomes a method.
     method: Option<&'a Function>,
     /// The type whose `impl` it is in.
     of: String,
     words: HashSet<String>,
+    /// What its own values are called: such a name is no function there.
+    values: HashSet<String>,
 }
 
 pub struct Walk<'a> {
@@ -100,7 +103,7 @@ impl<'a> Walk<'a> {
             alone,
             looking,
             edits: Edits::new(text),
-            here: Here { method: None, of: String::new(), words: HashSet::new() },
+            here: Here::default(),
             given: 0,
             statements: Vec::new(),
             objects: HashMap::new(),
@@ -140,7 +143,7 @@ impl<'a> Walk<'a> {
             names_in(quote::ToTokens::to_token_stream(block), &mut words);
             names_in(quote::ToTokens::to_token_stream(&sig.inputs), &mut words);
         }
-        self.here = Here { method, of: of.to_string(), words };
+        self.here = Here { method, of: of.to_string(), words, values: values(sig, block) };
         self.changes = 0;
         self.objects.clear();
         visit::visit_signature(self, sig);
@@ -454,7 +457,8 @@ impl<'a> Visit<'a> for Walk<'a> {
                 return;
             }
         }
-        if let Some(i) = self.named_by(&p.path) {
+        let value = p.path.get_ident().is_some_and(|n| self.here.values.contains(&n.to_string()));
+        if let Some(i) = self.named_by(&p.path).filter(|_| !value) {
             self.bad.insert(i);
         }
         visit::visit_expr_path(self, p);

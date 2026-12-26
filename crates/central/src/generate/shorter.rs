@@ -3,11 +3,12 @@
 //! `f().expect("no x")` for `let Some(x) = f() else { panic!("no x") };`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, goes_first, is_name, parsed, times, times_alone};
+use super::gathered::calm;
+use super::syntax::{all_functions, arguments, bare, goes_first, is_name, parsed, still, times, times_alone};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, Pat, Stmt};
+use syn::{BinOp, Block, Expr, Pat, Stmt};
 
 /// How often what is shorter can make something else shorter.
 const ROUNDS: usize = 6;
@@ -68,10 +69,14 @@ fn only_other(i: &syn::ExprIf) -> Option<&Expr> {
 
 /// The name that `Some(name)` gives to what is there.
 pub fn some_name(p: &Pat) -> Option<String> {
+    one_name(p, "Some")
+}
+
+fn one_name(p: &Pat, of: &str) -> Option<String> {
     let Pat::TupleStruct(t) = p else { return None };
     match t.elems.first() {
         Some(Pat::Ident(name))
-            if t.path.is_ident("Some")
+            if t.path.is_ident(of)
                 && t.elems.len() == 1
                 && name.by_ref.is_none()
                 && name.mutability.is_none()
@@ -189,7 +194,27 @@ impl Look<'_> {
         let [a, b] = &m.arms[..] else { return None };
         let none = matches!(&b.pat, Pat::Wild(_))
             || matches!(&b.pat, Pat::Ident(i) if i.ident == "None" && i.subpat.is_none());
-        if !none || a.guard.is_some() || b.guard.is_some() {
+        if a.guard.is_some() || b.guard.is_some() {
+            return None;
+        }
+        let unasked = matches!(&b.pat, Pat::TupleStruct(p) if p.path.is_ident("Err")
+            && matches!(p.elems.first(), Some(Pat::Wild(_))));
+        let failure = if unasked { Some("_".to_string()) } else { one_name(&b.pat, "Err") };
+        if let (Some(value), Some(failure)) = (one_name(&a.pat, "Ok"), failure)
+            && is_name(&a.body, &value)
+            && !matches!(&*b.body, Expr::Block(_) | Expr::Match(_) | Expr::If(_))
+            && calm(&b.body)
+            && is_atom(&m.expr)
+            && !self.is_lent(&m.expr)
+        {
+            let (x, other) = (self.at(&*m.expr), self.at(&*b.body));
+            return Some(if unasked && still(&b.body) {
+                format!("{x}.unwrap_or({other})")
+            } else {
+                format!("{x}.unwrap_or_else(|{failure}| {other})")
+            });
+        }
+        if !none {
             return None;
         }
         self.or(&m.expr, &some_name(&a.pat)?, &a.body, &b.body)
@@ -240,6 +265,39 @@ impl Look<'_> {
             (at(&l.pat), name),
             (at(&*init.expr).start..at(&**other).end, format!("{x}.expect({said})")),
         ])
+    }
+
+    /// `let v = if let Ok(v) = f() { v } else { return None };`: `let Ok(v) = f() else { return None };`.
+    fn or_leave(&self, name: &str, value: &Expr) -> Option<String> {
+        let (pat, from, there, other) = match value {
+            Expr::If(i) => {
+                let Expr::Let(l) = &*i.cond else { return None };
+                let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
+                let plain = other.label.is_none() && other.attrs.is_empty();
+                (&*l.pat, &*l.expr, only(&i.then_branch)?, plain.then_some(&other.block)?)
+            }
+            Expr::Match(m) => {
+                let [a, b] = &m.arms[..] else { return None };
+                let Expr::Block(other) = &*b.body else { return None };
+                let plain = a.guard.is_none() && b.guard.is_none() && names(&b.pat).is_empty();
+                (&a.pat, &*m.expr, &*a.body, plain.then_some(&other.block)?)
+            }
+            _ => return None,
+        };
+        let [one] = names(pat)[..] else { return None };
+        let is = matches!(pat, Pat::TupleStruct(_))
+            && one.by_ref.is_none()
+            && one.mutability.is_none()
+            && one.subpat.is_none()
+            && is_name(there, &one.ident.to_string())
+            && matches!(
+                from,
+                Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_) | Expr::Index(_)
+            )
+            && super::outright::leaves(other);
+        let (all, own) = (at(pat), at(&one.ident));
+        let (before, after) = (&self.text[all.start..own.start], &self.text[own.end..all.end]);
+        is.then(|| format!("let {before}{name}{after} = {} else {};", self.at(from), self.at(other)))
     }
 
     /// Whether what is in it can only be lent, as far as its name tells.
@@ -346,6 +404,23 @@ impl Look<'_> {
     }
 }
 
+/// The names that a pattern gives.
+fn names(p: &Pat) -> Vec<&syn::PatIdent> {
+    struct Names<'a>(Vec<&'a syn::PatIdent>);
+    impl<'a> Visit<'a> for Names<'a> {
+        fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+            // `None` is no name.
+            if p.subpat.is_some() || p.ident.to_string().starts_with(char::is_lowercase) {
+                self.0.push(p);
+            }
+            visit::visit_pat_ident(self, p);
+        }
+    }
+    let mut found = Names(Vec::new());
+    found.visit_pat(p);
+    found.0
+}
+
 /// What a statement gives a place.
 fn given(s: &Stmt) -> Option<&syn::ExprAssign> {
     match s {
@@ -369,6 +444,25 @@ pub fn fits_closure(e: &Expr) -> bool {
     let mut leaves = Leaves(false);
     leaves.visit_expr(e);
     !leaves.0
+}
+
+/// Whether the pattern is the name, for a value of its own.
+fn is_named(p: &Pat, name: &syn::Ident) -> bool {
+    match p {
+        Pat::Ident(p) => p.ident == *name && p.by_ref.is_none(),
+        Pat::Type(t) => is_named(&t.pat, name),
+        _ => false,
+    }
+}
+
+/// `at` for `at.map_or(-1, |i| i as i32)`: nothing is less than the first position, as -1 is.
+fn position(e: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(m) = bare(e) else { return None };
+    let [none, Expr::Closure(c)] = &m.args.iter().collect::<Vec<_>>()[..] else { return None };
+    let none = none.to_token_stream().to_string().replace(' ', "") == "-1";
+    let (Pat::Ident(i), Expr::Cast(cast)) = (c.inputs.first()?, &*c.body) else { return None };
+    let kept = is_name(&cast.expr, &i.ident.to_string()) && c.inputs.len() == 1;
+    (m.method == "map_or" && none && kept).then_some(&*m.receiver)
 }
 
 /// Whether the pattern is for numbers from 0 on, whatever their type.
@@ -437,6 +531,18 @@ impl<'a> Visit<'a> for Look<'_> {
         {
             self.found.push((at(c), self.at(&*c.expr).to_string()));
         }
+        // `a.map_or(-1, |i| i as i32) < b.map_or(-1, |i| i as i32)`
+        if let Expr::Binary(b) = e
+            && matches!(
+                b.op,
+                BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Eq(_) | BinOp::Ne(_)
+            )
+            && let (Some(l), Some(r)) = (position(&b.left), position(&b.right))
+        {
+            self.found.push((at(&*b.left), self.at(l).to_string()));
+            self.found.push((at(&*b.right), self.at(r).to_string()));
+            return;
+        }
         // `for x in all.get(k).unwrap_or(&Vec::new())`
         let (all, whole) = match e {
             Expr::ForLoop(f) => (&*f.expr, at(&*f.expr)),
@@ -470,6 +576,20 @@ impl<'a> Visit<'a> for Look<'_> {
         visit::visit_expr(self, e);
     }
 
+    fn visit_arm(&mut self, a: &'a syn::Arm) {
+        // `None => { println!("nothing") }`
+        if let Expr::Block(b) = &*a.body
+            && b.label.is_none()
+            && let [Stmt::Expr(inner @ Expr::Macro(m), None)] = &b.block.stmts[..]
+            && !m.mac.path.is_ident("matches")
+        {
+            let comma = if a.comma.is_none() { "," } else { "" };
+            self.found.push((at(b), format!("{}{comma}", self.at(inner))));
+            return;
+        }
+        visit::visit_arm(self, a);
+    }
+
     fn visit_local(&mut self, l: &'a syn::Local) {
         // `let mut sorted: Vec<_> = words.clone();`
         if let Pat::Type(t) = &l.pat
@@ -479,6 +599,14 @@ impl<'a> Visit<'a> for Look<'_> {
             && (m.method == "clone" || m.method == "to_vec")
         {
             self.found.push((at(t), self.at(&*t.pat).to_string()));
+        }
+        if let Pat::Ident(name) = &l.pat
+            && let Some(init) = l.init.as_ref().filter(|i| i.diverge.is_none())
+            && l.attrs.is_empty()
+            && let Some(new) = self.or_leave(self.at(name), &init.expr)
+        {
+            self.found.push((at(l), new));
+            return;
         }
         match self.expected(l) {
             Some(new) => self.found.extend(new),
@@ -537,6 +665,24 @@ impl<'a> Visit<'a> for Look<'_> {
         {
             self.found.push((at(l).start..at(&*init.expr).start, String::new()));
             self.found.push((at(&*init.expr).end..at(last).end, String::new()));
+        }
+        // `x = f(); x`, where nothing else ever sees what `x` gets.
+        if let [before @ .., Stmt::Expr(Expr::Assign(a), Some(_)), Stmt::Expr(last, None)] = &b.stmts[..]
+            && let Expr::Path(p) = &*a.left
+            && let Some(name) = p.path.get_ident()
+            && is_name(last, &name.to_string())
+            && before.iter().any(|s| matches!(s, Stmt::Local(l) if is_named(&l.pat, name)))
+        {
+            self.found.push((at(a).start..at(&*a.right).start, String::new()));
+            self.found.push((at(&*a.right).end..at(last).end, String::new()));
+        }
+        // `Some(if let Ok(v) = f() { v } else { return None })`
+        if let Some(Stmt::Expr(Expr::Call(some), None)) = b.stmts.last()
+            && matches!(&*some.func, Expr::Path(p) if p.path.is_ident("Some") || p.path.is_ident("Ok"))
+            && let [value @ (Expr::If(_) | Expr::Match(_))] = &some.args.iter().collect::<Vec<_>>()[..]
+            && let Some(new) = self.or_leave("value", value)
+        {
+            self.found.push((at(some), format!("{new}\n{}(value)", self.at(&*some.func))));
         }
         for s in &b.stmts {
             // `found.is_some();`
@@ -599,6 +745,41 @@ mod tests {
         let whole = |f: &str| format!("impl A {{\n{f}}}\n");
         assert_eq!(shorter(&whole(text)), Some(whole(new)));
         assert_eq!(shorter(&whole(&text.replace("no more", "no {y}"))), None);
+    }
+
+    #[test]
+    fn what_is_given_at_the_end_has_no_name() {
+        let whole = |f: &str| format!("fn f(a: &[i32]) -> String {{\nlet mut s = g(a);\n{f}\n}}\n");
+        assert_eq!(
+            shorter(&whole("s = s.chars().rev().collect();\ns")),
+            Some(whole("s.chars().rev().collect()"))
+        );
+        let position = |x: &str| format!("a.iter().position(|i| *i == {x})");
+        let number = |x: &str| format!("{}.map_or(-1, |i| i as i32)", position(x));
+        assert_eq!(
+            shorter(&whole(&format!("h({} < {})", number("1"), number("2")))),
+            Some(whole(&format!("h({} < {})", position("1"), position("2"))))
+        );
+    }
+
+    #[test]
+    fn what_fails_has_another_value() {
+        let text = "fn f(x: Result<i32, E>) -> i32 {\nmatch x { Ok(n) => n, Err(e) => e.code(3) }\n}\n";
+        let new = "fn f(x: Result<i32, E>) -> i32 {\nx.unwrap_or_else(|e| e.code(3))\n}\n";
+        assert_eq!(shorter(text).as_deref(), Some(new));
+        assert_eq!(shorter(&text.replace("e.code(3)", "return 3")), None);
+    }
+
+    #[test]
+    fn what_leaves_where_nothing_is_there_says_so() {
+        let whole = |f: &str| format!("fn f(x: Result<i32, E>) -> Option<i32> {{\n{f}\n}}\n");
+        let text = whole("let a = if let Ok(n) = x { n } else { return None; };\nSome(a + 1)");
+        assert_eq!(shorter(&text), Some(whole("let Ok(a) = x else { return None; };\nSome(a + 1)")));
+        assert_eq!(shorter(&text.replace("{ n }", "{ n + 1 }")), None);
+        assert_eq!(shorter(&text.replace("return None;", "0")), None);
+        let text = whole("Some(match x { Ok(n) => n, Err(_) => { return None; } })");
+        assert_eq!(shorter(&text), Some(whole("let Ok(value) = x else { return None; };\nSome(value)")));
+        assert_eq!(shorter(&text.replace("Err(_)", "Err(e)")), None);
     }
 
     #[test]

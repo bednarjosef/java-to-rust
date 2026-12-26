@@ -1997,6 +1997,23 @@ impl Gen<'_> {
         (patterns.join(", "), out)
     }
 
+    /// `all.extend_from_slice(&part[from..to])`
+    fn push_part(&mut self, to: &Expr, args: &[Expr]) -> Option<String> {
+        let (all, of) = (self.f.of(to), self.f.of(&args[0]));
+        let (elem, inner) = (self.f.arg(all, 0), self.f.arg(of, 0));
+        let same = self.f.null(inner) == self.f.null(elem) && self.f.dynamic(inner) == self.f.dynamic(elem);
+        if !same || !self.is_value(inner) || self.pooled_node(all) || self.pooled_node(of) {
+            return None;
+        }
+        self.held_twice(&args[0], elem);
+        let from = self.container(&args[0], false);
+        let all = self.container(to, true);
+        let (from, all) = (tight(&from.code, from.prec, ATOM), tight(&all.code, all.prec, ATOM));
+        let (low, high) = (self.index_code(&args[1]), self.index_code(&args[2]));
+        let code = part(&from, low, high);
+        (!conflicts(&all, &code)).then(|| format!("{all}.extend_from_slice(&{code})"))
+    }
+
     /// The local or the field with a list whose elements go into another one: the list itself if
     /// nothing needs it afterwards, or a loan of it.
     fn whole_list(&mut self, e: &Expr, elem: Ty) -> Option<(String, bool)> {
@@ -3540,6 +3557,12 @@ impl Gen<'_> {
                         return out!("{b}.extend({items})");
                     }
                 }
+                if let ExprKind::Op(name, args_of) = &args[1].kind
+                    && name == "array.copy_range"
+                    && let Some(code) = self.push_part(&args[0], args_of)
+                {
+                    return self.own_val(code, ATOM, ty);
+                }
                 // What a stream gives needs no list of its own on the way.
                 let from = match &args[1].kind {
                     ExprKind::Op(n, of) if n == "stream.to_frozen_list" => self.stream_of(&of[0]),
@@ -3560,7 +3583,7 @@ impl Gen<'_> {
                     && let Some(given) = self.whole_list(&args[1], elem)
                     && !conflicts(&b, &given.0)
                 {
-                    let slice = given.1 && *self.f.shape(t) == Shape::List;
+                    let slice = given.1 && matches!(self.f.shape(t), Shape::List | Shape::Array);
                     if slice || !given.1 {
                         let how = if slice { "extend_from_slice" } else { "extend" };
                         return out!("{b}.{how}({})", given.0);
@@ -3892,6 +3915,7 @@ impl Gen<'_> {
             "list.copies" => {
                 let elem = self.f.arg(ty, 0);
                 let n = self.index(&args[0]);
+                self.held_twice(&args[1], elem);
                 let x = self.own(&args[1], elem);
                 self.made(format!("vec![{x}; {n}]"), ty)
             }
@@ -4214,6 +4238,7 @@ impl Gen<'_> {
             "list.fill" => {
                 let (b, _) = base!(&args[0], true);
                 let elem = self.f.arg(self.f.of(&args[0]), 0);
+                self.held_twice(&args[1], elem);
                 let x = self.own(&args[1], elem);
                 out!("{b}.fill({x})")
             }
@@ -4294,6 +4319,7 @@ impl Gen<'_> {
             "array.fill" => {
                 let (mut b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
+                self.held_twice(&args[1], elem);
                 let mut list = vec![("value".to_string(), self.own(&args[1], elem))];
                 let lets = self.all_ahead(top, &mut b, &mut list, &args[0], &[&args[1]]).unwrap_or_default();
                 let code = format!("{b}.fill({})", list[0].1);
@@ -4307,6 +4333,7 @@ impl Gen<'_> {
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
                 let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
+                self.held_twice(&args[3], elem);
                 let x = self.own(&args[3], elem);
                 out!("{b}[{}..{}].fill({x})", tight(&from.0, from.1, 36), tight(&to.0, to.1, 36))
             }
@@ -4338,8 +4365,7 @@ impl Gen<'_> {
                 }
                 if name == "array.copy_range" {
                     let (from, to) = (self.index_code(&args[1]), self.index_code(&args[2]));
-                    let from = if from.0 == "0" { String::new() } else { tight(&from.0, from.1, 36) };
-                    return self.made(format!("{b}[{from}..{}].to_vec()", tight(&to.0, to.1, 36)), ty);
+                    return self.made(format!("{}.to_vec()", part(&b, from, to)), ty);
                 }
                 let is_whole = |e: &Expr| matches!(&e.kind, ExprKind::Op(n, of) if n == "array.len" && same_place(&of[0], &args[0]));
                 let whole = if v.mode == Mode::Own { v.code.clone() } else { format!("{b}.to_vec()") };
@@ -6625,6 +6651,21 @@ impl Gen<'_> {
         }
         let t = self.f.of(of);
         let elem = self.f.arg(t, 0);
+        if let ExprKind::Op(name, args) = &of.kind
+            && name == "list.copies"
+            && sep == "\"\""
+            && args[1].ty == Type::Str
+            && !self.f.null(elem)
+        {
+            let n = self.index(&args[0]);
+            let x = self.text_of(&args[1]);
+            let x = match x.strip_prefix('&') {
+                Some(x) => x.to_string(),
+                None if x.starts_with(['"', '*', '-']) && !x.ends_with('"') => format!("({x})"),
+                None => x,
+            };
+            return self.own_val(format!("{x}.repeat({n})"), ATOM, ty);
+        }
         if matches!(self.f.shape(t), Shape::List | Shape::Array)
             && self.is_text(elem)
             && !self.f.null(elem)

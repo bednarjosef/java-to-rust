@@ -1790,6 +1790,7 @@ impl Gen<'_> {
         if !self.plan.recursive(c) {
             let family = self.family(c);
             if self.d.share
+                && !family.begun
                 && family.storage == Storage::Value
                 && family.form == Form::Struct
                 && family.classes.iter().any(|c| self.holds_much(c, 0))
@@ -2184,6 +2185,14 @@ impl Gen<'_> {
         let mut a = self.prim(l);
         if a.0 == "unreachable!()" {
             return self.own_val(a.0, ATOM, ty);
+        }
+        // `a.total_cmp(&b).is_lt()`, for two of which it matters how they are compared.
+        if matches!(r.kind, ExprKind::Int(0))
+            && matches!(&l.kind, ExprKind::Op(name, _) if name == "compare")
+            && let Some(ask) = super::signs::asks_sign(op)
+            && let Some(order) = a.0.strip_suffix(" as i32").filter(|o| a.1 == AS && o.ends_with(')'))
+        {
+            return self.own_val(format!("{order}.{ask}()"), ATOM, ty);
         }
         let mut b = self.prim(r);
         // `s.as_bytes()[i] as char == 'x'` is `s.as_bytes()[i] == b'x'`.
@@ -3962,8 +3971,10 @@ impl Gen<'_> {
     fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
         if let [Expr { kind: ExprKind::Int(0), .. }, others @ ..] = dims
             && others.iter().all(crate::infer::pure)
-            && self.f.length(ty).is_none()
         {
+            if self.f.length(ty).is_some() {
+                return "[]".to_string();
+            }
             if self.untold.contains(&id) {
                 return format!("Vec::{}::new()", self.container_ty(ty).trim_start_matches("Vec"));
             }
