@@ -2522,6 +2522,7 @@ impl Gen<'_> {
         if ["nfc", "nfd", "nfkc", "nfkd"].iter().any(|form| code.contains(&format!(".{form}()."))) {
             out = format!("use unicode_normalization::UnicodeNormalization;\n{out}");
         }
+        out = crate::digests::uses(|name| words.has(name), code) + &out;
         if mentions(code, "Uuid") && self.f.uses_library("Uuid") {
             out = format!("use uuid::Uuid;\n{out}");
         }

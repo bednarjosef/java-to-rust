@@ -1615,7 +1615,7 @@ impl Gen<'_> {
                 let a = self.size_or_none(t);
                 self.leave(c.1);
                 let b = self.size_or_none(other);
-                return (two_ways(&c.0, &a.0, &b.0), BLOCK);
+                return either(&c.0, a, b);
             }
             ExprKind::Cast(inner)
                 if crate::positions::whole(&inner.ty) && matches!(inner.ty, Type::Boxed(_)) =>
@@ -1665,7 +1665,7 @@ impl Gen<'_> {
                 let a = self.own_in(t, null, boxed, dynamic);
                 self.leave(c.1);
                 let b = self.own_in(other, null, boxed, dynamic);
-                return (two_ways(&c.0, &a.0, &b.0), BLOCK);
+                return either(&c.0, a, b);
             }
             _ => {}
         }
@@ -2291,7 +2291,8 @@ impl Gen<'_> {
             if matches!(r.kind, ExprKind::Null) || matches!(l.kind, ExprKind::Null) {
                 let e = if matches!(r.kind, ExprKind::Null) { l } else { r };
                 if let Some((of, _)) = crate::ends::end_of(e)
-                    && !self.f.null(self.f.arg(self.f.of(of), 0))
+                    && (*self.f.shape(self.f.of(of)) == Shape::Str
+                        || !self.f.null(self.f.arg(self.f.of(of), 0)))
                 {
                     return self.empty(of, not, ty);
                 }
@@ -2621,7 +2622,7 @@ impl Gen<'_> {
             // A length or a position goes to the wider types without a stop at `i32`.
             let plain = match to {
                 Type::I64 | Type::F32 | Type::F64 => self.plain_size(inner),
-                Type::I8 | Type::I16 => self.cut_size(inner),
+                Type::I8 | Type::U8 | Type::I16 => self.cut_size(inner),
                 _ => None,
             };
             if let Some(v) = plain {
@@ -2641,9 +2642,17 @@ impl Gen<'_> {
             {
                 return self.own_val(format!("{}{c}", super::prim(&to)), ATOM, ty);
             }
-            if from.is_float() && matches!(to, Type::I8 | Type::I16 | Type::Char) {
+            if from.is_float() && matches!(to, Type::I8 | Type::U8 | Type::I16 | Type::Char) {
                 // It is cut to an `int` first, and that wraps.
                 v = (format!("{} as i32", tight(&v.0, v.1, AS)), AS);
+            }
+            if to == Type::U8
+                && let Some(byte) = byte_of(&v.0)
+            {
+                return self.own_val(byte, ATOM, ty);
+            }
+            if from == Type::U8 && to == Type::Char {
+                return self.own_val(format!("{} as char", tight(&v.0, v.1, AS)), AS, ty);
             }
             if to == Type::Char {
                 return self.to_char(inner, v, ty);
@@ -4213,11 +4222,12 @@ impl Gen<'_> {
             MethodKind::Instance => {
                 let scope = self.type_name(&k.0);
                 let ordered = self.p.implementation(&k.0, "compareTo/1").is_some();
-                let short = match (spoken(&short, params), params) {
+                let short = match (self.kind_taken(k), spoken(&short, params), params) {
+                    (Some(kind), ..) => format!("{}_{kind}", snake(&short).trim_end_matches('_')),
                     // Whatever has an order has methods of these names, and Rust takes those.
-                    (s, 1) if ordered && s == "max" => "larger".to_string(),
-                    (s, 1) if ordered && s == "min" => "smaller".to_string(),
-                    (s, _) => s,
+                    (None, s, 1) if ordered && s == "max" => "larger".to_string(),
+                    (None, s, 1) if ordered && s == "min" => "smaller".to_string(),
+                    (None, s, _) => s,
                 };
                 // Of those that one type has for its kinds, what they do comes first:
                 // `update_tower(..)`, but `tower_height()`.
@@ -4237,11 +4247,35 @@ impl Gen<'_> {
         }
     }
 
+    /// What a method takes, where that is all that tells it from several others: `visit_text(text)` and
+    /// `visit_link(link)`, for `visit(Text text)` and `visit(Link link)`.
+    fn kind_taken(&self, key: &MethodKey) -> Option<String> {
+        const SEVERAL: usize = 3;
+        fn types(name: &str) -> Vec<&str> {
+            name.split_once(':').map_or_else(Vec::new, |(_, types)| types.split(',').collect())
+        }
+        let own = types(&key.1);
+        let all: Vec<Vec<&str>> =
+            self.overloads(key).iter().map(|k| types(&k.1)).filter(|t| t.len() == own.len()).collect();
+        if own.is_empty() || all.len() < SEVERAL {
+            return None;
+        }
+        let of_program = |name: &str| self.p.classes.values().any(|c| c.short == name);
+        let at = (0..own.len()).find(|i| {
+            let mut seen = HashSet::new();
+            all.iter().all(|t| seen.insert(t[*i]) && of_program(t[*i]))
+        })?;
+        Some(snake(own[at]).trim_end_matches('_').to_string())
+    }
+
     pub fn dispatch_name(&mut self, class: &str, method: &str) -> String {
         let scope = self.type_name(class);
         let short = method.split('/').next().unwrap_or(method);
         let params = method.split(['/', ':']).nth(1).map_or(0, |n| usize::from(n != "0"));
-        let short = spoken(short, params);
+        let short = match self.kind_taken(&(class.to_string(), method.to_string())) {
+            Some(kind) => format!("{}_{kind}", snake(short).trim_end_matches('_')),
+            None => spoken(short, params),
+        };
         let name = self.function_name(&scope, &format!("dispatch {method}"), &short, "of");
         self.by_id_of(name, class, &scope)
     }
@@ -4956,7 +4990,7 @@ impl Gen<'_> {
             self.char_from(None, (whole, AS)).0
         } else if *ty == Type::Char {
             self.char_from(None, (v.code, v.prec)).0
-        } else if at.is_float() && matches!(ty, Type::I8 | Type::I16) {
+        } else if at.is_float() && matches!(ty, Type::I8 | Type::U8 | Type::I16) {
             format!("{} as i32 as {}", tight(&v.code, v.prec, AS), super::prim(ty))
         } else {
             format!("{} as {}", tight(&v.code, v.prec, AS), super::prim(ty))
@@ -5233,6 +5267,7 @@ fn type_word(ty: &Type) -> Option<String> {
     let word = match ty {
         Type::Bool => "bool",
         Type::I8 => "i8",
+        Type::U8 => "u8",
         Type::I16 => "i16",
         Type::I32 => "i32",
         Type::I64 => "i64",
@@ -5284,6 +5319,15 @@ fn found_if(test: &str, a: &str, b: &str) -> Option<String> {
     let code = format!("{place}.filter(|{lent}| {tests}).unwrap_or({b})");
     let short = code.len() < 80 && !tests.contains("let ") && !tests.contains('?');
     (literal && a == name && short).then_some(code)
+}
+
+/// The one of the two values that the test decides for, if what is known decides it, or both.
+pub fn either(test: &str, a: (String, u8), b: (String, u8)) -> (String, u8) {
+    match test {
+        "true" => a,
+        "false" => b,
+        _ => (two_ways(test, &a.0, &b.0), BLOCK),
+    }
 }
 
 /// `if test { a } else { b }`, where `b` can be such an expression itself.

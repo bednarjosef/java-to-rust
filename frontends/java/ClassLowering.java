@@ -3499,9 +3499,14 @@ final class ClassLowering {
                 if (e.type.hasTag(TypeTag.BOT)) {
                     yield "\"Null\"";
                 }
-                yield Json.tuple("Const", e.type.constValue() != null && !subject.tsym.isEnum()
-                        ? literal(e.type.constValue(), subject.isPrimitive() || isString(subject) ? subject
-                                : JavaFrontend.types.unboxedType(subject), e) : value(e));
+                if (e.type.constValue() == null || subject.tsym.isEnum()) {
+                    yield Json.tuple("Const", value(e));
+                }
+                String literal = literal(e.type.constValue(), subject.isPrimitive() || isString(subject) ? subject
+                        : JavaFrontend.types.unboxedType(subject), e);
+                // The program has a name for it.
+                boolean named = TreeInfo.symbol(e) instanceof VarSymbol v && v.owner instanceof ClassSymbol of && all.ours(of);
+                yield Json.tuple("Const", named ? op(e.type, e, "label", List.of(literal, value(e))) : literal);
             }
             case JCPatternCaseLabel p -> pattern(p.pat, subject);
             case JCBindingPattern b -> Json.node("Type", "class", type(b.var.type), "bind",

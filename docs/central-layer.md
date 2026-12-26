@@ -71,7 +71,9 @@ A class of the library that is more than a few operations can be written in the 
 `StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
 [`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
 Single methods that few programs call are there as well: `IntegerMethods.java` has `Integer.decode` and
-its like as static methods, and a call of the library's becomes a call of ours.
+its like as static methods, and a call of the library's becomes a call of ours. Where a program reads
+character by character, its `BufferedReader` is ours, but one that a method makes itself and asks only for
+lines is the lines of the text.
 So is an iterator that is kept or handed on where the program has iterators of its own besides the
 library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
@@ -143,6 +145,7 @@ A chain of calls that each give the object back is a step at a time
 builder, or any other object, hands on when nobody uses it any more, a list or an object of the
 program, goes over to the next holder ([`spent.rs`](../crates/central/src/spent.rs)):
 `fn build(self) -> Machine { Machine { engine: self.engine, stops: self.stops } }`.
+Whoever gets one with a call that gives it back, `builder.any_of("*_").build()`, has the same object.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
 whose `getMessage` puts its message together has it from its constructor
@@ -157,7 +160,8 @@ after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(te
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
 Where a pattern of the program looks at what stands around a place, or goes back to what a part of it
-matched, all of them are of the crate `fancy-regex`.
+matched, all of them are of the crate `fancy-regex`. Digests of bytes, `Sha256::digest(data)`, come from the
+crates `sha2`, `sha1` and `md-5` ([`digests.rs`](../crates/central/src/digests.rs)).
 
 A sorted map or set with an order of its own holds its keys in a record that has this order
 ([`ordered.rs`](../crates/central/src/ordered.rs)): `BTreeMap<ByLength, usize>` with an `Ord` for
@@ -166,7 +170,7 @@ A sorted map or set with an order of its own holds its keys in a record that has
 
 **What is written out is known before the program runs**
 ([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
-`const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
+`const`, also where it names others, and a `match` names it, too: `PLUS => left + right`. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
 and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
 function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
 and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`, also where their
@@ -184,9 +188,14 @@ program shares.
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+Java's bytes have a sign, which most programs take off right away, `b & 0xff`. Bytes that nothing asks for
+their sign are `u8`, together with all arrays and variables that they come from or go to
+([`octets.rs`](../crates/central/src/octets.rs)).
 Java counts the letters of a text and Rust its bytes. In a text with letters beyond ASCII, what a search finds
 is a place in bytes nonetheless, if the method only cuts the text there or compares such places
-([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`.
+([`byte_places.rs`](../crates/central/src/byte_places.rs)): `&text[last..found.start()]`. Its first and
+its last letter are found without counting ([`lasts.rs`](../crates/central/src/lasts.rs)):
+`text.ends_with('.')`.
 An array that a method only looks at says nothing about the others that go there: a constant and a
 buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
 A method that would fail without what it is given, sooner or later and with nothing done that anyone can
@@ -295,7 +304,8 @@ for one part after the other is taken apart once, `let Order::Timer { rounds, th
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
 goes: the parameters that a function never reads, at every place that calls it, those that get the same
 constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing
-or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs)),
+or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs),
+[`passes_on.rs`](../crates/central/src/generate/passes_on.rs)),
 constructors that only put it into fields, which the caller names instead,
 `Buff { name, speed: row.int("Speed")?, .. }`
 ([`constructors.rs`](../crates/central/src/generate/unused/constructors.rs)), the same for a chain of calls
@@ -339,7 +349,8 @@ next statement uses, and once, has no name: `self.units[id].step()`
 ([`lone.rs`](../crates/central/src/generate/lone.rs)). What was copied only to look at it is lent,
 wherever rustc agrees now that each function takes no more than it needs
 ([`uncopied.rs`](../crates/central/src/generate/uncopied.rs)), and what is copied out of something that
-is not used again is moved. What is looked up after a test of
+is not used again is moved, after what still asks it for something: `self.length = line.len();` comes
+before `self.line = line;` ([`goes_last.rs`](../crates/central/src/generate/goes_last.rs)). What is looked up after a test of
 whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
 ([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
 that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`
@@ -356,7 +367,9 @@ and functions that have become the same are one ([`twins.rs`](../crates/central/
 choice within a test is one more test, and a turn or a block that ends by itself does not say so
 ([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
 plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
-`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
+`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`, and a table of bytes that are letters is `*b"ACGT"`
+([`spelled.rs`](../crates/central/src/generate/spelled.rs)). An arm that only leaves has no braces,
+`']' => return true,` ([`unbraced.rs`](../crates/central/src/generate/unbraced.rs)). Rustc is asked about what comes of all steps
 at once. For the functions that it does not take like that, all of them together, a search finds the step
 that each fails after, and they go through the others without it, or with it in those of their blocks
 where it is fine, if its places have nothing to do with each other
@@ -367,7 +380,8 @@ the types of what it is given are asked of rustc ([`apart.rs`](../crates/central
 What a function tries before it looks at how that went is a function, too: `match self.try_transfer(sum)`.
 A failure holds what its message is made of, and its `Display` has the words
 ([`displayed.rs`](../crates/central/src/generate/displayed.rs)): `Err(Error::Missing { field })`.
-rustfmt and clippy's own suggestions come after that, if they are installed. A suggestion that the program
+rustfmt and clippy's own suggestions come after that, if they are installed; a statement with a text in it
+that is too long for a line is laid out as if the text were short. A suggestion that the program
 does not build with is found by the function that the error is in, all such functions at once. Some of the
 steps come once more at the end, for what the suggestions have made simpler. Of a large program, clippy
 sees all at first and at the end, and in between what it does not know yet. If all of the text does not
