@@ -389,6 +389,8 @@ impl Gen<'_> {
             ExprKind::Update { target, op, value, at, post } => {
                 let code = self.update(target, *op, value, at);
                 let v = self.val(target, false);
+                // There is a number, if it is counted up.
+                let v = self.solid(v, false);
                 let text = if *post {
                     self.temps += 1;
                     let name = self.free_name("before");

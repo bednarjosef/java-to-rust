@@ -133,6 +133,7 @@ features/CopiedInside
 features/CountedByHand
 features/CountedDown
 features/CountedInConstructors
+features/CountedOnFromNothing
 features/CountingLoops
 features/CovariantArrayStoreValues
 features/CovariantConstantBodies
