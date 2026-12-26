@@ -255,7 +255,8 @@ fn uses(body: &[Stmt], name: &str) -> usize {
     n
 }
 
-/// Whether the statement keeps a stream that only the next one uses, once and at once.
+/// Whether the statement keeps a stream that only one later statement uses, once and at once. It runs there,
+/// also in Java: what its functions do shows only then, and what it goes through is as it is by then.
 fn waits(s: &Stmt, rest: &[Stmt]) -> bool {
     let StmtKind::Let { name, init: Some(init), .. } = &s.kind else { return false };
     let streams = match &init.kind {
@@ -266,7 +267,11 @@ fn waits(s: &Stmt, rest: &[Stmt]) -> bool {
         _ => false,
     };
     streams && uses(rest, name) == 1 && {
-        let first = match &rest[0].kind {
+        let at = rest.iter().position(|s| uses(std::slice::from_ref(s), name) > 0).expect("it has a use");
+        if at > 0 && !same_later(init, &rest[..at]) {
+            return false;
+        }
+        let first = match &rest[at].kind {
             StmtKind::Let { init: Some(e), .. }
             | StmtKind::Expr(e)
             | StmtKind::Return(Some(e))
@@ -276,6 +281,19 @@ fn waits(s: &Stmt, rest: &[Stmt]) -> bool {
             _ => return false,
         };
         direct(first, name)
+    }
+}
+
+/// Whether a stream that is made after the statements goes through the same as one that is made before them,
+/// as it is by then.
+fn same_later(e: &Expr, body: &[Stmt]) -> bool {
+    match &e.kind {
+        ExprKind::Op(_, args) if matches!(e.ty, Type::Stream(_)) => args.iter().all(|a| same_later(a, body)),
+        ExprKind::Items(args) => args.iter().all(|a| same_later(a, body)),
+        // It asks for things when it runs.
+        ExprKind::Lambda { .. } => true,
+        ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        _ => crate::fill::stays(e, body),
     }
 }
 

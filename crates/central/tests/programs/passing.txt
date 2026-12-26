@@ -682,6 +682,7 @@ whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
 whole-program/ClosedForNothing
+whole-program/ClubsAndTables
 whole-program/CollectedByLoops
 whole-program/CollectedOwn
 whole-program/ComparableThroughInterface
@@ -1110,6 +1111,7 @@ whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SumsAndBuffers
 whole-program/SwitchOnBoxes
+whole-program/TablesAndClubs
 whole-program/TablesFilledAtStart
 whole-program/TablesSideBySide
 whole-program/TakenAndWalkedOnce

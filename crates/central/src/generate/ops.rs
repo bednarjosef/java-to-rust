@@ -262,6 +262,33 @@ impl Gen<'_> {
         format!("{helper}({s}, {x}, {i})")
     }
 
+    /// The parts that a chain of `append`s adds to a builder, in as many steps as it takes for each part to
+    /// see what was added before it: `b.append("x").append(b.length())` has two.
+    fn in_steps<'e, 'p>(&self, builder: &Expr, parts: &'p [&'e Expr]) -> Vec<&'p [&'e Expr]> {
+        let place = match &builder.kind {
+            ExprKind::Field { class, name, .. } | ExprKind::Static { class, name } => {
+                Some((class.clone(), name.clone()))
+            }
+            _ => None,
+        };
+        let looks = |e: &Expr| {
+            let mut found = false;
+            walk_expr(e, &mut |e| found |= same_place(e, builder), &mut |_| {});
+            let run = [Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }];
+            found || place.as_ref().is_some_and(|b| self.plan.touches.touched(self.p, &run, b))
+        };
+        let mut steps = Vec::new();
+        let mut from = 0;
+        for i in 1..parts.len() {
+            if !matches!(parts[i].kind, ExprKind::Str(_) | ExprKind::Char(_)) && looks(parts[i]) {
+                steps.push(&parts[from..i]);
+                from = i;
+            }
+        }
+        steps.push(&parts[from..]);
+        steps
+    }
+
     /// Adds texts to a builder or a text of its own, as a statement without its semicolon.
     pub fn append(&mut self, place: &str, parts: &[&Expr]) -> String {
         let place_ = place.strip_prefix('*').map_or(place.to_string(), str::to_string);
@@ -439,7 +466,8 @@ impl Gen<'_> {
                 _ if self.f.null(t) => 0,
                 Shape::Str => 1,
                 Shape::Prim(Type::Bool) => 2,
-                Shape::Prim(_) => 3,
+                // An `Integer` is equal to no `Long`, whatever the two are.
+                Shape::Prim(t) => 10 + crate::touches::prim(t),
                 Shape::List | Shape::Array | Shape::Deque => 4,
                 Shape::Set | Shape::Map => 5,
                 // The object's own `equals` is what is asked.
@@ -3128,20 +3156,29 @@ impl Gen<'_> {
                     return self.op(e, name, args, false).code;
                 }
                 let v = self.solid(v, true);
-                let mut parts_: Vec<&Expr> = Vec::new();
-                for p in parts {
-                    if let ExprKind::Concat(inner) = &p.kind { parts_.extend(inner) } else { parts_.push(p) }
+                let mut codes: Vec<String> = Vec::new();
+                for parts in self.in_steps(root, &parts) {
+                    let mut parts_: Vec<&Expr> = Vec::new();
+                    for p in parts {
+                        if let ExprKind::Concat(inner) = &p.kind {
+                            parts_.extend(inner)
+                        } else {
+                            parts_.push(p)
+                        }
+                    }
+                    let simple =
+                        parts_.iter().all(|p| p.ty == Type::Char || matches!(p.kind, ExprKind::Str(_)));
+                    if simple
+                        && parts_.len() > 1
+                        && parts_.iter().any(|p| !matches!(p.kind, ExprKind::Str(_) | ExprKind::Char(_)))
+                        && parts_.len() < 4
+                    {
+                        codes.extend(parts_.iter().map(|p| self.append(&v.code, &[p])));
+                    } else {
+                        codes.push(self.append(&v.code, &parts_));
+                    }
                 }
-                let simple = parts_.iter().all(|p| p.ty == Type::Char || matches!(p.kind, ExprKind::Str(_)));
-                if simple
-                    && parts_.len() > 1
-                    && parts_.iter().any(|p| !matches!(p.kind, ExprKind::Str(_) | ExprKind::Char(_)))
-                    && parts_.len() < 4
-                {
-                    let codes: Vec<String> = parts_.iter().map(|p| self.append(&v.code, &[p])).collect();
-                    return codes.join(";\n");
-                }
-                self.append(&v.code, &parts_)
+                codes.join(";\n")
             }
             "map.put" => {
                 // `m.put(k, m.getOrDefault(k, 0) + 1)` is one step at the entry.
@@ -3373,6 +3410,15 @@ impl Gen<'_> {
     /// What takes a key out of a map or a set: the others keep their order, if they have one.
     pub fn removal(&mut self, t: Ty) -> &'static str {
         if self.map_kind(t) == MapKind::Linked { "shift_remove" } else { "remove" }
+    }
+
+    /// Whether two elements of the sorted set, or keys of the sorted map, can count as one by an order that
+    /// the program says itself, and still be told apart.
+    pub fn merges(&self, t: Ty) -> bool {
+        matches!(self.f.shape(t), Shape::Set | Shape::Map)
+            && self.f.node(t).made.contains(&Made::Tree)
+            && matches!(self.f.shape(self.f.arg(t, 0)), Shape::Class(c)
+                if self.p.implementation(c, "compareTo/1").is_some())
     }
 
     /// The type in Rust of the bytes in an array.
@@ -4997,12 +5043,14 @@ impl Gen<'_> {
             "set.copy_hash" | "set.copy_linked" | "set.copy_tree" | "set.frozen_copy" => {
                 self.need_key(ty);
                 let elem = self.f.arg(ty, 0);
-                if let Some(items) = listed(&args[0]) {
+                let from = self.f.of(&args[0]);
+                // Of elements that count as one, `collect` keeps the last for a sorted set, not the first.
+                let first = self.merges(ty) && matches!(self.f.shape(from), Shape::List | Shape::Array);
+                if let Some(items) = listed(&args[0]).filter(|_| !first) {
                     let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
                     let code = self.filled(ty, &items);
                     return self.made(code, ty);
                 }
-                let from = self.f.of(&args[0]);
                 if *self.f.shape(from) == Shape::Set && self.container_ty(from) == self.container_ty(ty) {
                     let s = self.container(&args[0], false);
                     let code = if s.mode == Mode::Own {
@@ -5014,7 +5062,7 @@ impl Gen<'_> {
                 }
                 let from = self.stream_of(&args[0]);
                 let code = self.owned_items(from, elem);
-                self.made(format!("{code}.collect()"), ty)
+                self.made(format!("{code}{}.collect()", if first { ".rev()" } else { "" }), ty)
             }
             "map.of" => self.map_of(args, ty),
             "map.has_value" => {
@@ -6371,7 +6419,9 @@ impl Gen<'_> {
                     let code = format!("{{ {start} {text} = {}; {code}; {text} }}", v.code);
                     return Val { mode: v.mode, ..self.own_val(code, BLOCK, ty) };
                 }
-                let code = self.append(&v.code.clone(), &parts);
+                let steps = self.in_steps(root, &parts);
+                let steps: Vec<String> = steps.into_iter().map(|p| self.append(&v.code, p)).collect();
+                let code = steps.join("; ");
                 if self.pooled_node(ty) {
                     let id = self.which_builder(v);
                     return self.own_val(format!("{{ {code}; {} }}", id.code), BLOCK, ty);
@@ -7348,6 +7398,11 @@ impl Gen<'_> {
             }
             "iter" => {
                 let code = self.error("an iterator that is not a local of the method that walks it");
+                self.own_val(code, ATOM, ty)
+            }
+            crate::found::FIRST => {
+                let code =
+                    self.error("an object that is found before the new value of a part of it is worked out");
                 self.own_val(code, ATOM, ty)
             }
             // ---- exceptions

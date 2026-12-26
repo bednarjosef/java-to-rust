@@ -40,12 +40,16 @@ pub fn at_once(p: &Closed) -> HashMap<Field, ExprKind> {
     for (class, name, ty) in left_out(p) {
         let field = (class, name);
         let Some(first) = first_value(p, &field, &ty) else { continue };
-        let mut code = Code { p, field: &field, known: HashMap::new(), out: false, yields: Vec::new() };
-        if code.never_seen() {
+        if never_seen(p, &field) {
             out.insert(field, first);
         }
     }
     out
+}
+
+/// Whether nobody sees any object without a value for the field.
+pub fn never_seen(p: &Closed, field: &Field) -> bool {
+    Code { p, field, known: HashMap::new(), out: false, yields: Vec::new() }.never_seen()
 }
 
 /// The fields for texts and constants that a constructor leaves without a value, and that only get
