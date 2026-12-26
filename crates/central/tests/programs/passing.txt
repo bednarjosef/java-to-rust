@@ -765,6 +765,7 @@ whole-program/OverloadsByArrays
 whole-program/OwnChains
 whole-program/OwnLists
 whole-program/ParameterNullMessages
+whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
 whole-program/PartsCopied
 whole-program/PartsNamed

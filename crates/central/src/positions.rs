@@ -1234,9 +1234,8 @@ impl<'a> Find<'a> {
             _ if same_stream(name) => return,
             "array.copy" => (&args[2], vec![from(0)]),
             "add_all" => (&args[0], vec![from(1)]),
-            "array.copy_of" | "array.copy_range" | "array.clone" | "list.copy" | "list.frozen_copy" => {
-                (e, vec![from(0)])
-            }
+            "array.copy_of" | "array.copy_range" | "array.clone" | "list.copy" | "list.frozen_copy"
+            | "stream.to_array" => (e, vec![from(0)]),
             "list.of" | "set.of" | "array.to_list" => (e, args.iter().map(|a| self.value(a)).collect()),
             _ if name.contains(".new") || matches!(name, "array.empty" | "list.sized") => return,
             _ => {
@@ -1251,9 +1250,8 @@ impl<'a> Find<'a> {
         };
         if let Some((to, ty)) = self.elements(to) {
             // What is copied as a whole has the type that it had.
-            let from = matches!(name, "array.copy" | "array.copy_of" | "array.copy_range" | "array.clone")
-                .then(|| self.elements(&args[0]))
-                .flatten();
+            let whole = ["array.copy", "array.copy_of", "array.copy_range", "array.clone", "stream.to_array"];
+            let from = whole.contains(&name).then(|| self.elements(&args[0])).flatten();
             self.together.extend(from.map(|(from, _)| (to.clone(), from)));
             flows.into_iter().for_each(|f| self.flow(to.clone(), &ty, f));
         }
@@ -2275,6 +2273,7 @@ fn takes_sizes(op: &str, i: usize) -> bool {
                     | "array.copy_of"
                     | "array.copy_range"
                     | "array.clone"
+                    | "stream.to_array"
                     | "deque.push_front"
                     | "deque.push_back"
                     | "list.push_value"
