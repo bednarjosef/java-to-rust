@@ -392,6 +392,8 @@ final class Lowering {
     /** The program's classes, each with the unit it is in. */
     final Map<ClassSymbol, JCClassDecl> classes = new LinkedHashMap<>();
     final Map<ClassSymbol, JCCompilationUnit> unitOf = new HashMap<>();
+    /** What an iterator that has no {@code remove} of its own fails with there. */
+    private static final String CANNOT = "java.lang.UnsupportedOperationException";
     /** Library interfaces that classes of the program implement, and library exceptions it names. */
     final Set<ClassSymbol> library = new LinkedHashSet<>();
     /** The library's types that Core has nothing for, by name, and how many type variables each has. */
@@ -1045,6 +1047,9 @@ final class Lowering {
             failures.add(Json.string(name(c)));
             library.add(c);
         }
+        if (library.stream().anyMatch(c -> c.getQualifiedName().contentEquals("java.util.Iterator"))) {
+            library.add(JavaFrontend.elements.getTypeElement(CANNOT));
+        }
         for (ClassSymbol c : new ArrayList<>(library)) {
             for (Type t = c.type; isException(t); t = JavaFrontend.types.supertype(t)) {
                 library.add((ClassSymbol) t.tsym);
@@ -1077,6 +1082,16 @@ final class Lowering {
         return out.toArray(String[]::new);
     }
 
+    /** What {@code remove} does in an iterator that has none of its own. */
+    private String removesNothing() {
+        String at = "0";
+        String cannot = Json.tuple("Class", Json.string(name(JavaFrontend.elements.getTypeElement(CANNOT))), "[]");
+        String word = Json.object("t", "\"Str\"", "l", at, "k", Json.tuple("Str", Json.string("remove")));
+        String failure = Json.object("t", cannot, "l", at, "k", Json.node("New", "ctor", "\"library\"", "args", Json.list(List.of(word))));
+        return Json.object("name", "\"remove/0\"", "short", "\"remove\"", "kind", "\"Instance\"", "params", "[]", "ret", "\"Void\"",
+                "body", Json.list(List.of(Json.object("l", at, "k", Json.tuple("Throw", failure)))), "tparams", "[]", "line", at);
+    }
+
     /** A library interface (its abstract methods) or exception (its place among the others). */
     String libraryClass(ClassSymbol c) {
         List<String> methods = new ArrayList<>();
@@ -1094,6 +1109,9 @@ final class Lowering {
                             Json.string(m.name.toString()), "kind", "\"Instance\"", "params", Json.list(params), "ret",
                             in.type(m.getReturnType()), "body", "null", "tparams", "[]", "line", "0"));
                 }
+            }
+            if (c.getQualifiedName().contentEquals("java.util.Iterator")) {
+                methods.add(removesNothing());
             }
         }
         List<String> supers = new ArrayList<>();

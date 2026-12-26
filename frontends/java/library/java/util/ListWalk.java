@@ -57,4 +57,13 @@ public final class ListWalk<T> implements Iterator<T> {
         }
         return items.get(at++);
     }
+
+    /** It goes through a copy, and does not know what of. */
+    @Override
+    public void remove() {
+        removed();
+    }
+
+    /** Nothing the front end has anything for. */
+    private static native void removed();
 }

@@ -22,9 +22,8 @@ final class Iterators {
         boolean[] own = {false};
         boolean[] there = {false};
         for (JCCompilationUnit unit : units) {
-            boolean library = unit.getPackageName() != null && unit.getPackageName().toString().startsWith(Library.PREFIX);
-            there[0] |= library && unit.defs.stream().anyMatch(d -> d instanceof JCClassDecl c && c.name.contentEquals("ListWalk"));
-            if (!library) {
+            there[0] |= isWalk(unit);
+            if (unit.getPackageName() == null || !unit.getPackageName().toString().startsWith(Library.PREFIX)) {
                 new com.sun.tools.javac.tree.TreeScanner() {
                     @Override
                     public void visitClassDef(JCClassDecl c) {
@@ -49,10 +48,15 @@ final class Iterators {
             }
         }
         for (JCCompilationUnit unit : units) {
-            if (own[0] && there[0] && !(unit.getPackageName() != null && unit.getPackageName().toString().startsWith(Library.PREFIX))) {
+            if (own[0] && there[0] && !isWalk(unit)) {
                 new Walks().translate((JCTree) unit);
             }
         }
+    }
+
+    private static boolean isWalk(JCCompilationUnit unit) {
+        return unit.getPackageName() != null && (unit.getPackageName() + ".ListWalk").equals(WALK)
+                && unit.defs.stream().anyMatch(d -> d instanceof JCClassDecl c && c.name.contentEquals("ListWalk"));
     }
 
     private static boolean isIterator(JCExpression type) {

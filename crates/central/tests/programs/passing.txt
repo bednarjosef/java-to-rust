@@ -788,6 +788,7 @@ whole-program/OwnChains
 whole-program/OwnHashes
 whole-program/OwnLists
 whole-program/OwnSetsOfKinds
+whole-program/OwnSetsWalked
 whole-program/OwnTable
 whole-program/ParameterNullMessages
 whole-program/PartsAndOwners

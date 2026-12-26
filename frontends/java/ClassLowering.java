@@ -1515,6 +1515,9 @@ final class ClassLowering {
                 && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
             return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
         }
+        if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("removed")) {
+            return unsupported(m, "a removal through an iterator that is handed on");
+        }
         if (owner.equals("java.lang.reflect.Array") && sym.name.contentEquals("newInstance") && m.args.size() == 2
                 && m.args.head instanceof JCMethodInvocation part && TreeInfo.name(part.meth).contentEquals("getComponentType")
                 && part.meth instanceof JCFieldAccess of && TreeInfo.skipParens(of.selected) instanceof JCMethodInvocation asked
