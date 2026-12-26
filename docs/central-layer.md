@@ -274,7 +274,8 @@ one name, where `let unit = target;` gave it a second one
 ([`repeated.rs`](../crates/central/src/generate/repeated.rs)), and of `let run_action = &run.action; .. let
 push = run_action;` it keeps the shorter one ([`same.rs`](../crates/central/src/generate/same.rs)), and
 `target2` is `target` where nothing needs
-the other any more ([`one_name.rs`](../crates/central/src/generate/one_name.rs)), and what was `this` is
+the other any more, as `unit_shot_speed` is `speed` where nothing else has that name
+([`one_name.rs`](../crates/central/src/generate/one_name.rs)), and what was `this` is
 called after what it is ([`this.rs`](../crates/central/src/generate/this.rs)); a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out

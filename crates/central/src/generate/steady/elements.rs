@@ -7,6 +7,7 @@
 //! What a method shows of an object gets a name in the same way: `let run = self.runs[id].hunt_mut();`.
 
 use super::*;
+use crate::generate::shadows::Shadows;
 use crate::generate::syntax::parsed;
 use proc_macro2::{TokenStream, TokenTree};
 
@@ -127,7 +128,7 @@ impl Takes {
     }
 
     /// Nothing is known of a function that is not one of the program's.
-    fn argument(&self, name: &str, n: usize) -> bool {
+    pub fn argument(&self, name: &str, n: usize) -> bool {
         self.arguments.get(name).and_then(|a| a.get(n)).is_none_or(|m| *m)
     }
 }
@@ -393,24 +394,29 @@ fn named(known: &Known, takes: &Takes, of: &str, text: &str) -> Option<String> {
     // Of those that do for as many, the last one, which is the furthest in.
     loans.reverse();
     loans.sort_by_key(|l| std::cmp::Reverse(l.uses.len()));
-    loans.iter().find_map(|loan| with_name(loan, &room, &reads, text))
+    loans.iter().find_map(|loan| with_name(loan, &room, text))
 }
 
 /// The function with a name for the element.
-fn with_name(loan: &Loan, room: &Room, reads: &Reads, text: &str) -> Option<String> {
+fn with_name(loan: &Loan, room: &Room, text: &str) -> Option<String> {
     let Room { known, look, f, .. } = *room;
     let locals = look.locals;
     let place = loan.rest[0].at.start;
     // An id that is only there to find the element can give it its name.
-    let end = loan.ends(reads);
+    let end = loan.rest.last().map_or(place, |p| p.at.end);
+    let uses: Vec<At> = loan.uses.iter().map(|u| u.at.clone()).collect();
     let taken = |name: &String| {
         if loan.has.contains(name) {
             return false;
         }
-        let end = end(name);
-        let reads = reads.0.get(name).into_iter().flatten();
-        let mut left = reads.filter(|at| place <= **at && **at < end);
-        left.any(|at| !loan.uses.iter().any(|u| u.at.contains(at)))
+        let mut shadows = Shadows::new(name);
+        for p in loan.rest {
+            match p.node {
+                Node::Stmt(s) => shadows.stmt(s, end),
+                Node::Expr(e) => shadows.visit_expr(e),
+            }
+        }
+        !shadows.fits(&uses)
     };
     let of = type_name(&known.types.of(&index_at(f, loan)?, locals)?)?;
     let all = loan.has.iter().cloned().chain(names(known, loan.path, &of));
@@ -459,27 +465,6 @@ fn with_name(loan: &Loan, room: &Room, reads: &Reads, text: &str) -> Option<Stri
     };
     edits.put(place..place, format!("let {name} = {value};\n"));
     Some(edits.rendered(&(0..text.len())))
-}
-
-impl Loan<'_> {
-    /// Up to where nothing but the loan can have a name. What gets it later on is something else.
-    fn ends<'r>(&'r self, reads: &'r Reads) -> impl Fn(&str) -> usize + 'r {
-        move |name| {
-            let last = self.uses.iter().map(|u| u.at.end).max().unwrap_or(0);
-            let later = self.rest.iter().filter(|p| p.at.start >= last);
-            let gives = later.filter_map(|p| match p.node {
-                Node::Stmt(Stmt::Local(l)) if matches!(&l.pat, Pat::Ident(n) if n.ident == name) => {
-                    Some((l, p))
-                }
-                _ => None,
-            });
-            { gives }
-                .find(|(l, _)| l.init.as_ref().is_none_or(|i| !reads.within(name, &at(&*i.expr))))
-                .map(|(_, p)| p.at.start)
-                .or_else(|| self.rest.last().map(|p| p.at.end))
-                .unwrap_or(last)
-        }
-    }
 }
 
 /// What the last of the lists on the way finds it by: `id` for `self.runs[id].hunt()`.
@@ -865,6 +850,10 @@ impl World {\nfn tick(&mut self) {\nself.time += 1;\n}\n}\n\n";
 if world.runs[id].net().hits > world.time {
 world.runs[id].net_mut().hits -= 1;
 }
+if world.time > 1 {
+let run = world.time;
+world.show(run);
+}
 world.tick();
 let net = world.runs[id].net();
 println!(\"{}\", net.hits);
@@ -875,6 +864,10 @@ world.runs[id].done = true;
 let run = world.runs[id].net_mut();
 if run.hits > world.time {
 run.hits -= 1;
+}
+if world.time > 1 {
+let run = world.time;
+world.show(run);
 }
 world.tick();
 let net = world.runs[id].net();
