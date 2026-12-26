@@ -224,6 +224,17 @@ impl Names {
     }
 }
 
+/// `run` of `&mut *run`, which is the same loan for as long as it is needed.
+fn lent_on(e: &Expr) -> &Expr {
+    match e {
+        Expr::Reference(r) if r.mutability.is_some() => match &*r.expr {
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => &u.expr,
+            _ => e,
+        },
+        _ => e,
+    }
+}
+
 impl<'a> Visit<'a> for Names {
     fn visit_block(&mut self, b: &'a syn::Block) {
         let outer = std::mem::replace(&mut self.ends, at(b).end);
@@ -251,7 +262,7 @@ impl<'a> Visit<'a> for Names {
             b.path = !of.is_empty() && b.name.strip_suffix(&of).is_some_and(|before| before.ends_with('_'));
         }
         if let (Pat::Ident(_), Some(init)) = (&l.pat, &l.init)
-            && let Expr::Path(p) = &*init.expr
+            && let Expr::Path(p) = lent_on(&init.expr)
             && let Some(of) = p.path.get_ident()
             && let Some(b) = self.bound.last_mut()
             && b.plain
@@ -394,6 +405,10 @@ mod tests {
         check(
             "fn aim(&self, run: &Run) { let run_action = &run.action; let target_indicator = run_action; self.f(target_indicator, run_action); }",
             "fn aim(&self, run: &Run) { let target_indicator = &run.action; self.f(target_indicator, target_indicator); }",
+        );
+        check(
+            "fn go(&mut self, id: usize) { let run = &mut self.runs[id]; if run.on { let run = &mut *run; run.go(); } let step = &mut *run; step.go(); }",
+            "fn go(&mut self, id: usize) { let run = &mut self.runs[id]; if run.on { run.go(); } run.go(); }",
         );
         check(
             "fn at(&self, spot: usize) -> usize { let place = spot; self.next(place) + spot }",
