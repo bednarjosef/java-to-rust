@@ -3,14 +3,14 @@
 //! `for i in 0..items.len() { items[i] += n; }`, with `enumerate` where it asks for the position.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, times};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, parsed, times};
 use super::typed::{Locals, Types, element};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprForLoop, Member, Pat, Type};
 
 pub fn changed(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let mut edits = Edits::new(text);
     let mut found = false;

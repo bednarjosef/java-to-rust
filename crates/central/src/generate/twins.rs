@@ -2,7 +2,7 @@
 //! or to ask for it, and what told them apart is gone. One of them does for all.
 
 use super::edits::{At, Edits, at};
-use super::syntax::type_name;
+use super::syntax::{parsed, type_name};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
@@ -12,7 +12,7 @@ const LONG: usize = 5;
 
 /// The program without the others.
 pub fn merged(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     // The functions by the type they are of, and by all that they are but for their names.
     let mut alike: HashMap<(String, String), Vec<(String, At)>> = HashMap::new();
     let mut named: HashMap<String, usize> = HashMap::new();

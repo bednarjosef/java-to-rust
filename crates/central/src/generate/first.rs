@@ -3,7 +3,8 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{
-    all_functions, arguments, first_in, goes_first, is_assignment, is_name, names_in, still, type_name,
+    all_functions, arguments, first_in, goes_first, is_assignment, is_name, names_in, parsed, still,
+    type_name,
 };
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -15,7 +16,7 @@ pub type Places = Vec<(usize, usize)>;
 
 /// The program with a part worked out before for each of the complaints, if that can be done for all.
 pub fn settled(text: &str, complaints: &[Places]) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     // The names of each function where one is added.
     let mut words: HashMap<usize, HashSet<String>> = HashMap::new();
@@ -114,8 +115,8 @@ enum Stands<'a> {
 impl Stands<'_> {
     fn at(&self) -> At {
         match self {
-            Stands::Statement(s) => at(s),
-            Stands::Alone(e) => at(e),
+            Stands::Statement(s) => at(*s),
+            Stands::Alone(e) => at(*e),
         }
     }
 

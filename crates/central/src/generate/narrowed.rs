@@ -3,7 +3,7 @@
 //! taken out of its place, so that the function could have the rest, stays where it is.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, names_in, type_name};
+use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, names_in, parsed, type_name};
 use super::typed::{Locals, Types};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -78,7 +78,7 @@ pub fn narrowed(
     worlds: &HashSet<String>,
     refused: &HashMap<String, Less>,
 ) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let program = Program::new(&file, types);
     let mut takers = program.takers(worlds, refused);
@@ -548,7 +548,7 @@ impl<'a> Visit<'a> for Writer<'_, 'a, '_, '_> {
 
 /// The functions that some of the program call.
 pub fn called(text: &str, functions: &HashSet<String>) -> HashSet<String> {
-    let Ok(file) = syn::parse_file(text) else { return HashSet::new() };
+    let Some(file) = parsed(text) else { return HashSet::new() };
     let program = Program::new(&file, Types::new(&file));
     let mut out = HashSet::new();
     for (of, _, sig, block) in functions.iter().filter_map(|f| program.functions.get(f)) {
@@ -579,7 +579,7 @@ impl<'a> Visit<'a> for Calls<'_, 'a> {
 /// `let mut all = std::mem::take(&mut self.all); for x in &mut all { .. } self.all = all;` without
 /// taking it out: the program, and the functions where it was. Those of `refused` stay as they are.
 pub fn in_place(text: &str, refused: &HashMap<String, Less>) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut changed = HashSet::new();
     for (of, _, sig, block) in all_functions(&file) {

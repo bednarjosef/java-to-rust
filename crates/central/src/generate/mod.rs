@@ -14,6 +14,7 @@ pub mod changed;
 mod compared;
 pub mod direct;
 pub mod edits;
+mod ends;
 mod exceptions;
 mod expr;
 pub mod fields;

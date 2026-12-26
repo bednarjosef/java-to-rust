@@ -6,7 +6,7 @@
 //! is `if let Some(name) = name { name.len() } else { 0 }`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, times};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, parsed, times};
 use super::typed::{Locals, Types};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -18,7 +18,7 @@ const MAKERS: [&str; 8] =
     ["Vec", "VecDeque", "String", "FxHashMap", "FxHashSet", "BTreeMap", "BTreeSet", "BinaryHeap"];
 
 pub fn direct(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let types = Types::new(&file);
     let mut edits = Edits::new(text);
     let mut found = false;

@@ -1,7 +1,7 @@
 //! `each(&mut numbers, swap)` for `each(&mut numbers, |a, i| swap(a, i))`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::is_name;
+use super::syntax::{is_name, parsed};
 use hashbrown::HashSet;
 use syn::visit::{self, Visit};
 use syn::{Expr, Item, Pat};
@@ -9,7 +9,7 @@ use syn::{Expr, Item, Pat};
 /// The program with the names of functions where closures only call them, or `None` if there are
 /// none.
 pub fn function_names(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let function = |i: &Item| match i {
         Item::Fn(f) => Some(f.sig.ident.to_string()),
         _ => None,

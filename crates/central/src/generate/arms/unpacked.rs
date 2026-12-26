@@ -6,7 +6,9 @@ use super::walk::{Parent, Part, names_of, walk};
 use super::{Accessor, Function, Kinds, only_fails, place, plain};
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::snake;
-use crate::generate::syntax::{all_fields, all_functions, arguments, is_assignment, times, type_name};
+use crate::generate::syntax::{
+    all_fields, all_functions, arguments, is_assignment, parsed, times, type_name,
+};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -66,7 +68,7 @@ struct Use<'a> {
 /// The program with objects that are taken apart, and the functions that are new, but for those of
 /// `refused`.
 pub fn unpacked(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let kinds = Kinds::new(text, &file);
     let shared = Shared::of(text, &file, &kinds);
     if shared.held.is_empty() {

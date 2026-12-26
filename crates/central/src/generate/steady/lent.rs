@@ -6,13 +6,14 @@
 
 use super::elements::{Need, Needs, Reads, Takes, head};
 use super::*;
+use crate::generate::syntax::parsed;
 
 /// How often it is needed before it gets a name.
 const OFTEN: usize = 3;
 
 /// The program with such names, but in the functions that are `refused`.
 pub fn lent(text: &str, refused: &HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let accessors: HashSet<(String, String)> = all_functions(&file)
         .filter(|(_, _, sig, block)| gives(sig, block))
         .map(|(of, _, sig, _)| (of, sig.ident.to_string()))

@@ -12,7 +12,9 @@ use super::arms::Functions;
 use super::certain::copied;
 use super::edits::{At, Edits, at};
 use super::snake;
-use super::syntax::{all_functions, arguments, bare, is_assignment, names_in, renamed, times, type_name};
+use super::syntax::{
+    all_functions, arguments, bare, is_assignment, names_in, parsed, renamed, times, type_name,
+};
 use super::typed::{Locals, Types, element};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -65,7 +67,7 @@ const MOST: usize = 60;
 
 /// The program with such names, but in the functions that are `refused`.
 pub fn steady(text: &str, refused: &HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let known = Known::new(&file);
     if known.ids.is_empty() {
         return None;

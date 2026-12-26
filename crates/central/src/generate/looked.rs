@@ -5,14 +5,14 @@
 use super::edits::{At, Edits, at};
 use super::outright::leaves;
 use super::shorter::is_steady;
-use super::syntax::{arguments, times};
+use super::syntax::{arguments, parsed, times};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprIf, ExprMethodCall, Stmt};
 
 /// The program with such tests as they are asked in Rust.
 pub fn looked(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut look = Look { text, edits: Edits::new(text), changed: false };
     look.visit_file(&file);
     look.changed.then(|| look.edits.rendered(&(0..text.len())))

@@ -5,7 +5,7 @@
 
 use super::edits::{At, Edits, at};
 use super::maybe::opposite;
-use super::syntax::{all_functions, bare, names_in, still};
+use super::syntax::{all_functions, bare, names_in, parsed, still};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -25,7 +25,7 @@ pub fn tails(text: &str) -> Option<String> {
 }
 
 fn once(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut look = Look { edits: Edits::new(text), opened: Vec::new(), again: Vec::new(), found: false };
     all_functions(&file).for_each(|f| look.visit_block(f.3));
     look.found.then(|| look.edits.rendered(&(0..text.len())))

@@ -3,7 +3,7 @@
 //! all such objects first: `let view = self.add_view(View::new()); self.views[view].side = side;`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{is_name, names_in, still, type_name};
+use super::syntax::{is_name, names_in, parsed, still, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -11,7 +11,7 @@ use syn::{Block, Expr, Item, Stmt};
 
 /// The program whose objects are made like that.
 pub fn whole(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut types = Types::default();
     for i in &file.items {
         match i {
