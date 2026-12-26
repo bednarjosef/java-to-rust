@@ -679,6 +679,7 @@ whole-program/FoldedAndCompared
 whole-program/ForEachOverNullArrays
 whole-program/ForLoopWithTrueCondition
 whole-program/FormatsAndDefaults
+whole-program/FormsOfNumbers
 whole-program/FoundAtStart
 whole-program/FoundOrNoUse
 whole-program/FramesFilled

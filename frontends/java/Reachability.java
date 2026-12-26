@@ -134,6 +134,9 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 .anyMatch(t -> kinds.named(t) || taken.contains(t));
     }
 
+    /** Whether the program takes something away through an iterator. */
+    private boolean removes;
+
     /** The types of what the library's methods take that the program calls. */
     private final Set<Symbol> taken = new HashSet<>();
 
@@ -545,8 +548,17 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 && (TreeInfo.name(m.meth).contentEquals("this") || TreeInfo.name(m.meth).contentEquals("super"));
     }
 
+    /** Whether it takes something away through an iterator, which the library does nowhere by itself. */
+    private static boolean removal(MethodSymbol m) {
+        return m.name.contentEquals("remove") && m.params().isEmpty() && m.owner.getQualifiedName().contentEquals("java.util.Iterator");
+    }
+
     private void call(MethodSymbol m, boolean direct) {
         if (!classes.containsKey(m.owner)) {
+            if (!removes && removal(m)) {
+                removes = true;
+                List.copyOf(created).stream().filter(c -> c.isSubClass(m.owner, JavaFrontend.types)).forEach(c -> dispatch(m, c));
+            }
             m.type.getParameterTypes().forEach(p -> taken.add(p.tsym));
             stacks |= m.owner.getQualifiedName().contentEquals("java.util.Stack");
             sets |= m.owner.getQualifiedName().contentEquals("java.lang.System") && m.name.toString().startsWith("setProp");
@@ -649,7 +661,7 @@ final class Reachability extends com.sun.tools.javac.tree.TreeScanner {
                 continue;
             }
             for (Symbol m : s.members().getSymbols()) {
-                if (m instanceof MethodSymbol o && !o.isStatic() && !o.isConstructor()
+                if (m instanceof MethodSymbol o && !o.isStatic() && !o.isConstructor() && (removes || !removal(o))
                         && version(o, c) instanceof MethodSymbol found) {
                     reach(found);
                     if (has(found.owner)) {

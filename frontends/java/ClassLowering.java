@@ -1523,6 +1523,12 @@ final class ClassLowering {
                 && sym.type.getParameterTypes().head.tsym.getQualifiedName().contentEquals("java.util.Collection")) {
             return op(m.type, m, "iter", List.of(needed(value(m.args.head), m.args.head)));
         }
+        if (owner.equals("library.java.lang.Texts") && sym.name.contentEquals("fixed")) {
+            String none = literal("", JavaFrontend.symbols.stringType, m);
+            String unsaid = expr(type(JavaFrontend.symbols.intType), m, "\"Null\"");
+            return op(m.type, m, "text.laid_out", List.of(value(m.args.head), none, none, none, unsaid, value(m.args.last()),
+                    literal("f", JavaFrontend.symbols.stringType, m)));
+        }
         if (owner.equals("library.java.util.ListWalk") && sym.name.contentEquals("removed")) {
             return marker(m, m.type, "a removal through an iterator that is handed on");
         }
@@ -1877,6 +1883,9 @@ final class ClassLowering {
             String keys = name.equals("descendingKeySet") ? op(Json.tuple("Set", type(result.getTypeArguments().head)), at, "map.keys",
                     List.of(receiver)) : receiver;
             return op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(keys));
+        }
+        if (receiver != null && name.equals("descendingIterator") && JavaFrontend.types.asSuper(owner.type, JavaFrontend.elements.getTypeElement("java.util.NavigableSet")) != null) {
+            return op(result, at, "iter", List.of(op(Json.tuple("List", type(result.getTypeArguments().head)), at, "list.reversed", List.of(receiver))));
         }
         if (receiver != null && (name.equals("keys") || name.equals("elements")) && args.isEmpty()
                 && result.tsym.getQualifiedName().contentEquals("java.util.Enumeration") && !owner.getQualifiedName().contentEquals("java.util.Vector")) {

@@ -1,7 +1,7 @@
 package library.java.text;
 
 import java.util.Locale;
-import java.math.RoundingMode;
+import library.java.math.RoundingMode;
 import library.java.lang.Texts;
 
 /** Numbers in the form that a pattern shows: {@code #,##0.00}. */
