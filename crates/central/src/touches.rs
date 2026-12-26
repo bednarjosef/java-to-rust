@@ -347,6 +347,16 @@ impl Touches {
         deeds.changes_elements() || !deeds.given.is_empty()
     }
 
+    /// Whether working out `e` can give the field or static another value.
+    pub fn gives(&self, p: &Closed, e: &Expr, class: &str, name: &str) -> bool {
+        self.gives_in(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }], class, name)
+    }
+
+    /// The same for running `body`.
+    pub fn gives_in(&self, p: &Closed, body: &[Stmt], class: &str, name: &str) -> bool {
+        self.deeds(p, body).gives(class, name)
+    }
+
     /// Whether running `body` can change what is in a container.
     pub fn changes_elements(&self, p: &Closed, body: &[Stmt]) -> bool {
         self.deeds(p, body).changes_elements()

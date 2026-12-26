@@ -115,6 +115,7 @@ mod positions;
 mod printing;
 mod ranges;
 mod remembered;
+mod renewed;
 mod said;
 mod same;
 mod selfsame;
@@ -788,6 +789,9 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
+    if let Some(with) = left::tried("renewed", || renewed::improve(&closed)).flatten() {
+        closed = with;
+    }
     if let Some(with) = left::tried("belongs", || belongs::improve(&closed)).flatten() {
         closed = with;
     }

@@ -216,6 +216,10 @@ What belongs to an object that is at hand wherever it is used does not keep it
 ([`belongs.rs`](../crates/central/src/belongs.rs)): the states of a parser, the nodes of a tree or what
 walks a list are given their owner, `state.produce(parser)` and `walk.next(&ring)`, if the values of each
 method can be followed back to one owner.
+A record that is made anew with most of what the old one had is changed instead
+([`renewed.rs`](../crates/central/src/renewed.rs)), if the field that gets it is the only holder of the old
+one: `unit = new Unit(unit.name(), unit.route(), speed)` is `self.unit.speed = speed`, and the route has
+one owner.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
 if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
