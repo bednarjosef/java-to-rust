@@ -292,6 +292,8 @@ public class JavaFrontend {
             }
         });
         if (parsed) {
+            ((JavacTaskImpl) task).enter();
+            library.sign(elements, types);
             task.analyze();
             library.methods.use(units);
             Sequences.rewrite(units);

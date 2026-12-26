@@ -148,7 +148,7 @@ impl Gen<'_> {
                 let what =
                     format!("a failure that is caught ({class}), of an operation that has no form for it");
                 let text = format!("{}: {what}", self.p.place_in(&s.method, s.line));
-                Place { text, what, methods: vec![s.method.clone()], line: s.line }
+                Place { text, what, methods: vec![s.method.clone()], line: s.line, records: Vec::new() }
             })
             .collect();
         drop(chosen);

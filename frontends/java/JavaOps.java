@@ -418,12 +418,13 @@ final class JavaOps {
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
             endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare
-            toRealPath/v=fs.canonicalize""");
+            toRealPath/v=fs.canonicalize normalize/0=path.normal relativize/1=path.way getNameCount/0=path.count
+            getName/1=path.at subpath/2=path.part getRoot/0=path.root""");
         ops("java.nio.file.Paths", "get/v=path.of");
         ops("java.io.File", """
             toPath/0=same_value getName/0=path.text<path.name getPath/0=path.text toString/0=path.text exists/0=fs.exists
             isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent isAbsolute/0=path.is_absolute
-            getAbsoluteFile/0=path.absolute getAbsolutePath/0=path.text<path.absolute length/0=fs.length
+            getAbsoluteFile/0=path.absolute getAbsolutePath/0=path.text<path.absolute length/0=fs.length lastModified/0=fs.changed
             delete/0=fs.removed mkdir/0=fs.dir_made mkdirs/0=fs.dirs_made""");
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text

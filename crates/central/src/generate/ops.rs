@@ -58,7 +58,7 @@ fn callee(v: &Val) -> String {
 }
 
 /// The elements of a list or a set that is written out, if there are some.
-fn listed(e: &Expr) -> Option<&[Expr]> {
+pub fn listed(e: &Expr) -> Option<&[Expr]> {
     let ExprKind::Op(name, args) = &e.kind else { return None };
     match (name.as_str(), &args[..]) {
         ("list.of" | "set.of" | "array.to_list", [Expr { kind: ExprKind::Items(items), .. }]) => {
@@ -390,7 +390,8 @@ impl Gen<'_> {
             let v = self.val(a, false);
             let v = if self.p.needed.contains(&a.id) { self.solid(v, false) } else { v };
             let other = self.val(b, false);
-            let (mut left, mut right) = (tight(&v.code, v.prec, ATOM), tight(&other.code, other.prec, ATOM));
+            let mut left = if v.null { self.for_equals(&v) } else { tight(&v.code, v.prec, ATOM) };
+            let mut right = self.for_equals(&other);
             if !v.null {
                 let equals = self.asks_equals(&class, &left, &right, other.null);
                 return if not { (format!("!{equals}"), UNARY) } else { (equals, ATOM) };
@@ -407,9 +408,11 @@ impl Gen<'_> {
             }
             let equals = if other.null {
                 let equals = self.asks_equals(&class, "one", "other", false);
+                let missing =
+                    if self.is_copy(one) { "one == other" } else { "one.is_none() && other.is_none()" };
                 format!(
                     "match ({left}, {right}) {{\n(Some(one), Some(other)) => {equals},\n\
-                     (one, other) => one == other,\n}}"
+                     (one, other) => {missing},\n}}"
                 )
             } else {
                 let equals = self.asks_equals(&class, "it", &right, false);
@@ -468,7 +471,7 @@ impl Gen<'_> {
         Self::compared(operands, false)
     }
 
-    /// The class of objects that are places in a pool, and equal where their own `equals` says so.
+    /// The class of objects that only their own `equals` can compare: see [`Self::told_equal`].
     fn own_equals(&self, t: Ty) -> Option<String> {
         self.says_equals(t).filter(|_| !self.f.null(t))
     }
@@ -476,7 +479,35 @@ impl Gen<'_> {
     /// The same, for one that may be missing too.
     fn says_equals(&self, t: Ty) -> Option<String> {
         let Shape::Class(c) = self.f.shape(t) else { return None };
-        (self.pooled(c) && self.asks_contents(c)).then(|| c.clone())
+        self.told_equal(c).then(|| c.clone())
+    }
+
+    /// Whether only `equals` of the program can compare the objects: as places in a pool they know
+    /// nothing of what is there, or what several places share is asked for what they hold.
+    pub fn told_equal(&self, class: &str) -> bool {
+        if self.is_exception(class) {
+            return false;
+        }
+        (self.pooled(class) || self.compared_in_world(class)) && self.asks_contents(class)
+    }
+
+    fn compared_in_world(&self, class: &str) -> bool {
+        let family = self.family(class);
+        let asks = |method: &str| {
+            let owner = family.members.iter().find_map(|m| self.p.implementation(m, method));
+            let level = |c: String| self.d.world.get(&self.group_of(&(c, method.to_string()))).copied();
+            owner.and_then(level).unwrap_or(0) > 0
+        };
+        family.form != Form::Constants && (asks("equals/1") || asks("hashCode/0"))
+    }
+
+    /// What `equals` is given: a place in a pool, or a loan.
+    pub fn for_equals(&mut self, v: &Val) -> String {
+        if self.pooled_node(v.ty) || matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+            tight(&v.code, v.prec, ATOM)
+        } else {
+            self.adapt_ref(v, v.null)
+        }
     }
 
     /// Whether some object of the class is equal to another one: one whose `equals` is
@@ -1040,7 +1071,12 @@ impl Gen<'_> {
 
     pub fn need(&mut self, t: Ty, what: &'static str, depth: u32) {
         if self.contents_apart(t) {
-            self.error("a comparison of containers that hold what several places share, by what is in them");
+            let records = match self.f.shape(t) {
+                Shape::Class(c) => self.family(c).members.clone(),
+                _ => Vec::new(),
+            };
+            let what = "a comparison of containers that hold what several places share, by what is in them";
+            self.error_for(what, records);
             return;
         }
         self.need_contents(t, what, depth);
@@ -1066,6 +1102,10 @@ impl Gen<'_> {
                 }
                 return;
             }
+            if what != "Ord" && self.told_equal(c) {
+                self.error(by_their_equals(&family.name));
+                return;
+            }
             if self.is_exception(c) {
                 return;
             }
@@ -1087,9 +1127,11 @@ impl Gen<'_> {
                 return;
             }
             let equal = own(self, "equals/1");
-            // What Rust derives compares each field, as a record does.
-            let record = family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record)
-                || equal.is_some() && self.compares_all(&family);
+            // What Rust derives compares each field, as a record does that says nothing else.
+            let record = match equal {
+                None => family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record),
+                Some(_) => self.compares_all(&family),
+            };
             if equal.is_none() && !record && family.shared {
                 self.derives.entry(index).or_default().insert(if what == "Hash" {
                     "same Hash"
@@ -1118,12 +1160,26 @@ impl Gen<'_> {
                 }
                 let mut errors = std::mem::replace(&mut self.errors, before);
                 if !errors.is_empty() {
-                    self.refused.insert((index, what), errors.iter().map(|e| e.what.clone()).collect());
+                    // Records can say it themselves, part by part.
+                    let records = |m: &&String| self.p.classes[*m].kind == ClassKind::Record;
+                    let records: Vec<String> = family.members.iter().filter(records).cloned().collect();
+                    errors = errors
+                        .into_iter()
+                        .map(|mut e| {
+                            if equal.is_none() {
+                                e.records.extend(records.iter().cloned());
+                            }
+                            e
+                        })
+                        .collect();
+                    self.refused.insert((index, what), errors.iter().cloned().collect());
                     self.errors.append(&mut errors);
                 }
             } else if let Some(refused) = self.refused.get(&(index, what)).cloned() {
                 // Here as well: each place is left open by itself.
-                refused.into_iter().for_each(|what| _ = self.error(what));
+                for Place { what, records, .. } in refused {
+                    self.error_for(what, records);
+                }
             }
             return;
         }
@@ -2227,10 +2283,12 @@ impl Gen<'_> {
         Some((self.adapt_ref(&v, false), true))
     }
 
-    /// Whether `e` is a part of a text that is made for it alone, and gone after it.
+    /// Whether `e` is a part of a text or a path that is made for it alone, and gone after it.
     fn passing(&mut self, e: &Expr) -> bool {
         let ExprKind::Op(_, args) = &e.kind else { return false };
-        let Some(of) = args.first().filter(|a| self.is_text(self.f.of(a))) else { return false };
+        let path = |g: &Self, t: Ty| matches!(g.f.shape(t), Shape::Lib(name) if name == "Path");
+        let lends = |t: Ty| self.is_text(t) || path(self, t);
+        let Some(of) = args.first().filter(|a| lends(self.f.of(a))) else { return false };
         let v = self.val(of, false);
         v.mode == Mode::Own && !self.is_copy(v.ty) || self.passing(of)
     }
@@ -2292,8 +2350,15 @@ impl Gen<'_> {
             return format!("{s}.split_whitespace()");
         }
         let mark = separator.pattern();
-        if matches!(separator, super::text::Separator::Class { many: true, .. }) {
-            return format!("{s}.split({mark}).filter(|part| !part.is_empty())");
+        if let super::text::Separator::Class { many: true, test } = &separator {
+            // A text without any at its start has no empty part there.
+            let trimmed =
+                matches!(&args[0].kind, ExprKind::Op(n, _) if matches!(n.as_str(), "str.trim" | "str.strip"));
+            if trimmed {
+                return format!("{s}.split({mark}).filter(|part| !part.is_empty())");
+            }
+            self.helpers.insert("split_runs");
+            return format!("split_runs({}, {test})", self.text_of(&args[0]));
         }
         let whole = matches!((&args[0].kind, &separator), (ExprKind::Str(s), super::text::Separator::Text(t))
             if !s.ends_with(t.as_str()));
@@ -2573,7 +2638,7 @@ impl Gen<'_> {
                 let text = self.text_of(from);
                 let shown = text.strip_prefix('&').filter(|t| !t.ends_with(']')).unwrap_or(&text).to_string();
                 // What a call gives is asked for once, for the number and for the message.
-                let mut calls = shown.contains('?');
+                let mut calls = shown.contains('?') || shown.matches('(').count() > 1;
                 let twice = |e: &Expr| matches!(e.kind, ExprKind::Call { .. } | ExprKind::Concat(_));
                 walk_expr(from, &mut |e| calls |= twice(e), &mut |_| {});
                 // No text at all is no number either.
@@ -3257,6 +3322,10 @@ impl Gen<'_> {
             self.helpers.insert("hash_sets");
         }
         if let Shape::Class(c) = self.f.shape(t).clone() {
+            if self.told_equal(&c) {
+                self.error(by_their_equals(&c));
+                return;
+            }
             let i = self.family_index(&c);
             if self.names.contains_key(&i) {
                 self.want(Wanted::HashCode(i));
@@ -3313,14 +3382,15 @@ impl Gen<'_> {
         if v.null && self.f.null(elem) {
             return (String::new(), self.equals_element(x, elem));
         }
-        let (mut lets, mut other) = (String::new(), tight(&v.code, v.prec, ATOM));
+        let (mut lets, mut other) = (String::new(), self.for_equals(&v));
         if !crate::infer::pure(x) {
             let name = self.free_name("other");
-            lets = format!("let {name} = {};\n", v.code);
+            lets = format!("let {name} = {other};\n");
             other = name;
         }
         let test = self.asks_equals(&class, "it", &other, v.null);
-        let test = if self.f.null(elem) { format!("it.is_some_and(|it| {test})") } else { test };
+        let lent = if self.is_copy(elem) { "" } else { ".as_ref()" };
+        let test = if self.f.null(elem) { format!("it{lent}.is_some_and(|it| {test})") } else { test };
         (lets, format!("|it| {test}"))
     }
 
@@ -3981,7 +4051,13 @@ impl Gen<'_> {
                 }
                 let (b, t) = base!(&args[0], true);
                 let elem = self.f.arg(t, 0);
-                let mut test = self.negated_inline(&args[1], elem);
+                // The test can change what it looks at, as long as it is in a list.
+                let changing = matches!(self.f.shape(t), Shape::List | Shape::Deque)
+                    && !self.is_queue(t)
+                    && self.changes_param(&args[1], 0)
+                    && !self.is_copy(elem);
+                let retain = if changing { "retain_mut" } else { "retain" };
+                let mut test = self.negated_inline(&args[1], elem, changing);
                 if self.is_queue(t)
                     && let Some((p, rest)) = test.strip_prefix('|').and_then(|t| t.split_once('|'))
                 {
@@ -3989,15 +4065,15 @@ impl Gen<'_> {
                 }
                 if (e.ty == Type::Void || top) && reaches(&test, &b) {
                     // The test looks at what the list is a part of: the list is out of it so long.
-                    let code = self.retained(&args[0], &b, &test, &args[1]);
+                    let code = self.retained(&args[0], &b, &format!("{retain}({test})"), &args[1]);
                     return self.own_val(code, ATOM, ty);
                 }
                 if e.ty == Type::Void || top {
-                    return out!("{b}.retain({test})");
+                    return out!("{b}.{retain}({test})");
                 }
                 let before = self.free_name("before");
                 self.own_val(
-                    format!("{{ let {before} = {b}.len(); {b}.retain({test}); {b}.len() != {before} }}"),
+                    format!("{{ let {before} = {b}.len(); {b}.{retain}({test}); {b}.len() != {before} }}"),
                     BLOCK,
                     ty,
                 )
@@ -5438,7 +5514,8 @@ impl Gen<'_> {
         })
     }
 
-    /// The list `b` is out of what the test looks at while the test runs over it.
+    /// The list `b` is out of what the test looks at while the test runs over it: `test` is what is
+    /// called on the list.
     fn retained(&mut self, list: &Expr, b: &str, test: &str, f: &Expr) -> String {
         let name = self.held_as(list);
         let (take, back) = super::body::taken_out(b);
@@ -5451,16 +5528,17 @@ impl Gen<'_> {
         let alone = matches!((&f.kind, place), (ExprKind::Lambda { body, .. }, Some(place))
             if !self.plan.touches.touched(self.p, body, &place));
         let take = if alone { take } else { format!("{b}.clone()") };
-        self.pre.push_str(&format!("let mut {name} = {take};\n{name}.retain({test});\n"));
+        self.pre.push_str(&format!("let mut {name} = {take};\n{name}.{test};\n"));
         format!("{back} = {name}")
     }
 
-    fn negated_inline(&mut self, f: &Expr, elem: Ty) -> String {
+    fn negated_inline(&mut self, f: &Expr, elem: Ty, changing: bool) -> String {
         let (not, sign) = match opposite(f) {
             Some(not) => (not, ""),
             None => (f.clone(), "!"),
         };
-        let (p, v) = self.inline(&not, &[(elem, Mode::Ref)], false, Inline::Own);
+        let mode = if changing { Mode::Mut } else { Mode::Ref };
+        let (p, v) = self.inline(&not, &[(elem, mode)], false, Inline::Own);
         if sign.is_empty() {
             return format!("|{p}| {}", v.code);
         }
@@ -5677,8 +5755,9 @@ impl Gen<'_> {
                 let ExprKind::Int(by) = args[1].kind else { unreachable!("a literal") };
                 let v = self.val_there(&args[0], false);
                 let least = by - 1;
-                let code = format!("{}.map_or({least}, |i| i + {by})", tight(&v.code, v.prec, ATOM));
-                self.own_val(code, ATOM, if self.is_size_type(v.ty) { self.f.size(ty) } else { ty })
+                let i = if self.is_size_type(v.ty) { "i" } else { "i as usize" };
+                let code = format!("{}.map_or({least}, |i| {i} + {by})", tight(&v.code, v.prec, ATOM));
+                self.own_val(code, ATOM, self.f.size(ty))
             }
             "str.index_of" | "str.last_index_of" => {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };
@@ -5757,11 +5836,12 @@ impl Gen<'_> {
                 };
                 let own = if self.f.dynamic(self.f.arg(ty, 0)) { ".map(String::from)" } else { "" };
                 if let super::text::Separator::Class { test, many: true } = &separator
-                    && *n > 2
+                    && (*n > 2 || *n < 0)
                 {
                     self.helpers.insert("splitn_runs");
                     let s = self.text_of(&args[0]);
-                    let code = format!("splitn_runs({s}, {n}, {test})");
+                    let most = if *n < 0 { "usize::MAX".to_string() } else { n.to_string() };
+                    let code = format!("splitn_runs({s}, {most}, {test})");
                     let code = if own.is_empty() {
                         code
                     } else {
@@ -5772,11 +5852,8 @@ impl Gen<'_> {
                 let mark = separator.pattern();
                 let how = if *n > 0 { format!("splitn({n}, {mark})") } else { format!("split({mark})") };
                 let less = match &separator {
-                    super::text::Separator::Class { many: true, .. } if *n > 0 => {
-                        format!(".map(|part| part.trim_start_matches({mark}))")
-                    }
                     super::text::Separator::Class { many: true, .. } => {
-                        ".filter(|part| !part.is_empty())".to_string()
+                        format!(".map(|part| part.trim_start_matches({mark}))")
                     }
                     super::text::Separator::Around(_) => ".map(str::trim)".to_string(),
                     _ => String::new(),
@@ -6134,6 +6211,18 @@ impl Gen<'_> {
                         ty,
                     )
                 }
+            }
+            crate::lent_texts::BACK => {
+                let (to, from) = (self.val(&args[0], true), self.val(&args[1], true));
+                let copy = Repair::Clone(args[1].id);
+                let from = if self.movable(Some(&args[1]), &from) && !self.d.has(&copy) {
+                    format!("{}{}", self.mark(copy), from.code)
+                } else {
+                    let of = if from.mode == Mode::Mut { "" } else { "&mut " };
+                    format!("std::mem::take({of}{})", tight(&from.code, from.prec, UNARY))
+                };
+                let star = if to.mode == Mode::Mut { "*" } else { "" };
+                self.own_val(format!("{star}{} = {from}", to.code), 30, ty)
             }
             "sb.set_len" => {
                 let v = self.container(&args[0], true);
@@ -7133,6 +7222,13 @@ impl Gen<'_> {
             let v = g.val(a, false);
             if !v.null && matches!(g.f.shape(v.ty), Shape::Prim(Type::I32)) {
                 return v.code;
+            }
+            if let Some(class) = g.says_equals(v.ty) {
+                if !v.null {
+                    return g.asks_code(&class, &tight(&v.code, v.prec, ATOM));
+                }
+                let (it, code) = (g.for_equals(&v), g.asks_code(&class, "it"));
+                return format!("{it}.map_or(0, |it| {code})");
             }
             g.need_code(v.ty);
             let code = if g.is_copy(v.ty) { v.code.clone() } else { g.adapt_ref(&v, v.null) };

@@ -4923,7 +4923,7 @@ fn spoken(short: &str, params: usize) -> String {
 }
 
 /// What a function that takes these is called: `with_name_speed`, as long as that says something.
-fn with(params: &[Param]) -> String {
+pub fn with(params: &[Param]) -> String {
     if params.len() > 3 {
         return "from_parts".to_string();
     }

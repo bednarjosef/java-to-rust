@@ -3,19 +3,30 @@
 use super::ops::{Inline, Items};
 use super::{ATOM, Gen, Mode, UNARY, Val};
 use crate::ir::*;
+use crate::patterns::Pattern;
 
 /// The pattern in the way that `regex` writes it. The front ends' patterns are close to that, but
 /// `\d`, `\w` and `\s` are only about ASCII there: that is the same unless a text can have other
 /// letters (`wide`). None for what `regex` does not have.
 pub fn pattern(text: &str, wide: bool) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
+    let keeps = Pattern::read(text).is_some_and(|p| p.keeps);
     let mut out = String::new();
     let mut class = 0;
+    // How often the piece before matches has just been said.
+    let mut times = false;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
+        let said = std::mem::replace(&mut times, class == 0 && matches!(c, '*' | '+' | '?' | '}'));
         match c {
+            // What takes all and what can give some back are mostly the same.
+            '+' if said && !keeps && class == 0 => times = false,
+            '(' if class == 0 && !keeps && chars[i..].starts_with(&['(', '?', '>']) => {
+                out.push_str("(?:");
+                i += 2;
+            }
             '\\' => {
                 i += 1;
                 match next? {
@@ -176,6 +187,24 @@ fn named(text: &Expr) -> Expr {
     text
 }
 
+/// Whether a part of the pattern takes all that it can and gives nothing back, or has something else
+/// to say of that with `(?`.
+pub fn keeps(text: &Expr) -> bool {
+    let mut found = false;
+    let mut see = |e: &Expr| {
+        let ExprKind::Str(written) = &e.kind else { return };
+        // Without the characters that a mark goes before.
+        let mut plain = String::new();
+        let mut rest = written.chars();
+        while let Some(c) = rest.next() {
+            plain.push(if c == '\\' { rest.next().map_or(c, |_| ' ') } else { c });
+        }
+        found |= ["(?>", "++", "*+", "?+", "}+"].iter().any(|k| plain.contains(k));
+    };
+    walk_expr(text, &mut see, &mut |_| {});
+    found
+}
+
 /// The text as it is, where marks would hide what it says: `r"\d+"`.
 fn raw(text: &str) -> String {
     if !text.contains(['\\', '"']) || text.contains(['\n', '\r', '\0']) {
@@ -199,6 +228,9 @@ impl Gen<'_> {
                 }
                 _ => self.error(format!("the pattern {s:?}")),
             };
+        }
+        if keeps(text) && !self.f.fancy {
+            return self.error("a pattern put together with parts that give nothing back");
         }
         let text = self.text_of(&named(text));
         format!("Regex::new({text}).unwrap()")
@@ -387,6 +419,8 @@ mod tests {
         assert_eq!(of(r"\Qa.b\E+"), r"a\.b+");
         assert_eq!(pattern(r"\d[\w.]", true).unwrap(), "[0-9][0-9A-Za-z_.]");
         assert_eq!(of(r"[\w-.]+@[a-z\d-]"), r"[\w\-.]+@[a-z\d-]");
+        assert_eq!(of(r"(?>a*+|b++)c?+d{2,}+"), r"(?:a*|b+)c?d{2,}");
+        assert_eq!(of(r"(?>a|ab)c++c"), r"(?>a|ab)c++c");
         assert_eq!(of(r"(a|(?<x>b))\1\k<x>(?=c)"), r"(a|(?<x>b))\1\k<x>(?=c)");
         assert_eq!(pattern(r"\Gx", false), None);
     }

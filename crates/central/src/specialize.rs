@@ -378,7 +378,12 @@ fn made_simple(p: &mut Closed) {
     pass("merged", p, crate::merged::merge);
     pass("locks", p, crate::locks::without);
     pass("markers", p, crate::markers::named);
+    pass("constants", p, crate::markers::enums);
     pass("sorters", p, crate::sorters::sorters);
+    if pass("stand-ins", p, crate::stand_ins::without) {
+        pass("dissolved", p, dissolved);
+    }
+    pass("lent texts", p, crate::lent_texts::improve);
     pass("built", p, crate::built::build);
     pass("causes", p, crate::causes::given);
     pass("matchers", p, crate::matchers::matchers);
@@ -393,6 +398,10 @@ fn made_simple(p: &mut Closed) {
     pass("worded", p, crate::worded::word);
     pass("always", p, crate::always::always);
     pass("dissolved", p, dissolved);
+    if crate::matchers::any(p) {
+        // What small methods hand on is where it is used now.
+        pass("matchers", p, crate::matchers::matchers);
+    }
     if pass("builders", p, crate::builders::merge) {
         pass("dissolved", p, dissolved);
     }
@@ -1800,6 +1809,7 @@ impl<'a> Specializer<'a> {
         );
         self.lambdas += 1;
         let short = self.out.classes[interface].short.clone();
+        let called = self.lambda_name(&short, &code, class);
         let name = format!("{interface}$Lambda{}", self.lambdas);
         let own_type = Type::Class(name.clone(), Vec::new());
         let mut fields = Vec::new();
@@ -1856,7 +1866,7 @@ impl<'a> Specializer<'a> {
             absent: false,
             source: None,
             name: name.clone(),
-            short: format!("{short}{}", self.lambdas),
+            short: called,
             kind: ClassKind::Class,
             params: Vec::new(),
             is_abstract: false,
@@ -1892,6 +1902,29 @@ impl<'a> Specializer<'a> {
             line: e.line,
             kind: ExprKind::New { ctor: "<init>".into(), args },
         }
+    }
+
+    /// What the class of such an object is called: like the one method that it asks, `AliveTest`, or
+    /// `AlwaysTest` where it gives `true`, or like the class that it is written in, `TowerTest`.
+    fn lambda_name(&self, interface: &str, code: &[Stmt], class: &str) -> String {
+        let start = interface.char_indices().rev().find(|(_, c)| c.is_uppercase()).map_or(0, |(i, _)| i);
+        let kind = &interface[start..];
+        let gives = match code {
+            [Stmt { kind: StmtKind::Return(Some(e)) | StmtKind::Expr(e), .. }] => Some(e),
+            _ => None,
+        };
+        let says = gives.and_then(|e| match &e.kind {
+            ExprKind::Call { method, .. } => method.split('/').next().map(crate::generate::camel),
+            ExprKind::Bool(true) => Some("Always".to_string()),
+            ExprKind::Bool(false) => Some("Never".to_string()),
+            _ => None,
+        });
+        let around = self.out.classes.get(class).filter(|_| class != self.out.entry.0);
+        let around =
+            around.map(|c| c.short.clone()).filter(|n| !n.ends_with(kind) && !n.contains("Anonymous"));
+        let names = says.into_iter().chain(around).map(|what| format!("{what}{kind}"));
+        let taken = |name: &String| self.out.classes.values().any(|c| c.short == *name);
+        names.into_iter().find(|n| !taken(n)).unwrap_or_else(|| format!("{interface}{}", self.lambdas))
     }
 
     fn returned(&mut self, interface: &str, method: &str, subst: &Subst) -> Type {

@@ -268,6 +268,14 @@ impl Gen<'_> {
             let rest = &body[i + 1..];
             let last = rest.is_empty();
             self.line = body[i].line;
+            if let Some(place) = nothing_for(&body[i])
+                && self.vacated.contains(&place.id)
+                && self.alias(place).is_some_and(|l| l.mode == Mode::Own)
+            {
+                i += 1;
+                continue;
+            }
+            let took = std::mem::take(&mut self.took);
             let outer = std::mem::take(&mut self.pre);
             let after = matches!(body[i].kind, StmtKind::Let { .. })
                 || matches!(&body[i].kind, StmtKind::Expr(e) if e.ty == Type::Void);
@@ -331,6 +339,14 @@ impl Gen<'_> {
                 && matches!(value.kind, ExprKind::Null)
                 && super::moves::same_spot(target, from)
                 && places.iter().any(|p| super::moves::same_spot(p, from))
+            {
+                used = 1;
+            }
+            // Nor does `give(self.x.take())`.
+            let took = std::mem::replace(&mut self.took, took);
+            if used == 0
+                && let Some(place) = rest.first().and_then(nothing_for)
+                && took.iter().any(|(p, taken)| super::moves::same_spot(p, place) && code.contains(taken))
             {
                 used = 1;
             }
@@ -459,6 +475,10 @@ impl Gen<'_> {
     /// What stands for the place, if something does.
     pub fn alias_val(&mut self, e: &Expr, write: bool) -> Option<Val> {
         let l = self.alias(e)?;
+        if write && l.mode == Mode::Own && !l.null {
+            let key = (self.method.clone(), format!("{}?", path_key(e)));
+            self.d.changed |= self.d.mutable_locals.insert(key);
+        }
         if write && l.mode == Mode::Ref {
             let key = (self.method.clone(), format!("{}?", path_key(e)));
             self.d.changed |= self.d.exclusive_locals.insert(key);
@@ -750,7 +770,15 @@ impl Gen<'_> {
         let taken = !part
             && later.is_empty()
             && body.get(end).is_some_and(|s| self.leaves_for_good(place, &body[..end], s));
-        let through = !part
+        // `if x != null { give(x); x = null; }` takes it out for the one that gets it.
+        let given = if part || taken || !later.is_empty() || self.is_copy(v.ty) {
+            None
+        } else {
+            let last = body.get(end).and_then(nothing_for).filter(|p| moves::same_spot(p, place));
+            last.and_then(|last| Some((last.id, self.given_away(place, &body[..end])?)))
+        };
+        let through = given.is_none()
+            && !part
             && body.get(end).is_some_and(|s| {
                 self.takes_leave(place, s) && (taken || self.is_copy(v.ty) || !self.refills_itself(place, s))
             });
@@ -780,7 +808,11 @@ impl Gen<'_> {
         let is_name = v.code.chars().all(|c| c.is_alphanumeric() || c == '_');
         let whole = region.len() == body.len();
         let rust = if is_name && whole { v.code.clone() } else { self.name_in(place, &name) };
-        if taken {
+        if let Some((last, id)) = given {
+            self.vacated.insert(last);
+            self.parting.insert(id);
+        }
+        if taken || given.is_some() {
             let word = self.mut_word(&key);
             let l = Local { null: false, boxed: v.boxed, ..Local::new(&rust, Mode::Own, ty) };
             self.aliases.push((place.clone(), l));
@@ -4320,6 +4352,12 @@ fn continues(body: &[Stmt], outermost: bool) -> bool {
         }
         _ => false,
     })
+}
+
+/// The place that the statement leaves with nothing: `x = null`.
+fn nothing_for(s: &Stmt) -> Option<&Expr> {
+    let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind else { return None };
+    matches!(value.kind, ExprKind::Null).then_some(&**target)
 }
 
 /// The local that the statement makes an empty text: `sb.setLength(0)`.

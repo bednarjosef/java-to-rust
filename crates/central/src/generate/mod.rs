@@ -38,6 +38,7 @@ pub mod holders;
 pub mod ids;
 mod items;
 pub mod iterated;
+pub mod itself;
 mod known;
 mod lasting;
 pub mod lengths;
@@ -69,11 +70,12 @@ pub mod parted;
 pub mod parts;
 pub mod peeks;
 pub mod pieces;
+pub mod placed;
 pub mod plainly;
 mod present;
 
 mod queues;
-mod regexes;
+pub mod regexes;
 mod renewed;
 pub mod repeated;
 pub mod root;
@@ -90,10 +92,12 @@ pub mod steady;
 pub mod steps;
 mod streams;
 pub mod stripped;
+pub mod sure;
 pub mod syntax;
 mod tables;
 pub mod tails;
 mod text;
+mod this;
 mod threads;
 pub mod through;
 pub mod together;
@@ -113,7 +117,7 @@ pub mod which;
 pub mod whole;
 
 pub use body::frozen;
-pub use expr::{Words, mentions};
+pub use expr::{Words, mentions, with};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
@@ -314,7 +318,7 @@ pub struct Gen<'a> {
     pub failures: Arc<Failures>,
     pub errors: BTreeSet<Place>,
     /// What comparing or hashing the objects of a family is refused for.
-    refused: HashMap<(usize, &'static str), Vec<String>>,
+    refused: HashMap<(usize, &'static str), Vec<Place>>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
@@ -490,6 +494,10 @@ pub struct Gen<'a> {
     given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
+    /// The places, by where they are given nothing, whose value a name took out before.
+    vacated: HashSet<ExprId>,
+    /// The places that the statement at hand takes the value out of, and how that is written.
+    took: Vec<(Expr, String)>,
     /// The iterators that the method walks by hand.
     cursors: HashMap<String, cursors::Cursor>,
     /// What the loop that is written next is for, and the value that it was written as.
@@ -744,6 +752,8 @@ impl<'a> Gen<'a> {
             untold: HashSet::new(),
             given_up: None,
             parting: HashSet::new(),
+            vacated: HashSet::new(),
+            took: Vec::new(),
         }
     }
 
@@ -840,6 +850,14 @@ impl<'a> Gen<'a> {
         self.error_in(what, vec![self.method.clone()])
     }
 
+    /// One that is gone if the records say themselves what is equal to them.
+    pub fn error_for(&mut self, what: impl Into<String>, records: Vec<String>) {
+        let before = std::mem::take(&mut self.errors);
+        self.error(what);
+        let errors = std::mem::replace(&mut self.errors, before);
+        self.errors.extend(errors.into_iter().map(|e| Place { records: records.clone(), ..e }));
+    }
+
     /// One that is gone only when all of the methods are left open.
     pub fn error_in(&mut self, what: impl Into<String>, methods: Vec<MethodKey>) -> String {
         let place = if self.line > 0 {
@@ -849,7 +867,7 @@ impl<'a> Gen<'a> {
         };
         let what = what.into();
         let text = format!("{place}{what}");
-        self.errors.insert(Place { text, what, methods, line: self.line });
+        self.errors.insert(Place { text, what, methods, line: self.line, records: Vec::new() });
         "unreachable!()".to_string()
     }
 

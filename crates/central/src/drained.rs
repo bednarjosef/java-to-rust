@@ -133,7 +133,12 @@ impl Drain {
                 init.iter_mut().for_each(|e| self.expr(e, false));
             }
             StmtKind::Return(Some(e)) => self.expr(e, stream),
-            StmtKind::Expr(e) if matches!(e.ty, Type::Stream(_)) => self.expr(e, true),
+            // `names = names.map(..);` is for the variable, not for what it gives.
+            StmtKind::Expr(e)
+                if matches!(e.ty, Type::Stream(_)) && !matches!(e.kind, ExprKind::Assign { .. }) =>
+            {
+                self.expr(e, true)
+            }
             StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Yield(e) => self.expr(e, false),
             StmtKind::If { c, t, e } => {
                 self.expr(c, false);
