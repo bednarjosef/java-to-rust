@@ -800,6 +800,7 @@ whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
 whole-program/LanguagesPassedAlong
 whole-program/LastFew
+whole-program/LateStaticsShown
 whole-program/LentClosures
 whole-program/LentFunctions
 whole-program/LentIfThere
