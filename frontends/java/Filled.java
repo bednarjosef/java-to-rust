@@ -240,8 +240,11 @@ final class Filled extends com.sun.tools.javac.tree.TreeTranslator {
 
     @Override
     public void visitCase(JCCase c) {
+        // Each statement once: with cases in cases, twice would take twice as long for each of them.
+        c.labels = translate(c.labels);
+        c.guard = translate(c.guard);
         c.stats = apart(c.stats);
-        super.visitCase(c);
+        result = c;
     }
 
     private com.sun.tools.javac.util.List<JCStatement> apart(com.sun.tools.javac.util.List<JCStatement> stats) {

@@ -3411,7 +3411,8 @@ impl Gen<'_> {
         for (i, (a, p)) in args.iter().zip(&m.params).enumerate() {
             let to = self.f.locals[&(key.clone(), p.name.clone())];
             let at = (group.clone(), i.to_string());
-            let code = if let Some(lifted) = self.lifted(e, a, i, to, top) {
+            let changed = self.d.mutable_params.contains(&at);
+            let code = if !changed && let Some(lifted) = self.lifted(e, a, i, to, top) {
                 lifted
             } else if self.lent_param(&key, &group, i) {
                 lends = true;

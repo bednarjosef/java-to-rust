@@ -369,6 +369,11 @@ final class Library {
                 if (n.def != null) {
                     n.clazz = base(n.clazz);
                 }
+                if (simple("." + n.clazz).equals("Scanner") && !n.args.isEmpty() && n.args.head.toString().equals("System.in")) {
+                    // It reads the numbers and lines that the program is given, whoever reads bytes elsewhere.
+                    result = n;
+                    return;
+                }
                 super.visitNewClass(n);
                 if (objects && n.def == null && n.args.isEmpty() && n.clazz.toString().equals("Object")) {
                     n.clazz = qualified(tree, PREFIX + PLAIN, n.clazz.pos);

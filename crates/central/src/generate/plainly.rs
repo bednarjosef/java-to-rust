@@ -6,7 +6,7 @@
 
 use super::edits::{At, Edits, at};
 use super::shorter::only;
-use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times};
+use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, parsed, times};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
 use hashbrown::HashMap;
@@ -48,6 +48,7 @@ fn once(text: &str) -> Option<String> {
         let found = Vec::new();
         let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, whole_clones, found };
         look.visit_block(block);
+        look.last(sig, block);
         any |= !look.found.is_empty();
         for (at, new) in look.found {
             if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
@@ -200,7 +201,42 @@ fn set_of(e: &Expr) -> Option<Vec<&Expr>> {
     Some(a.elems.iter().collect())
 }
 
+/// The last name of a type without what is in it, and the first type in it.
+fn head(t: &syn::Type) -> Option<(&syn::Ident, Option<&syn::Type>)> {
+    let syn::Type::Path(p) = t else { return None };
+    let last = p.path.segments.last()?;
+    let inner = match &last.arguments {
+        syn::PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| match a {
+            syn::GenericArgument::Type(t) => Some(t),
+            _ => None,
+        }),
+        _ => None,
+    };
+    Some((&last.ident, inner))
+}
+
 impl Look<'_> {
+    /// `let all: Vec<_> = numbers.collect(); all` at the end of a function that says what it gives.
+    fn last(&mut self, sig: &syn::Signature, block: &Block) {
+        let [.., Stmt::Local(l), Stmt::Expr(e, None)] = &block.stmts[..] else { return };
+        let (Pat::Type(p), Some(init), syn::ReturnType::Type(_, ret)) = (&l.pat, &l.init, &sig.output) else {
+            return;
+        };
+        let Pat::Ident(name) = &*p.pat else { return };
+        let (value, ret) = match e {
+            Expr::Call(c) if matches!(self.at(&*c.func), "Ok" | "Some") && c.args.len() == 1 => {
+                (&c.args[0], head(ret).and_then(|h| h.1))
+            }
+            e => (e, Some(&**ret)),
+        };
+        let same = ret.and_then(head).zip(head(&p.ty)).is_some_and(|(a, b)| a.0 == b.0);
+        if same && is_name(value, &name.ident.to_string()) && init.diverge.is_none() && l.attrs.is_empty() {
+            let (all, place) = (at(l).start..at(e).end, at(value));
+            let (before, after) = (&self.text[at(e).start..place.start], &self.text[place.end..all.end]);
+            self.found.push((all, format!("{before}{}{after}", self.at(&*init.expr))));
+        }
+    }
+
     fn at(&self, e: &(impl syn::spanned::Spanned + 'static)) -> &str {
         &self.text[at(e)]
     }
@@ -1062,6 +1098,17 @@ mod tests {
             plainly(&format!("fn f(x: i32, y: i32, s: bool, k: &str, d: f64) {{\n{text}\n}}\n")),
             None
         );
+    }
+
+    #[test]
+    fn what_a_function_ends_with() {
+        let text = "fn f(n: &[i32]) -> Vec<i32> {\nlet all: Vec<_> = n.iter().copied().collect();\nall\n}\n\
+                    fn g(n: &[i32]) -> Result<Vec<i32>, String> {\nlet all: Vec<_> = n.to_vec();\nOk(all)\n}\n\
+                    fn h(n: &[i32]) -> usize {\nlet all: HashSet<_> = n.iter().collect();\nall.len()\n}\n";
+        let new = plainly(text).unwrap();
+        assert!(new.contains("{\nn.iter().copied().collect()\n}"), "{new}");
+        assert!(new.contains("{\nOk(n.to_vec())\n}"), "{new}");
+        assert!(new.contains("all.len()"), "{new}");
     }
 
     #[test]
