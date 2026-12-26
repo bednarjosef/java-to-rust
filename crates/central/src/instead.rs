@@ -37,6 +37,8 @@ struct Kept {
 pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
     let mut kept = candidates(p);
     kept.retain(|_, k| is_whole_early(p, k));
+    let own = made_for(p, &kept);
+    kept.retain(|_, k| !own.contains(&k.asked));
     let given = given(p, f, &mut kept);
     kept.retain(|k, _| given.values().any(|g| g.field == *k));
     if kept.is_empty() {
@@ -176,6 +178,68 @@ fn is_whole_early(p: &Closed, k: &Kept) -> bool {
         fine &= all == plain;
     }
     fine
+}
+
+/// Of the fields that are asked for, those that hold an object which changes and was made for the one
+/// that has the field: `new Doubled(new Digits(text))`. Kept by itself, it would have two holders.
+fn made_for(p: &Closed, kept: &BTreeMap<Place, Kept>) -> HashSet<Place> {
+    let mut asked: HashSet<Place> = kept
+        .values()
+        .filter(|k| matches!(&k.ty, Type::Class(c, _) if p.classes[c].kind != ClassKind::Enum))
+        .map(|k| k.asked.clone())
+        .collect();
+    if asked.is_empty() {
+        return asked;
+    }
+    let mut changed: HashSet<&str> = HashSet::new();
+    let mut own: HashSet<Place> = HashSet::new();
+    let mut from: HashMap<(MethodKey, usize), Place> = HashMap::new();
+    for (key, m) in &p.methods {
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                let target = match &e.kind {
+                    ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => target,
+                    _ => return,
+                };
+                let ExprKind::Field { obj, class, .. } = &target.kind else { return };
+                if m.kind != MethodKind::Ctor || !matches!(obj.kind, ExprKind::This) {
+                    changed.insert(class);
+                    return;
+                }
+                let Some(place) = field_of(target).map(|(_, place)| place).filter(|x| asked.contains(x))
+                else {
+                    return;
+                };
+                let ExprKind::Assign { value, .. } = &e.kind else { return };
+                match &unwrapped(value).kind {
+                    ExprKind::New { .. } => _ = own.insert(place),
+                    ExprKind::Local(n) => {
+                        let i = m.params.iter().position(|q| q.name == *n);
+                        from.extend(i.map(|i| ((key.clone(), i), place)));
+                    }
+                    _ => {}
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    crate::dissolve::each_expr(p, &mut |e| {
+        if let (ExprKind::New { ctor, args }, Type::Class(c, _)) = (&e.kind, &e.ty) {
+            let key = (c.clone(), ctor.clone());
+            for (i, _) in
+                args.iter().enumerate().filter(|(_, a)| matches!(unwrapped(a).kind, ExprKind::New { .. }))
+            {
+                own.extend(from.get(&(key.clone(), i)).cloned());
+            }
+        }
+    });
+    let changes = |ty: &Type| match ty {
+        Type::Class(c, _) => changed.iter().any(|x| x == c || p.extends(x, c) || p.extends(c, x)),
+        _ => false,
+    };
+    asked.retain(|place| own.contains(place) && kept.values().any(|k| k.asked == *place && changes(&k.ty)));
+    asked
 }
 
 /// A parameter of a constructor that gets the object for a field.
