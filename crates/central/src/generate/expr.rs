@@ -3090,7 +3090,7 @@ impl Gen<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn call(
+    pub fn call(
         &mut self,
         e: &Expr,
         class: &str,
@@ -3758,15 +3758,20 @@ impl Gen<'_> {
             self.panics = true;
             return n;
         }
-        let code = self.prim(size).0;
+        let mut code = self.prim(size).0;
         let told = self.is_told(&class) && crate::infer::pure(size);
+        // A part of it can fail itself, and not within the text of this failure.
+        let failing = told && code.contains('?') && !matches!(fate, Fate::Bare);
+        let name = self.free_name("size");
+        let whole = failing.then(|| std::mem::replace(&mut code, name.clone()));
         let message = match (told, &size.kind) {
             (true, ExprKind::Int(n)) => format!("\"{n}\""),
             (true, _) => format!("({code}).to_string()"),
             _ => "\"a negative size\"".to_string(),
         };
         let size = format!("usize::try_from({code}).ok()");
-        self.or_failure(size, fate, &class, Some(message))
+        let out = self.or_failure(size, fate, &class, Some(message));
+        whole.map_or(out.clone(), |whole| format!("{{ let {name} = {whole}; {out} }}"))
     }
 
     /// `id`: of the whole array.

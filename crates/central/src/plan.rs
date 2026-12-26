@@ -104,6 +104,8 @@ pub enum Repair {
     Wrap(ExprId),
     /// The function values of this kind change what they capture: they are `FnMut`.
     Changing(u32),
+    /// The functions of this kind change what they are given in this place.
+    Changes(u32, usize),
     /// Nothing to fall back to: the text between two of these marks is what these methods became.
     Here(Vec<MethodKey>),
 }

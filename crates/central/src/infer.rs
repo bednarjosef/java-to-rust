@@ -957,7 +957,7 @@ impl Infer<'_> {
                 }
                 ends && otherwise && !e.is_empty()
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop { cond, update, body, after, .. } => {
                 let names: Vec<String> = self.known.iter().cloned().collect();
                 for n in names {
                     let one = Stmt { line: 0, kind: s.kind.clone() };
@@ -968,7 +968,9 @@ impl Infer<'_> {
                 let mut inside = Vec::new();
                 if let Some(c) = cond {
                     self.expr(c);
-                    inside = narrows(c, true);
+                    if !after {
+                        inside = narrows(c, true);
+                    }
                 }
                 self.scope(body, &inside);
                 // The steps run where the test held and the body has not changed what it showed.

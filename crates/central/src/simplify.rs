@@ -235,13 +235,15 @@ impl Casts<'_> {
                         after = yes;
                     }
                 }
-                StmtKind::Loop { cond, update, body, .. } => {
+                StmtKind::Loop { cond, update, body, after, .. } => {
                     self.forget(body);
                     self.forget(update);
                     let mut yes = Vec::new();
                     if let Some(c) = cond {
                         self.expr(c, false);
-                        yes = proves(self.p, c, true);
+                        if !*after {
+                            yes = proves(self.p, c, true);
+                        }
                     }
                     self.under(yes, |s| s.stmts(body));
                     self.stmts(update);

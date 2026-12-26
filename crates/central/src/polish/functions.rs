@@ -4,7 +4,7 @@
 
 use super::{Change, Part, Texts, tried};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use syn::parse::Parser;
@@ -67,8 +67,13 @@ fn generic(main: &str) -> Vec<(String, Vec<Part>)> {
             change.extend(t.word.map(|at| (true, at, at, "mut ".to_string())));
             for args in calls {
                 let Some(syn::Expr::Reference(r)) = args.get(t.which) else { continue };
-                let syn::Expr::Closure(c) = &*r.expr else { continue };
                 let start = r.span().byte_range().start;
+                if let syn::Expr::Path(p) = &*r.expr
+                    && p.path.get_ident().is_some_and(|name| heads.free.contains(&name.to_string()))
+                {
+                    change.push((true, start, p.span().byte_range().start, String::new()));
+                }
+                let syn::Expr::Closure(c) = &*r.expr else { continue };
                 change.push((true, start, c.span().byte_range().start, String::new()));
                 for input in &c.inputs {
                     let syn::Pat::Type(p) = input else { continue };
@@ -88,6 +93,8 @@ fn generic(main: &str) -> Vec<(String, Vec<Part>)> {
 struct Heads {
     found: HashMap<String, Vec<Taken>>,
     times: HashMap<String, usize>,
+    /// Those that are no methods.
+    free: HashSet<String>,
 }
 
 impl Heads {
@@ -121,6 +128,7 @@ impl Heads {
 
 impl<'a> Visit<'a> for Heads {
     fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
+        self.free.insert(f.sig.ident.to_string());
         self.function(&f.sig, Some(&f.block));
         visit::visit_item_fn(self, f);
     }
@@ -215,6 +223,16 @@ mod tests {
                 fn main() {\n    println!(\"{}\", twice(&|x: i32| x + 1, 3));\n    twice(&add, 1);\n}\n"),
             "fn twice(f: impl Fn(i32) -> i32, n: i32) -> i32 {\n    f(f(n))\n}\n\
              fn main() {\n    println!(\"{}\", twice(|x| x + 1, 3));\n    twice(&add, 1);\n}\n"
+        );
+    }
+
+    #[test]
+    fn one_that_gets_a_function_by_its_name() {
+        assert_eq!(
+            of("fn twice(f: &dyn Fn(i32) -> i32) -> i32 {\n    f(f(1))\n}\n\
+                fn add(n: i32) -> i32 {\n    n + 1\n}\nfn main() {\n    twice(&add);\n}\n"),
+            "fn twice(f: impl Fn(i32) -> i32) -> i32 {\n    f(f(1))\n}\n\
+             fn add(n: i32) -> i32 {\n    n + 1\n}\nfn main() {\n    twice(add);\n}\n"
         );
     }
 

@@ -1164,6 +1164,24 @@ impl<'a> Specializer<'a> {
             }
             // `type.cast(x)` is tested, whatever the type variable stands for.
             ExprKind::Op(name, args) if name == "class.cast" => ExprKind::Cast(b(self, &args[0])),
+            // A plain value looks at the other one at once.
+            ExprKind::Op(name, args) if name == "compare" && args.len() == 2 => {
+                let mut args = self.exprs(args, subst, class);
+                let plain = match &args[0].ty {
+                    Type::Str | Type::Boxed(_) => true,
+                    Type::Class(c, _) => {
+                        self.source.get(c.as_str()).is_some_and(|c| c.kind == ClassKind::Enum)
+                    }
+                    _ => false,
+                };
+                if plain {
+                    self.out.needed.insert(args[1].id);
+                    if matches!(args[1].kind, ExprKind::Null) {
+                        args[1].ty = args[0].ty.clone();
+                    }
+                }
+                ExprKind::Op(name.clone(), args)
+            }
             ExprKind::Op(name, args) => ExprKind::Op(name.clone(), self.exprs(args, subst, class)),
             ExprKind::Concat(args) => ExprKind::Concat(self.exprs(args, subst, class)),
             ExprKind::NewArray(args) => ExprKind::NewArray(self.exprs(args, subst, class)),

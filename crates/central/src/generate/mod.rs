@@ -17,6 +17,7 @@ mod exceptions;
 mod expr;
 pub mod first;
 pub mod flat;
+pub mod function_names;
 mod given;
 pub mod guards;
 pub mod hashes;
@@ -1079,10 +1080,16 @@ impl<'a> Gen<'a> {
         self.d.has(&Repair::Changing(self.f.root(t.node)))
     }
 
+    /// Whether functions of the type change what they are given in that place.
+    pub fn changes_given(&self, t: Ty, place: usize) -> bool {
+        self.d.has(&Repair::Changes(self.f.root(t.node), place))
+    }
+
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
-        let params: Vec<String> = params.iter().map(|p| self.param_ty(*p, false)).collect();
+        let params: Vec<String> =
+            params.iter().enumerate().map(|(i, p)| self.param_ty(*p, self.changes_given(t, i))).collect();
         let nothing = *self.f.shape(*ret) == Shape::Void;
         let ret = if nothing { "()".to_string() } else { self.ty(*ret) };
         let ret = if self.function_fails(self.f.root(t.node)) {

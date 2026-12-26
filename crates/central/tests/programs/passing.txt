@@ -90,6 +90,7 @@ features/ClosureDefaultMethods
 features/ClosureForms
 features/CodePointReader
 features/ComparableImpl
+features/CompareToNull
 features/ComparedWithItself
 features/CompoundAssignIndexedByLength
 features/CompoundAssignmentsThatThrow
@@ -234,6 +235,7 @@ features/IncrementsInExpressions
 features/IndexReadingItsArray
 features/IndexedIncrementReadsArray
 features/Inheritance
+features/InheritedFieldUpdates
 features/InheritedInnerGoals
 features/InheritedNullableFields
 features/InheritedText
@@ -359,8 +361,6 @@ features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnEqualsByHand
 features/OwnedTypeArguments
-features/ParseNullStrings
-features/Parsing
 features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments
@@ -455,6 +455,7 @@ features/ThreeLevelConstructors
 features/ThrowAndCatch
 features/ThrowMaybeNull
 features/ThrowingConstructorChains
+features/ThrowingConstructors
 features/ThrowingConstructorsCaught
 features/ThrowingConstructorsRegistered
 features/ThrowingInitializersInSubclasses
@@ -531,6 +532,7 @@ whole-program/BuiltFromAnother
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastOfABoxToItsOwnType
+whole-program/CastsOfValuesKnownToPass
 whole-program/CatchAllsAcrossCrates
 whole-program/CausesAndMessages
 whole-program/ChainsInTables
@@ -555,6 +557,7 @@ whole-program/CountedLoopRounds
 whole-program/CovariantStringJoiner
 whole-program/DefaultMethodReceivers
 whole-program/DoWhileConditionAfterNarrowing
+whole-program/DoWhileNarrowedCondition
 whole-program/ElementStoreDereferences
 whole-program/ElevatorBank
 whole-program/EmptyForAll
@@ -593,6 +596,7 @@ whole-program/FunctionsOfFields
 whole-program/FunctionsOfItsOwn
 whole-program/FunctionsOfKinds
 whole-program/FunctionsThatChange
+whole-program/FunctionsThatChangeWhatTheyGet
 whole-program/FunctionsThatFail
 whole-program/GenericRecordPatterns
 whole-program/GivenBackOrMissing
@@ -644,6 +648,7 @@ whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
 whole-program/LoopsOverWhatChanges
+whole-program/LoopsThatTestAfterwards
 whole-program/LruOfNodes
 whole-program/MachineCellsAndLife
 whole-program/MadeEntries
@@ -676,6 +681,7 @@ whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAmong
 whole-program/NumbersAndLetters
 whole-program/ObjectMethodsOfBoxes
+whole-program/ObjectRowsInTry
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
@@ -755,6 +761,7 @@ whole-program/SmallLibraryMethods
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies
+whole-program/SortedSubMaps
 whole-program/SoughtBySame
 whole-program/SplitParts
 whole-program/Spreadsheet

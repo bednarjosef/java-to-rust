@@ -156,7 +156,7 @@ impl Gen<'_> {
 
     /// The text `e` as `&str`.
     pub fn text_of(&mut self, e: &Expr) -> String {
-        if matches!(e.kind, ExprKind::Null) {
+        if matches!(e.kind, ExprKind::Null) && (e.ty == Type::Null || !self.p.needed.contains(&e.id)) {
             self.panics = true;
             return "None::<&str>.unwrap()".to_string();
         }
@@ -306,7 +306,8 @@ impl Gen<'_> {
         // What is written cannot be lent from the text it is written to.
         if pieces.iter().any(|p| matches!(p, Piece::Code(c, _) if conflicts(&place_, c))) {
             let code = self.code_of("format!", "", &pieces);
-            if last.is_some() || parts.iter().any(|p| self.writes_this(p)) {
+            // The text in a list is found before what it gets is worked out.
+            if last.is_some() || place_.contains('[') || parts.iter().any(|p| self.writes_this(p)) {
                 let name = self.free_name("more");
                 return format!("{{ let {name} = {code}; {place_}.push_str(&{name}); }}");
             }
@@ -1477,9 +1478,12 @@ impl Gen<'_> {
     pub fn called(&mut self, callee: String, ty: Ty, args: &[Val]) -> Val {
         let types = self.f.node(ty).args.clone();
         let mut list = Vec::new();
-        for (a, t) in args.iter().zip(&types) {
+        for (i, (a, t)) in args.iter().zip(&types).enumerate() {
             let null = self.f.null(*t);
-            list.push(self.adapt_ref(a, null));
+            list.push(match self.changes_given(ty, i) {
+                true => self.adapt_mut(a.clone(), null),
+                false => self.adapt_ref(a, null),
+            });
         }
         let node = self.f.root(ty.node);
         if let Some(level) = self.world_of_functions(node) {
@@ -1610,12 +1614,21 @@ impl Gen<'_> {
             }
         }
         let mut names = Vec::new();
-        for (p, t) in params.iter().zip(&types) {
+        for (i, (p, t)) in params.iter().zip(&types).enumerate() {
             let copy = self.is_copy(*t);
             let null = self.f.null(*t);
+            let mut changes = self.changes_given(ty, i);
+            // Only the program itself calls it, and so knows what it lends.
+            if !copy && !changes && self.f.called.contains(&node) {
+                changes = self.d.exclusive_locals.contains(&(self.method.clone(), p.name.clone()));
+                if changes {
+                    self.d.repair(Repair::Changes(node, i));
+                }
+            }
             let mode = if copy { Mode::Own } else { Mode::Ref };
+            let mode = if changes { Mode::Mut } else { mode };
             let rust = self.declare(&p.name, Local { null, declared: true, ..Local::new("", mode, *t) });
-            let kind = self.param_ty(*t, false);
+            let kind = self.param_ty(*t, changes);
             let used = super::body::uses(body, &p.name);
             // What a function takes is known where it goes, if that is a call or a plain function.
             let kind = if given || self.f.is_pointer(ty) { String::new() } else { format!(": {kind}") };
@@ -1653,7 +1666,9 @@ impl Gen<'_> {
                 let tail = if nothing { super::body::Tail::None } else { super::body::Tail::Return };
                 let code = self.block(body, &tail);
                 match super::given::unmarked(&code).strip_suffix(";\n") {
-                    Some(one) if !one.contains('\n') && gives_nothing(one) => one.to_string(),
+                    Some(one) if !one.contains('\n') && (gives_nothing(one) || is_call(body, one)) => {
+                        one.to_string()
+                    }
                     _ => format!("{{\n{code}}}"),
                 }
             }
@@ -2302,7 +2317,7 @@ impl Gen<'_> {
         match self.seen(&self.failure_of(name)) {
             Some(class) => {
                 let text = self.text_of(from);
-                let shown = text.strip_prefix('&').unwrap_or(&text).to_string();
+                let shown = text.strip_prefix('&').filter(|t| !t.ends_with(']')).unwrap_or(&text).to_string();
                 // What a call gives is asked for once, for the number and for the message.
                 let mut calls = shown.contains('?');
                 let twice = |e: &Expr| matches!(e.kind, ExprKind::Call { .. } | ExprKind::Concat(_));
@@ -4015,14 +4030,14 @@ impl Gen<'_> {
                 let v = self.container(&args[0], false);
                 let elem = self.f.arg(v.ty, 0);
                 let copy = self.is_copy(elem);
-                let it = Val {
-                    code: if copy { "*it" } else { "it" }.to_string(),
-                    prec: if copy { UNARY } else { ATOM },
-                    mode: if copy { Mode::Own } else { Mode::Ref },
-                    ty: elem,
-                    null: self.f.null(elem),
-                    boxed: false,
+                let (code, prec, mode) = match copy {
+                    true => ("*it", UNARY, Mode::Own),
+                    // A row that is there or not is a place, and what is in it can be lent.
+                    false if self.f.null(elem) => ("it", ATOM, Mode::Place),
+                    false => ("it", ATOM, Mode::Ref),
                 };
+                let null = self.f.null(elem);
+                let it = Val { code: code.to_string(), prec, mode, ty: elem, null, boxed: false };
                 let range = name == "list.binary_search_range";
                 let key = self.val(&args[if range { 3 } else { 1 }], false);
                 let test = match args.get(2).filter(|_| !range) {
@@ -4871,13 +4886,24 @@ impl Gen<'_> {
                 }
             };
         }
-        let k = self.look(k, key);
+        let k = self.end_key(k, key);
         let kind = if self.is_text(key) { "::<str, _>" } else { "" };
         match which {
             "floor" => format!("{kind}((Bound::Unbounded, Bound::Included({k})))"),
             "ceiling" | "tail" => format!("{kind}((Bound::Included({k}), Bound::Unbounded))"),
             "lower" | "head" => format!("{kind}((Bound::Unbounded, Bound::Excluded({k})))"),
             _ => format!("{kind}((Bound::Excluded({k}), Bound::Unbounded))"),
+        }
+    }
+
+    /// A key that a range starts or ends with, which has to be a `&str` where the keys are texts.
+    fn end_key(&mut self, k: &Expr, key: Ty) -> String {
+        let code = self.look(k, key);
+        match code.strip_prefix('&') {
+            Some(text) if self.is_text(key) && !self.f.null(key) && is_name(text) => {
+                format!("{text}.as_str()")
+            }
+            _ => code,
         }
     }
 
@@ -4899,7 +4925,7 @@ impl Gen<'_> {
                 let (a, b) = if self.is_copy(key) && *self.f.shape(key) != Shape::Str {
                     (self.prim(from).0, self.prim(to).0)
                 } else {
-                    (self.look(from, key), self.look(to, key))
+                    (self.end_key(from, key), self.end_key(to, key))
                 };
                 let kind = if self.is_text(key) { "::<str, _>" } else { "" };
                 let end = |with: bool| if with { "Included" } else { "Excluded" };
@@ -5037,6 +5063,14 @@ impl Gen<'_> {
                 self.own_val(code, prec, ty)
             }
             "compare" => {
+                if matches!(args[1].kind, ExprKind::Null) && !self.p.needed.contains(&args[1].id) {
+                    let class = self.failure_class("Null");
+                    let own = matches!(self.f.shape(self.f.of(&args[0])), Shape::Class(c)
+                        if self.family(c).form != Form::Constants);
+                    if !own && self.fate(&class, true) != Fate::End {
+                        self.error("a comparison with null that is caught, of values of any kind");
+                    }
+                }
                 if let Shape::Class(c) = self.f.shape(self.f.of(&args[0]))
                     && self.family(c).form == Form::Constants
                 {
@@ -5064,22 +5098,7 @@ impl Gen<'_> {
                         )
                         .is_some()
                 {
-                    let a = self.val(&args[0], false);
-                    let (a, b) = (self.solid(a, false), self.val(&args[1], false));
-                    let owner =
-                        self.p.implementation(&self.family(&c).members[0], "compareTo/1").expect("checked");
-                    let key = (owner, "compareTo/1".to_string());
-                    self.want(Wanted::Method(key.clone()));
-                    let name = self.method_name(&key);
-                    let level = self.world_of(&key);
-                    let b = self.adapt_ref(&b, false);
-                    let world = if level > 0 {
-                        self.world(level);
-                        ", world"
-                    } else {
-                        ""
-                    };
-                    return out!("{}.{name}({b}{world})", tight(&a.code, a.prec, ATOM));
+                    return self.call(e, &c, "compareTo/1", Some(&args[0]), &args[1..], false, false, false);
                 }
                 let (a, b) = self.both(&args[0], &args[1]);
                 let v = self.compare_vals(a, b);
@@ -5754,6 +5773,14 @@ impl Gen<'_> {
                     let radix = self.radix(&args[1]);
                     format!("{kind}::from_str_radix({}, {radix})", self.text_of(&args[0]))
                 } else if name == "float.parse" {
+                    // `1d` and `0x1p3` are numbers in Java.
+                    if let ExprKind::Str(text) = &args[0].kind
+                        && let number = text.trim().to_ascii_lowercase()
+                        && (number.starts_with("0x") || number.parse::<f64>().is_err())
+                        && number.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                    {
+                        self.error("a number written in a way that Rust does not read");
+                    }
                     format!("{s}.trim().parse::<{kind}>()")
                 } else {
                     format!("{s}.parse::<{kind}>()")
@@ -6222,7 +6249,12 @@ impl Gen<'_> {
             }
             // ---- functions
             "call" => {
-                let mut vals: Vec<Val> = args[1..].iter().map(|a| self.val(a, false)).collect();
+                let to = self.f.of(&args[0]);
+                let mut vals: Vec<Val> = Vec::new();
+                for (i, a) in args[1..].iter().enumerate() {
+                    let changes = self.changes_given(to, i);
+                    vals.push(self.val(a, changes));
+                }
                 if let ExprKind::Op(made, _) = &args[0].kind
                     && (made.starts_with("fn.") || made.starts_with("cmp."))
                 {
@@ -6886,6 +6918,15 @@ fn in_block(lets: &str, v: Val) -> Val {
         return v;
     }
     Val { code: format!("{{\n{lets}{}\n}}", v.code), prec: BLOCK, ..v }
+}
+
+/// Whether the body is a call of a method of the program that gives nothing, and the code is no more.
+fn is_call(body: &[Stmt], code: &str) -> bool {
+    let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Call { .. }, ty: Type::Void, .. }), .. }] = body
+    else {
+        return false;
+    };
+    matches!(syn::parse_str::<syn::Expr>(code), Ok(syn::Expr::Call(_) | syn::Expr::MethodCall(_)))
 }
 
 /// Whether the expression is one that is only there for what it does: `println!(..)`, `n += 1` or

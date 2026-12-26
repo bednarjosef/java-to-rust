@@ -1928,6 +1928,10 @@ impl Gen<'_> {
             }
             self.leave(test.1);
         }
+        if t.is_empty() && !e.is_empty() && matches!(tail, Tail::None | Tail::Next) {
+            let test = self.negated(c).0;
+            return (format!("if {} {{\n{}}}", headed(&test), self.block(e, tail)), 0);
+        }
         let outer = std::mem::take(&mut self.pre);
         let test = self.condition(c, Then::Body(t));
         let a = self.block(t, tail);
@@ -2027,12 +2031,21 @@ impl Gen<'_> {
         } else if after {
             let cond = cond.expect("an endless loop has none");
             // The condition can use what the body declares only by Rust's rules, not by the program's.
-            let steps = continues(body, true);
-            let marker =
-                if steps { vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }] } else { Vec::new() };
-            let (name, code) = self.looped(label, &[cond], body, &marker);
-            let test = self.negated(cond).0;
-            format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
+            if continues(body, true) {
+                let marker = vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }];
+                let (name, code) = self.looped(label, &[cond], body, &marker);
+                let test = self.negated(cond).0;
+                format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
+            } else {
+                // What the body has found out holds for the condition as well.
+                let line = cond.line;
+                let leave = Stmt { line, kind: StmtKind::Break(None) };
+                let test = StmtKind::If { c: cond.clone(), t: Vec::new(), e: vec![leave] };
+                let mut whole = body.to_vec();
+                whole.push(Stmt { line, kind: test });
+                let (name, code) = self.looped(label, &[], &whole, &[]);
+                format!("{name}loop {{\n{code}}}")
+            }
         } else {
             let cond = cond.expect("an endless loop has none");
             if let Some(code) = self.drain(label, cond, update, body) {

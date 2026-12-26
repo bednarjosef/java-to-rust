@@ -9,8 +9,9 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, changed, direct, first, flat, guards, hashes, holders, lookups, maker,
-    methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, changed, direct, first, flat, function_names, guards, hashes, holders,
+    lookups, maker, methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded,
+    usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -266,6 +267,7 @@ pub fn settle(
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
     let changed: Step = &|main, support| Some((changed::changed(main)?, support));
+    let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
     let steps = [
         certain,
         made,
@@ -282,6 +284,7 @@ pub fn settle(
         shorter,
         tails,
         lookups,
+        names,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);
@@ -1460,7 +1463,7 @@ fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
         Repair::Lend(..) | Repair::Unnamed(..) => 1,
-        Repair::Clone(_) | Repair::Changing(_) => 1,
+        Repair::Clone(_) | Repair::Changing(_) | Repair::Changes(..) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
