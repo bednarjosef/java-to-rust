@@ -365,15 +365,6 @@ impl Gen<'_> {
 
     fn equal(&mut self, a: &Expr, b: &Expr, not: bool) -> (String, u8) {
         // Nothing is lost when neither is worked out.
-        fn calm(e: &Expr) -> bool {
-            match &e.kind {
-                ExprKind::Items(items) => items.iter().all(calm),
-                ExprKind::Op(op, items) if matches!(op.as_str(), "list.of" | "set.of" | "array.to_list") => {
-                    items.iter().all(calm)
-                }
-                _ => crate::infer::pure(e),
-            }
-        }
         if self.unlike(a, b) {
             let code: String =
                 [a, b].into_iter().filter(|e| !calm(e)).map(|e| self.val(e, false).code + "; ").collect();
@@ -639,6 +630,9 @@ impl Gen<'_> {
     /// Two operands that `==` compares as the program's `equals` does.
     fn equal_operands(&mut self, a: &Expr, b: &Expr, arrays: bool) -> (String, String) {
         let (s, t) = (self.f.of(a), self.f.of(b));
+        if let Some(operands) = self.queue_and_list(a, b) {
+            return operands;
+        }
         let apart = |g: &Self, t: Ty| g.contents_apart(t) || arrays && g.pooled_node(t);
         if apart(self, s) || apart(self, t) {
             self.need_contents(s, "PartialEq", 0);
@@ -657,6 +651,32 @@ impl Gen<'_> {
         let (x, y) = self.equal_vals(x, y);
         // Java looks for the first one after it has the second one.
         if missing && place(a) && !crate::infer::pure(b) { (y, x) } else { (x, y) }
+    }
+
+    /// `VecDeque` knows how to compare itself with a `Vec`, an array or a slice; none of these does.
+    fn queue_and_list(&mut self, a: &Expr, b: &Expr) -> Option<(String, String)> {
+        let of = |e: &Expr| self.f.of(e);
+        let (s, t) = (of(a), of(b));
+        let queue = |t: Ty| *self.f.shape(t) == Shape::Deque;
+        let lists = [s, t].iter().filter(|t| *self.f.shape(**t) == Shape::List).count();
+        let whole = [s, t].iter().all(|t| !self.f.null(*t) && !self.pooled_node(*t));
+        if lists != 1 || !(queue(s) || queue(t)) || !whole || queue(t) && !(calm(a) || calm(b)) {
+            return None;
+        }
+        let (queue, list) = if queue(s) { (a, b) } else { (b, a) };
+        self.need_eq(s);
+        let (x, y) = (self.val(queue, false), self.val(list, false));
+        let by_value = |v: &Val| matches!(v.mode, Mode::Place | Mode::Own) && !v.boxed;
+        let bare = |g: &mut Self, v: &Val| match by_value(v) {
+            true => tight(&v.code, v.prec, 51),
+            false => format!("*{}", g.adapt_ref(v, false)),
+        };
+        let left = bare(self, &x);
+        let right = if by_value(&y) || self.lends_vec(&y) { bare(self, &y) } else { y.code };
+        // `queue == [3, 2]`: an array will do.
+        let items = right.strip_prefix("vec!").filter(|items| *items != "[]" && !items.contains(';'));
+        let right = items.map(str::to_string).unwrap_or(right);
+        Some((left, right))
     }
 
     /// Whether no two functions that the program writes for places of the type do the same: rustc can
@@ -7607,4 +7627,15 @@ fn looked_for(e: &Expr, name: &str, args: &[Expr]) -> Vec<String> {
         Some(_) => {}
     }
     out
+}
+
+/// Whether nothing is lost where the value is not worked out, or later than something else.
+fn calm(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Items(items) => items.iter().all(calm),
+        ExprKind::Op(op, items) if matches!(op.as_str(), "list.of" | "set.of" | "array.to_list") => {
+            items.iter().all(calm)
+        }
+        _ => crate::infer::pure(e),
+    }
 }

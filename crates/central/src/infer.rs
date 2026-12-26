@@ -2858,6 +2858,8 @@ impl Infer<'_> {
                 let (a, b) = (self.f.shape(t[0]).clone(), self.f.shape(t[1]).clone());
                 if a == Shape::Unknown || b == Shape::Unknown || a == b {
                     self.alike(t[0], t[1]);
+                } else if matches!((a, b), (Shape::List, Shape::Deque) | (Shape::Deque, Shape::List)) {
+                    self.alike(self.f.arg(t[0], 0), self.f.arg(t[1], 0));
                 }
                 out(self)
             }
