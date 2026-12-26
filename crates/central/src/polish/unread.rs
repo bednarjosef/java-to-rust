@@ -4,10 +4,10 @@
 use super::leftover::quiet;
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::syntax::{arguments, times_alone, type_name};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, Item, Member, Pat};
 
 /// A struct, and the field of it.

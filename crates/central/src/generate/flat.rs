@@ -4,9 +4,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, first_in, is_assignment, names_in, parsed, renamed, still};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, Stmt};
 
 const ROUNDS: usize = 40;

@@ -12,10 +12,10 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
-    holders, iterated, locks, looked, lookups, maker, maybe, methods, named, one_name, otherwise, outright,
-    parted, peeks, plainly, root, shorter, stacks, steady, stripped, syntax, tails, twins, unfolded,
-    unlocked, usual, whole,
+    added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
+    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
+    methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated, root, shorter,
+    spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -244,6 +244,8 @@ pub fn settle(
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
+    let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
+    let main = oracle.but_refused((main, support.clone()), repeated)?.0;
     let main = oracle.outright(main, &support)?;
     passed_step("names for what is there");
     let main = oracle.where_fine(main, &support, &iterated::iterated)?;
@@ -258,10 +260,13 @@ pub fn settle(
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
     let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
+    let gathered: Step = &|main, support| Some((gathered::gathered(main)?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
     let flat: Step = &|main, support| Some((flat::flat(main)?, support));
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let otherwise: Step = &|main, support| Some((otherwise::otherwise(main)?, support));
+    let attempted: Step = &|main, support| Some((attempted::attempted(main)?, support));
+    let caught: Step = &|main, support| Some((caught::caught(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
@@ -271,15 +276,18 @@ pub fn settle(
     let released: Step = &|main, support| Some((locks::released(main)?, support));
     let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
     let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
+    let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let added: Step = &|main, support| Some((added::added(main)?, support));
+    let spared: Step = &|main, support| Some((spared::spared(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
     let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let cloned: Step = &|main, support| Some((fields::cloned(main)?, support));
     let steps = [
+        spared,
         added,
         certain,
         peeks,
@@ -295,15 +303,20 @@ pub fn settle(
         cases,
         changed,
         flat,
+        gathered,
         direct,
+        attempted,
+        caught,
         otherwise,
         shorter,
         tails,
         lookups,
         looked,
         stripped,
+        repeated,
         plain,
         maybe,
+        pieces,
         names,
         fields,
         maybe,

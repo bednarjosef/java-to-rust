@@ -3,9 +3,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, first_in, goes_first, parsed, still, times, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// How many values nobody tells apart by their order.

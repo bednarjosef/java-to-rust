@@ -3,9 +3,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, bare, goes_first, is_name, names_in, parsed, still, times};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, Local, Pat, Stmt};
 
 pub fn peeks(text: &str) -> Option<String> {

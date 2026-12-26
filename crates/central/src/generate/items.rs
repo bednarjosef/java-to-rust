@@ -594,7 +594,7 @@ impl Gen<'_> {
         let m = &self.p.methods[key];
         let mut body = self.body_text(m.body.as_deref().unwrap_or_default());
         for p in &params {
-            if mentions(&body, &p.name) {
+            if super::syntax::asks(&body, &p.name) {
                 body = if p.ty.starts_with('&') {
                     super::arguments::arguments(&body, &p.name, p.word)
                 } else {

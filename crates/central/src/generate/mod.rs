@@ -5,10 +5,12 @@ pub mod added;
 pub mod alike;
 mod arguments;
 pub mod arms;
+pub mod attempted;
 mod bindings;
 mod body;
 mod by_equals;
 pub mod cases;
+pub mod caught;
 pub mod certain;
 mod chains;
 pub mod changed;
@@ -23,6 +25,7 @@ pub mod fields;
 pub mod first;
 pub mod flat;
 pub mod function_names;
+pub mod gathered;
 mod given;
 pub mod guards;
 pub mod hashes;
@@ -57,18 +60,21 @@ pub mod outright;
 pub mod parted;
 pub mod parts;
 pub mod peeks;
+pub mod pieces;
 pub mod plainly;
 mod present;
 
 mod queues;
 mod regexes;
 mod renewed;
+pub mod repeated;
 pub mod root;
 mod scopes;
 pub mod shorter;
 mod shown;
 mod signed;
 mod signs;
+pub mod spared;
 pub mod stacks;
 pub mod steady;
 pub mod steps;
@@ -467,6 +473,8 @@ pub struct Gen<'a> {
     cursors: HashMap<String, cursors::Cursor>,
     /// What the loop that is written next is for, and the value that it was written as.
     goal: Option<chains::Goal>,
+    /// The loop that is written next is of use only as such a value.
+    asking: bool,
     worth: Option<chains::Worth>,
     /// The value of a local that gets its name from the test for whether there is one.
     offered: Option<(String, Val)>,
@@ -706,6 +714,7 @@ impl<'a> Gen<'a> {
             parts: Vec::new(),
             cursors: HashMap::new(),
             goal: None,
+            asking: false,
             worth: None,
             offered: None,
             emptied: Vec::new(),

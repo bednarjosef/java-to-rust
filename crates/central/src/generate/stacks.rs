@@ -3,9 +3,9 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_fields, all_functions, arguments, bare, is_name, parsed, times, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// What a queue's method is for a stack, if it is about the front or about all of it.

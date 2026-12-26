@@ -3,6 +3,7 @@
 //! it on to others stays with `&dyn Fn`: it could be handed on for ever.
 
 use super::{Change, Part, Texts, tried};
+use crate::visit::{self, Visit};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -10,7 +11,6 @@ use std::path::Path;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::visit::{self, Visit};
 
 /// A parameter that is a function: which one, its name, and the places of `&dyn ` in its type.
 struct Taken {

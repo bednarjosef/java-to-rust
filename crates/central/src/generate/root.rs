@@ -10,10 +10,10 @@ use super::syntax::{
 };
 use crate::ir::{ExprKind, MethodKind, walk};
 use crate::specialize::Closed;
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::punctuated::Punctuated;
-use syn::visit::{self, Visit};
 use syn::{Expr, Token};
 
 /// The class of the object that all the others of the program belong to: `main` makes the only one

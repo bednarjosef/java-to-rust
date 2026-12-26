@@ -3,8 +3,8 @@
 
 use crate::generate::edits::{At, at};
 use crate::generate::syntax::arguments;
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// What an expression is a part of, as far as it matters for how it can be written there.

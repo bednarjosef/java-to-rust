@@ -5,9 +5,9 @@
 use super::arms::Functions;
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_name, names_in, parsed, times};
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, ExprMethodCall, Local, Pat, Stmt};
 
 const CHANGING: &str = "_mut";

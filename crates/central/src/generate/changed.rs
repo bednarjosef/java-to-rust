@@ -5,8 +5,8 @@
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, parsed, times};
 use super::typed::{Locals, Types, element};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, ExprForLoop, Member, Pat, Type};
 
 pub fn changed(text: &str) -> Option<String> {
@@ -121,13 +121,7 @@ fn place(e: &Expr) -> Option<(String, String)> {
 
 /// What one of `things` is called.
 fn one(list: &str) -> Option<String> {
-    let one = match list.strip_suffix("ies") {
-        Some(stem) if stem.len() > 1 => format!("{stem}y"),
-        _ => {
-            list.strip_suffix('s').filter(|s| s.len() > 2 && !s.ends_with(['a', 'i', 's', 'u']))?.to_string()
-        }
-    };
-    (!one.contains('_') && one != "char" && syn::parse_str::<syn::Ident>(&one).is_ok()).then_some(one)
+    crate::unions::one_of(list).filter(|one| !one.contains('_'))
 }
 
 fn is_plain(ty: &Type) -> bool {

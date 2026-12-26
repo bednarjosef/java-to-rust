@@ -169,7 +169,8 @@ or a map is named by its position ([`elements.rs`](../crates/central/src/element
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
 are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no
 change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. Only those that several places hold and change go to a list of their own, and are
-known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
+known by an index into it; where they are of several kinds, what each kind has is a struct of its own, and
+none of that is beside the kind.
 One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
 given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
@@ -216,7 +217,9 @@ used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.
 things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
 once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
 ([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
-as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). A struct whose fields nearly all
+as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). In the same way, code that knows what
+kind a thing is of has a name for what only that kind has: `match &mut entity.kind { Kind::Shot(shot) =>
+shot.speed = 0, .. }`. A struct whose fields nearly all
 begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)),
 and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
 ([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in

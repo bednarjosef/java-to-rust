@@ -4,8 +4,8 @@
 
 use super::edits::{Edits, at};
 use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
+use crate::visit::{self, Visit};
 use quote::ToTokens;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.

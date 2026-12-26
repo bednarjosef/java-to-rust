@@ -3,8 +3,8 @@
 
 use super::{Change, Part};
 use crate::generate::closing;
+use crate::visit::{self, Visit};
 use serde_json::Value;
-use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt};
 
 /// Library methods that change nothing and only give a value, the closures that they are given aside.

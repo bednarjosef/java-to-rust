@@ -67,6 +67,7 @@ impl<'a> Gives<'a> {
             | ExprKind::Items(_)
             | ExprKind::Enum { .. }
             | ExprKind::Lambda { .. } => true,
+            ExprKind::Op(name, _) => makes(name),
             ExprKind::Cast(of) => self.something(of),
             ExprKind::Cond { t, e, .. } => self.something(t) && self.something(e),
             ExprKind::Call { .. } => {
@@ -75,6 +76,46 @@ impl<'a> Gives<'a> {
             }
             _ => false,
         }
+    }
+}
+
+/// Whether the operation makes a new container, builder or text, whatever it is given.
+fn makes(op: &str) -> bool {
+    let (of, does) = op.split_once('.').unwrap_or((op, ""));
+    match of {
+        "text" => does.is_empty(),
+        "sb" => matches!(does, "new" | "from" | "text"),
+        "str" => {
+            let word = does.split('_').next().unwrap_or(does);
+            matches!(
+                word,
+                "bytes"
+                    | "chars"
+                    | "concat"
+                    | "format"
+                    | "from"
+                    | "join"
+                    | "lines"
+                    | "lower"
+                    | "repeat"
+                    | "replace"
+                    | "split"
+                    | "strip"
+                    | "sub"
+                    | "trim"
+                    | "units"
+                    | "upper"
+                    | "words"
+            )
+        }
+        "stream" => matches!(does, "to_array" | "to_frozen_list"),
+        "list" | "deque" | "set" | "map" | "array" => {
+            does.starts_with("new")
+                || does.starts_with("copy")
+                || matches!(does, "of" | "copies" | "sized" | "empty" | "clone" | "frozen_copy")
+        }
+        "rand" => matches!(does, "new" | "seeded"),
+        _ => false,
     }
 }
 

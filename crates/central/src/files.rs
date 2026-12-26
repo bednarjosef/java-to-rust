@@ -10,13 +10,13 @@ use crate::generate::edits::{At, Edits, at};
 use crate::generate::snake;
 use crate::generate::syntax::{names_in, parsed, type_name};
 use crate::generate::typed::element;
+use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use syn::visit::{self, Visit};
 use syn::{ImplItem, Item, Type, Visibility};
 
 /// From how many lines on a program has several files.

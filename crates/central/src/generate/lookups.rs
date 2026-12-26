@@ -3,7 +3,7 @@
 
 use super::edits::{Edits, at};
 use super::syntax::{arguments, parsed};
-use syn::visit::{self, Visit};
+use crate::visit::{self, Visit};
 use syn::{Expr, ExprMethodCall, Stmt};
 
 pub fn lookups(text: &str) -> Option<String> {

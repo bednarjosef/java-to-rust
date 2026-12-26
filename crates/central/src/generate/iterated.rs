@@ -3,11 +3,11 @@
 
 use super::edits::{Edits, at};
 use super::syntax::{all_functions, is_name, parsed, times, type_name};
+use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use std::ops::Range;
-use syn::visit::{self, Visit};
 use syn::{Expr, ImplItem, ImplItemFn, Item, Stmt};
 
 /// The program with `impl Iterator` for such types, but for those of the `refused` functions, and
