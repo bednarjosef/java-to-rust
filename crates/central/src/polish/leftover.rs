@@ -157,7 +157,7 @@ fn as_statement(e: &Expr, text: &str) -> String {
 }
 
 /// Whether working it out does nothing but give the value.
-fn quiet(e: &Expr) -> bool {
+pub fn quiet(e: &Expr) -> bool {
     struct Loud(bool);
     impl<'a> Visit<'a> for Loud {
         fn visit_expr(&mut self, e: &'a Expr) {
