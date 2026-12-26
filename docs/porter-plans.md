@@ -23,8 +23,8 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,350 of 1,875 programs right, and every program of `passing.txt` and
-of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 525 are for
+the full check over all sets has 1,367 of 1,891 programs right, and every program of `passing.txt` and
+of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 524 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
 [`tools/ports/port.py`](../tools/ports/port.py) fetches real projects at a fixed revision, ports a
@@ -32,13 +32,11 @@ program that uses each, and compares it with Java. Known results:
 
 | Project | Result |
 |---|---|
-| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 387 s |
-| commons-lang (`lang`), commons-cli, commons-csv, t-digest, exp4j, JAMA, java-diff-utils, qrcodegen, javaluator, Lox | same as Java, no `todo!` |
-| commons-codec, commonmark, chesslib | were the same as Java, and now stop at one or two `todo!`s: a parameter that became a number although its length is asked, and two functions of chesslib whose types do not match |
-| commons-lang (`lang-text`) | was the same as Java, and now is refused: "looking for objects of First, which several places share, by their equals" |
+| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 343 s |
+| commons-lang (`lang`), commons-cli, commons-codec, commons-csv, chesslib, commonmark, t-digest, exp4j, JAMA, java-diff-utils, Lox, qrcodegen, javaluator, sql-formatter | same as Java, no `todo!` |
+| commons-lang (`lang-text`) | refused: its guard against cycles looks for objects of any class by where they are, and the program for the same ones by their `equals` |
 | minimal-json | same as Java, with one `todo!` that is not reached: `indexOf` of an object that several places share, by its own `equals` |
 | re2j | same but for the position after an emoji |
-| sql-formatter | the port does not build: a static pattern that is put together at run time has no first value in `World` |
 | jbox2d | ports with 3 places open; not run yet |
 | jsoup, 31,000 lines | a first draft of 22,200 lines with 10 `todo!`s in 220 s; the rounds with rustc have not been run to the end |
 | javac (parser and printer), 197,000 lines | not ported whole: 53 places open at the last count, 33 of them collections that go by the program's own `equals`, for which there is a rule now |
@@ -59,12 +57,10 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 
 | Branch | What it has | State |
 |---|---|---|
-| `plainer-ports` | short names judged by what is in scope, `let .. else` after a test that leaves, `..base` written out, equal constants once, a `match` for three tests of one value, less that functions are handed | 9 commits; builds, 288 unit tests pass; the last one (`adders.rs`) has no program that shows it |
-| `faster-ports` | pools asked about after the first draft, without starting again; `same` one function at a time | 4 commits; 247 unit tests, `targets` 27 of 28, `programs` 46 of 48; the last one needs a test and a paragraph in the docs |
 | `fewer-casts` | numbers that count or index become `usize`; `saturating_sub`; positions instead of -1 | 43108e1 was built, with 9 programs right; 59b1655 was not. Two trial switches, `CENTRAL_ONCE` and `CENTRAL_NO_MAPS`, have to go |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
-An order that keeps conflicts small: `plainer-ports`, `faster-ports`, `fewer-casts`, and
+An order that keeps conflicts small: `fewer-casts`, and
 `reads-like-rust` last, since it touches the look of everything.
 
 ## Wrong results that are known

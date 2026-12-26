@@ -551,6 +551,7 @@ features/UnboxingNullMessages
 features/UncalledLeafConstructors
 features/UncaughtExceptions
 features/UncheckedIoNullCause
+features/UncheckedIoNullMessageCause
 features/UncreatedClassConstructors
 features/UncreatedClassEquals
 features/UncreatedClassMethods
@@ -634,6 +635,7 @@ whole-program/AskedProperties
 whole-program/AskedThenLookedUp
 whole-program/AsksForLines
 whole-program/AssignedCastCompared
+whole-program/AttributesOfNothing
 whole-program/BankOfAccounts
 whole-program/BesideItsWhole
 whole-program/BigNumberBits
@@ -680,7 +682,9 @@ whole-program/CheckedTables
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
+whole-program/ClocksOfManyParts
 whole-program/ClosedForNothing
+whole-program/ClubsAndTables
 whole-program/CollectedByLoops
 whole-program/CollectedOwn
 whole-program/ComparableThroughInterface
@@ -890,6 +894,7 @@ whole-program/ManyFieldsMostlyBlank
 whole-program/ManyFieldsMostlyEmpty
 whole-program/ManyValues
 whole-program/ManyVariables
+whole-program/MapsOfKinds
 whole-program/MatrixPowers
 whole-program/MaybeOfAnotherClass
 whole-program/MaybeSetsForLists
@@ -903,6 +908,7 @@ whole-program/MissingObjectsNobodyReads
 whole-program/MissingValuesFilled
 whole-program/MostKindsAlike
 whole-program/MovedEntries
+whole-program/MovesThatAreEvents
 whole-program/NamedAfterwards
 whole-program/NamedAtTheirStart
 whole-program/NamedInTests
@@ -924,6 +930,7 @@ whole-program/NoValueForTheKey
 whole-program/NobodyListens
 whole-program/NodeSpans
 whole-program/NotesCopied
+whole-program/NothingBetweenLines
 whole-program/NullMessagesOfBoundReferences
 whole-program/NullMessagesOfChainedCalls
 whole-program/NullableToStringInPatternSwitch
@@ -970,6 +977,7 @@ whole-program/OwnTable
 whole-program/PackedBytes
 whole-program/PairsOfShared
 whole-program/ParameterNullMessages
+whole-program/ParcelsOfADepot
 whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
 whole-program/PartsCopied
@@ -984,6 +992,7 @@ whole-program/PatternMatcher
 whole-program/PatternPieces
 whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
+whole-program/PatternsMadeInOrder
 whole-program/PatternsOfText
 whole-program/PickedElements
 whole-program/PickedFromStream
@@ -1105,11 +1114,13 @@ whole-program/SudokuSolver
 whole-program/Summaries
 whole-program/SumsAndBuffers
 whole-program/SwitchOnBoxes
+whole-program/TablesAndClubs
 whole-program/TablesFilledAtStart
 whole-program/TablesSideBySide
 whole-program/TakenAndWalkedOnce
 whole-program/TakenAtOnce
 whole-program/TakesOverTheRest
+whole-program/TasksOfAGarden
 whole-program/TestsForThere
 whole-program/TestsShown
 whole-program/TestsThatFail

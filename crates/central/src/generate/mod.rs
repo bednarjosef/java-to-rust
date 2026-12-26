@@ -2,6 +2,7 @@
 //! is written when code that is written calls it.
 
 pub mod added;
+pub mod adders;
 pub mod alike;
 pub mod apart;
 mod arguments;
@@ -11,6 +12,7 @@ pub mod assured;
 pub mod attempted;
 mod bindings;
 mod body;
+pub mod branches;
 mod by_equals;
 pub mod cases;
 pub mod caught;
@@ -34,6 +36,7 @@ pub mod function_names;
 pub mod gathered;
 mod given;
 pub mod goes_last;
+pub mod guarded;
 pub mod guards;
 pub mod hashes;
 pub mod heads;
@@ -87,6 +90,8 @@ pub mod root;
 mod rounds;
 mod same;
 mod scopes;
+pub mod selected;
+mod shadows;
 pub mod shorter;
 mod shown;
 mod signed;
@@ -1354,12 +1359,37 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// Of the statics that classes have under one name, the one that the program names most gets it.
+    fn name_statics(&mut self) {
+        let p = self.p;
+        let mut own: HashMap<&str, usize> = HashMap::new();
+        p.statics.iter().for_each(|s| *own.entry(&s.name).or_default() += 1);
+        let mut times: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for m in p.methods.values() {
+            walk(
+                m.body.as_deref().unwrap_or_default(),
+                &mut |e| {
+                    if let ExprKind::Static { class, name } = &e.kind
+                        && own.get(&**name).is_some_and(|n| *n > 1)
+                    {
+                        *times.entry((class, name)).or_default() += 1;
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        let mut most: Vec<((&str, &str), usize)> = times.into_iter().collect();
+        most.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        most.into_iter().for_each(|((class, name), _)| _ = self.static_name(class, name));
+    }
+
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
         let free = self.taken.entry(String::new()).or_default();
         free.taken.insert("main".into());
         free.of.insert(format!("{}.{}", entry.0, entry.1), "main".into());
+        self.name_statics();
         self.want(Wanted::Method(entry));
         crate::passed_step("    planned");
         let main;
