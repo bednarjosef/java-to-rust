@@ -660,6 +660,7 @@ whole-program/CheckedTables
 whole-program/ChecksWithMessages
 whole-program/ChoicesInBlocks
 whole-program/ClassNameOfNoObject
+whole-program/ClocksOfManyParts
 whole-program/ClosedForNothing
 whole-program/CollectedByLoops
 whole-program/CollectedOwn
@@ -945,6 +946,7 @@ whole-program/OwnSetsWalked
 whole-program/OwnTable
 whole-program/PairsOfShared
 whole-program/ParameterNullMessages
+whole-program/ParcelsOfADepot
 whole-program/ParentsAreIndices
 whole-program/PartsAndOwners
 whole-program/PartsCopied
@@ -1080,6 +1082,7 @@ whole-program/TablesSideBySide
 whole-program/TakenAndWalkedOnce
 whole-program/TakenAtOnce
 whole-program/TakesOverTheRest
+whole-program/TasksOfAGarden
 whole-program/TestsForThere
 whole-program/TestsShown
 whole-program/TestsThatFail

@@ -58,7 +58,6 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 
 | Branch | What it has | State |
 |---|---|---|
-| `plainer-ports` | short names judged by what is in scope, `let .. else` after a test that leaves, `..base` written out, equal constants once, a `match` for three tests of one value, less that functions are handed | 9 commits; builds, 288 unit tests pass; the last one (`adders.rs`) has no program that shows it |
 | `real-errors` | methods with several failing calls give a `Result` and use `?`, texts of errors in `Display`, values that may be missing read once, kinds used one at a time as structs of their own | 4 commits; builds, 7 programs right; `there/start.rs` is not built. The riskiest part is a `finally` that prints after a null failure (`minds` in `failures.rs`) |
 | `borrowing-structs` | short-lived objects that borrow, `struct Words<'a>`, and `Rc` for shared settings | 3 commits; the second was tested with `porter`, the last (`-> Steps<'_>`) was not |
 | `faster-ports` | pools asked about after the first draft, without starting again; `same` one function at a time | 4 commits; 247 unit tests, `targets` 27 of 28, `programs` 46 of 48; the last one needs a test and a paragraph in the docs |
@@ -68,7 +67,7 @@ whole, so it begins with `cargo check -p central`. All of them need the unit tes
 | `python-programs` | generators, `argparse`, several modules, `NamedTuple`, `itertools`, heaps, ... | not built; 11 of its 12 new programs in `corpus/python/next` pass the front end |
 | `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
-An order that keeps conflicts small: `more-projects`, `silent-differences`, `plainer-ports`,
+An order that keeps conflicts small: `more-projects`, `silent-differences`,
 `real-errors`, `borrowing-structs`, `faster-ports`, `fewer-casts`, `python-programs`, and
 `reads-like-rust` last, since it touches the look of everything.
 
