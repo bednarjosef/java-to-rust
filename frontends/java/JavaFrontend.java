@@ -63,6 +63,12 @@ public class JavaFrontend {
     /** Whether the program reads its standard input. */
     static boolean reads;
 
+    /** Whether the program names a language whose texts are not those of no language in particular. */
+    static boolean foreign;
+
+    /** The languages of which that is not so. */
+    static final Set<String> PLAIN = Set.of("ROOT", "US", "ENGLISH", "UK", "CANADA");
+
     /** Notes the file that a text of the program names, if there is one. */
     static void resource(String name) {
         if (name.isBlank() || name.length() > 200 || name.contains("\n") || resources.containsKey(name)) {
@@ -424,6 +430,7 @@ final class Lowering {
         }
         reached = new Reachability(classes, broken.keySet());
         JavaFrontend.reads = false;
+        JavaFrontend.foreign = false;
         JavaFrontend.asks = false;
         JavaFrontend.resources.clear();
         new com.sun.tools.javac.tree.TreeScanner() {
@@ -431,6 +438,8 @@ final class Lowering {
             public void visitSelect(JCFieldAccess s) {
                 JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
                         && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+                JavaFrontend.foreign |= s.sym instanceof VarSymbol && s.sym.owner.getQualifiedName().contentEquals("java.util.Locale")
+                        && !JavaFrontend.PLAIN.contains(s.name.toString());
                 super.visitSelect(s);
             }
         }.scan(com.sun.tools.javac.util.List.from(classes.values()));

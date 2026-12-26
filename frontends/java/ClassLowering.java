@@ -1287,7 +1287,9 @@ final class ClassLowering {
                 out.add(value(a));
                 continue;
             }
-            boolean told = !own && List.of("java.util.Locale", "java.nio.charset.Charset").contains(String.valueOf(params.get(i).tsym.getQualifiedName()));
+            // What the method takes for what it is: a list of them has them.
+            Type taken = called instanceof MethodSymbol m && i < m.params().size() ? JavaFrontend.types.erasure(m.params().get(i).type) : params.get(i);
+            boolean told = !own && List.of("java.util.Locale", "java.nio.charset.Charset").contains(String.valueOf(taken.tsym.getQualifiedName()));
             if (told && !understood(a) && params.get(i).tsym.getSimpleName().contentEquals("Locale")) {
                 out.add(unsupported(a, "the ways of a language that is not known here"));
             } else if (!told || !understood(a)) {
@@ -1573,12 +1575,14 @@ final class ClassLowering {
 
     /** Whether the argument only says what is always so: that text is UTF-8, or no language's in particular. */
     static boolean understood(JCExpression e) {
-        if (TreeInfo.skipParens(e) instanceof JCMethodInvocation m && TreeInfo.symbol(m.meth) instanceof MethodSymbol s) {
-            return s.name.contentEquals("getDefault") && s.owner.getQualifiedName().contentEquals("java.util.Locale") && m.args.isEmpty();
+        Symbol named = TreeInfo.symbol(TreeInfo.skipParens(e));
+        if (e.type != null && e.type.tsym != null && e.type.tsym.getQualifiedName().contentEquals("java.util.Locale")) {
+            // A variable has one of those that the program names.
+            return named instanceof VarSymbol v && v.owner.getQualifiedName().contentEquals("java.util.Locale")
+                    ? JavaFrontend.PLAIN.contains(v.name.toString()) : !JavaFrontend.foreign;
         }
-        return TreeInfo.symbol(TreeInfo.skipParens(e)) instanceof VarSymbol v && v.isStatic()
-                && Set.of("java.nio.charset.StandardCharsets.UTF_8", "java.util.Locale.ROOT", "java.util.Locale.US",
-                        "java.util.Locale.ENGLISH", "java.util.Locale.UK", "java.util.Locale.CANADA").contains(v.owner.getQualifiedName() + "." + v.name);
+        return named instanceof VarSymbol v && v.isStatic()
+                && (v.owner.getQualifiedName() + "." + v.name).equals("java.nio.charset.StandardCharsets.UTF_8");
     }
 
     /** The stream of numbers from a {@code Random}: how many, if that is said, and between which two. */

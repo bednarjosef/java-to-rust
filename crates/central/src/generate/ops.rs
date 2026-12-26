@@ -4533,6 +4533,7 @@ impl Gen<'_> {
                 let k = self.own(&args[1], kt);
                 let (p, made) = self.inline(&args[2], &[(kt, Mode::Ref)], false, Inline::Own);
                 let beside = made.code.contains('?')
+                    || super::expr::mentions(&made.code, m.code.trim_start_matches(['&', '*']))
                     || super::expr::mentions(&m.code, "world") && super::expr::mentions(&made.code, "world");
                 let code = if is_empty_new(&made.code) {
                     self.place_of(&m, &k, &made.code)
@@ -4540,6 +4541,13 @@ impl Gen<'_> {
                     // What makes the value can fail, or needs what the map is in.
                     let base = tight(&m.code, m.prec, ATOM);
                     let lent = if p == "_" { String::new() } else { format!("let {p} = &key;\n") };
+                    let counted = made.code.replace(".len()", "");
+                    if self.is_copy(vt) && p == "_" && !counted.contains(['(', '[', '{', '?', '/', '%']) {
+                        // What there is of them so far, say.
+                        let code =
+                            format!("{{\nlet made = {};\n*{base}.entry({k}).or_insert(made)\n}}", made.code);
+                        return Val { null: self.f.null(vt), ..self.own_val(code, BLOCK, vt) };
+                    }
                     if self.is_copy(vt) {
                         let code = format!(
                             "{{\nlet key = {k};\nif let Some(&found) = {base}.get(&key) {{\nfound\n}} else \

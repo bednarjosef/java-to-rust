@@ -130,9 +130,6 @@ final class JavaOps {
             isLongToByteExact/1=int.fits_i8 isLongToShortExact/1=int.fits_i16 isLongToCharExact/1=int.fits_u16
             isLongToIntExact/1=int.fits_i32""");
         ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
-        // A language is its name, too: those that a program can have here change nothing that it does.
-        types("Str", "java.util.Locale");
-        ops("java.util.Locale", "toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         // What a program reads that is not its input is a text.
