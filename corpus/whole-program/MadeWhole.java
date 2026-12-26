@@ -103,6 +103,67 @@ public class MadeWhole {
         }
     }
 
+    static final class Tag {
+        private final Nest of;
+        private final String text;
+        private int asked;
+
+        Tag(Nest of, String text) {
+            this.of = of;
+            this.text = text;
+        }
+
+        String shown() {
+            asked++;
+            return text + of.depth + (of.inner == null ? "." : ">" + of.inner.tag.shown()) + asked;
+        }
+    }
+
+    /** Makes another one of its kind before it is there itself. */
+    static final class Nest {
+        private final Tag tag;
+        private final int depth;
+        private final Nest inner;
+        private final List<Tag> tags = new ArrayList<>();
+
+        Nest(int depth) {
+            this.tag = new Tag(this, depth % 2 == 0 ? "even" : "odd");
+            this.depth = depth;
+            this.inner = depth > 0 ? new Nest(depth - 1) : null;
+            tags.add(tag);
+            if (inner != null) {
+                tags.addAll(inner.tags);
+            }
+        }
+    }
+
+    /** Asks its part for something before all of its fields are there. */
+    static final class Scale {
+        private final Tray left;
+        private final int most;
+        private final int start;
+
+        Scale(int most) {
+            this.left = new Tray(this, 3);
+            this.most = most;
+            this.start = left.room();
+        }
+    }
+
+    static final class Tray {
+        private final Scale of;
+        private int used;
+
+        Tray(Scale of, int used) {
+            this.of = of;
+            this.used = used;
+        }
+
+        int room() {
+            return of.most - used++;
+        }
+    }
+
     public static void main(String[] args) {
         Yard yard = new Yard();
         Crane first = new Crane(yard, "first", 2, 10);
@@ -120,5 +181,11 @@ public class MadeWhole {
             System.out.println(e.getMessage());
         }
         System.out.println(yard.log + "" + yard.cranes.size() + " " + yard.made);
+        Nest nest = new Nest(3);
+        for (Tag tag : nest.tags) {
+            System.out.println(tag.shown());
+        }
+        Scale scale = new Scale(20);
+        System.out.println(scale.start + " " + scale.left.room() + " " + scale.left.room());
     }
 }

@@ -520,7 +520,20 @@ impl Oracle<'_> {
                 };
                 let mut at: Vec<String> = e.spans.iter().take(3).map(|s| line(s.0)).collect();
                 at.dedup();
-                at.join("\n      and: ")
+                // What has been tried there already, or cannot be.
+                let tried = |line: &String| {
+                    let marks = marks_in(line).into_iter().filter_map(|n| draft.written.marks.get(n));
+                    let how = |r: &Repair| match () {
+                        () if draft.repairs.contains(r) => "tried",
+                        () if banned.contains(r) => "refused",
+                        () => "open",
+                    };
+                    marks.map(|r| format!("\n      {}: {r:?}", how(r))).collect::<String>()
+                };
+                at.iter()
+                    .map(|line| format!("{line}{}", tried(line)))
+                    .collect::<Vec<_>>()
+                    .join("\n      and: ")
             };
             // How often each thing is said: one loan that lasts too long can be in the way of all of a function.
             let mut said: HashMap<(&str, Option<Repair>), usize> = HashMap::new();
@@ -1536,6 +1549,19 @@ fn remedy(
     if e.borrows {
         found.retain(|r| !matches!(r, Repair::Typed(..)));
     }
+    // A loan that what is called gives back can start at what the call is given.
+    if found.is_empty() && e.borrows {
+        let given = |m: &&Mark| !m.3 && e.spans.iter().any(|(start, _)| is_argument(text, m.1, *start));
+        let some = marks.iter().filter(given).filter_map(|m| new(m.2));
+        found =
+            some.filter(|r| matches!(r, Repair::Own(..) | Repair::Return(_) | Repair::Clone(_))).collect();
+    }
+    // An object that several places have, and that cannot be copied for them.
+    if found.is_empty()
+        && let Some(r) = shared_by(written, e).filter(|r| !done.contains(r) && !banned.contains(r))
+    {
+        return Some(r);
+    }
     if found.is_empty() && e.borrows {
         let start = e.spans.first()?.0;
         let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
@@ -1645,6 +1671,48 @@ fn declared<'a>(
     }
     let named = |name: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
     lists.iter().rev().find(|(name, _)| named(name)).or(lists.last()).map(|(_, r)| *r)
+}
+
+/// The pool for the objects of a struct that would have to be copied, but cannot be.
+fn shared_by(written: &Written, e: &Complaint) -> Option<Repair> {
+    let named = |before: &str, after: &str| {
+        let (_, rest) = e.says.split_once(before)?;
+        let (name, rest) = rest.split_once('`')?;
+        rest.starts_with(after).then_some(name)
+    };
+    let name = named("no method named `clone` found for struct `", " in")
+        .or_else(|| named("if `", " implemented `Clone`"))?;
+    Some(Repair::Pool(written.single.get(name)?.clone()))
+}
+
+/// Whether a call starts at `from`, behind other marks at most, that has an argument at `at`.
+fn is_argument(text: &str, from: usize, at: usize) -> bool {
+    if from >= at || at - from > 400 {
+        return false;
+    }
+    let mut call = &text[from..at];
+    while let Some((_, rest)) = call.strip_prefix("/*~").and_then(|c| c.split_once("~*/")) {
+        call = rest;
+    }
+    let name = call.find(|c: char| !c.is_alphanumeric() && !"_.:".contains(c)).unwrap_or(call.len());
+    let mut depth = 0;
+    name > 0
+        && call[name..].starts_with('(')
+        && call[name..].bytes().enumerate().all(|(i, c)| {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            depth > 0 || i == 0
+        })
+        && depth == 1
+}
+
+/// The numbers of the marks in a line.
+fn marks_in(line: &str) -> Vec<usize> {
+    let after = line.split("/*~").skip(1);
+    after.filter_map(|m| m.split_once("~*/")?.0.trim_end_matches('!').parse().ok()).collect()
 }
 
 fn function_around(text: &str, at: usize) -> (usize, usize) {

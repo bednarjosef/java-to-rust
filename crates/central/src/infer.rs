@@ -1643,7 +1643,9 @@ impl Infer<'_> {
                 r
             }
             // ---- lists, arrays, queues
-            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" => out(self),
+            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" | crate::made::PLACE => {
+                out(self)
+            }
             "heap.new" => {
                 let r = out(self);
                 self.made(r, Made::Heap)

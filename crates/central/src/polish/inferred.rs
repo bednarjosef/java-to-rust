@@ -1,7 +1,7 @@
 //! What the compiler finds out by itself is left out, and said only where it has to be: types, and
 //! the star before a lent number that something is added to.
 
-use super::{Change, Texts, changed, report};
+use super::{Change, Texts, built, changed};
 use crate::generate::closing;
 use std::ops::Range;
 use std::path::Path;
@@ -21,7 +21,7 @@ pub fn fewer(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
         }
         let parts = candidates.iter().map(|c| (true, c.start, c.end, String::new()));
         let better = changed(&texts, &[Change(parts.collect())]);
-        let Some(report) = report(directory, &better, externs) else { return texts };
+        let Some(report) = built(directory, &better, externs) else { return texts };
         let errors = super::errors(&report);
         if errors.is_empty() {
             return better;

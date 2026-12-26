@@ -8,6 +8,7 @@ mod lifetimes;
 
 use crate::generate::{closing, split};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -257,17 +258,111 @@ struct Seen {
 /// The texts with the changes that they still build with.
 fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]) -> Option<Texts> {
     let better = changed(texts, changes);
-    if look(directory, &better, externs)?.builds {
+    let wrong = errors(&built(directory, &better, externs)?);
+    if wrong.is_empty() {
         return Some(better);
     }
     if changes.len() == 1 {
         return None;
+    }
+    if let Some(better) = by_function(directory, texts, externs, changes, &wrong) {
+        return Some(better);
     }
     // The later ones first: the places of those before them stay.
     let (a, b) = changes.split_at(changes.len() / 2);
     let half = tried(directory, texts, externs, b);
     let texts = half.as_ref().unwrap_or(texts);
     tried(directory, texts, externs, a).or(half)
+}
+
+/// The same, where each error is in a function that is changed: what is wrong is looked for in all of
+/// those functions at once. `None` if that does not lead anywhere.
+fn by_function(
+    directory: &Path,
+    texts: &Texts,
+    externs: &[String],
+    changes: &[Change],
+    wrong: &[Vec<(usize, String)>],
+) -> Option<Texts> {
+    let functions = functions_of(&texts.main);
+    let around = |at: usize| functions.partition_point(|f| *f <= at);
+    // The functions that the errors are in, in the text before the changes.
+    let faulty = |changes: &[Change], wrong: &[Vec<(usize, String)>]| -> Option<BTreeSet<usize>> {
+        wrong.iter().map(|spans| Some(around(before(changes, spans.first()?.0)))).collect()
+    };
+    let of = |c: &Change| c.0.iter().find(|p| p.0).map(|p| around(p.1));
+    let bad = faulty(changes, wrong)?;
+    let mut fine: Vec<Change> = Vec::new();
+    let mut open: BTreeMap<usize, Vec<Vec<Change>>> = BTreeMap::new();
+    for c in changes {
+        match of(c).filter(|f| bad.contains(f)) {
+            Some(f) => open.entry(f).or_insert_with(|| vec![Vec::new()])[0].push(c.clone()),
+            None => fine.push(c.clone()),
+        }
+    }
+    if open.len() < bad.len() {
+        return None;
+    }
+    // Those of a function that are wrong together are looked at in halves.
+    let halves = |sets: &mut Vec<Vec<Change>>| {
+        let Some(mut set) = sets.pop().filter(|s| s.len() > 1) else { return };
+        let other = set.split_off(set.len() / 2);
+        sets.extend([other, set]);
+    };
+    open.values_mut().for_each(halves);
+    loop {
+        let mut trial = fine.clone();
+        trial.extend(open.values().filter_map(|sets| sets.last()).flatten().cloned());
+        let better = changed(texts, &trial);
+        let wrong = errors(&built(directory, &better, externs)?);
+        if wrong.is_empty() && open.values().all(|sets| sets.len() < 2) {
+            return Some(better);
+        }
+        let bad = faulty(&trial, &wrong)?;
+        if bad.iter().any(|f| open.get(f).is_none_or(Vec::is_empty)) {
+            return None;
+        }
+        for (f, sets) in &mut open {
+            if bad.contains(f) { halves(sets) } else { fine.extend(sets.pop().into_iter().flatten()) }
+        }
+    }
+}
+
+/// Where the functions of a program start, as rustfmt writes them.
+fn functions_of(main: &str) -> Vec<usize> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for line in main.split_inclusive('\n') {
+        let bare = line.trim_start();
+        let words = bare.strip_prefix("pub ").unwrap_or(bare);
+        let words = words.strip_prefix("const ").unwrap_or(words);
+        // What comes after a function on the outside is not in it.
+        if line.len() - bare.len() <= 4 && words.starts_with("fn ")
+            || !line.starts_with([' ', '}', ')', '\n'])
+        {
+            out.push(at);
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// The place in the text before the changes that `at` in the text with them comes from.
+fn before(changes: &[Change], at: usize) -> usize {
+    let mut parts: Vec<&Part> = changes.iter().flat_map(|c| &c.0).filter(|p| p.0).collect();
+    parts.sort_by_key(|p| (p.1, p.2));
+    let mut more = 0isize;
+    for (_, start, end, new) in parts {
+        let from = start.wrapping_add_signed(more);
+        if at < from {
+            break;
+        }
+        if at < from + new.len() {
+            return *start;
+        }
+        more += new.len() as isize - (end - start) as isize;
+    }
+    at.wrapping_add_signed(-more)
 }
 
 fn changed(texts: &Texts, changes: &[Change]) -> Texts {
@@ -305,28 +400,34 @@ fn apart(mut changes: Vec<Change>) -> Vec<Change> {
 
 /// What clippy has to say, a line of JSON for each thing. `None` where there is no clippy.
 fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
+    let mut lints = vec!["--cap-lints".to_string(), "warn".into()];
+    lints.extend(MORE.iter().flat_map(|l| ["-W".to_string(), format!("clippy::{l}")]));
+    lints.extend(LESS.iter().flat_map(|l| ["-A".to_string(), format!("clippy::{l}")]));
+    said("clippy-driver", directory, texts, externs, &lints)
+}
+
+/// The same for whether the program builds, which rustc knows sooner.
+fn built(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
+    said("rustc", directory, texts, externs, &["--cap-lints".to_string(), "allow".into()])
+}
+
+fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: &[String]) -> Option<String> {
     let directory = directory.join("polish");
     std::fs::create_dir_all(&directory).ok()?;
     std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
     std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
     std::fs::write(directory.join("clippy.toml"), SETTINGS).ok()?;
-    let mut run = Command::new("clippy-driver");
+    let mut run = Command::new(tool);
     run.env("CLIPPY_CONF_DIR", &directory);
     run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
     // What clippy takes for a mistake, such as `x == x`, is one of the program, which still builds.
-    run.arg(&directory).arg(directory.join("main.rs")).args(["--cap-lints", "warn"]);
+    run.arg(&directory).arg(directory.join("main.rs")).args(lints);
     run.stdin(Stdio::null()).stdout(Stdio::null());
-    MORE.iter().for_each(|l| {
-        run.args(["-W", &format!("clippy::{l}")]);
-    });
-    LESS.iter().for_each(|l| {
-        run.args(["-A", &format!("clippy::{l}")]);
-    });
     // Checks of the translator look at the same texts again and again.
     let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
         let mut h = std::hash::DefaultHasher::new();
-        ("capped", &texts.main, &texts.support, MORE, LESS, SETTINGS).hash(&mut h);
-        std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
+        (tool, &texts.main, &texts.support, lints, SETTINGS).hash(&mut h);
+        std::path::PathBuf::from(d).join(format!("{tool}-{:016x}", h.finish()))
     });
     Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
         Some(report) => report,
@@ -355,6 +456,10 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
             return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
         }
         let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
+        // It would only get another name.
+        if lint == "unused_variables" {
+            continue;
+        }
         for child in d["children"].as_array().into_iter().flatten() {
             let spans: Vec<&Value> = child["spans"].as_array().into_iter().flatten().collect();
             let sure = |s: &&Value| s["suggestion_applicability"] == "MachineApplicable";

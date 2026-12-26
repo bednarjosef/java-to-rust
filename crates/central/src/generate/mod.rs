@@ -1170,6 +1170,8 @@ impl<'a> Gen<'a> {
         texts.push((self.p.entry.clone(), entry));
         let flat = |(i, f): (usize, &Family)| self.names.get(&i).filter(|_| f.form == Form::Flat).cloned();
         let kinds: Vec<String> = self.plan.families.iter().enumerate().filter_map(flat).collect();
+        let apart = self.plan.families.iter().enumerate().filter(|(_, f)| f.storage == Storage::Owned);
+        let single = apart.filter_map(|(i, f)| Some((self.names.get(&i)?.clone(), f.name.clone()))).collect();
         let mut written = Written {
             functions: self.functions,
             main,
@@ -1178,6 +1180,7 @@ impl<'a> Gen<'a> {
             texts,
             fields,
             pools,
+            single,
         };
         written.one_for_all_kinds(&kinds);
         Ok(written)
@@ -1197,6 +1200,8 @@ pub struct Written {
     pub fields: HashMap<(String, String), Vec<(String, String)>>,
     /// The lists of the objects that others know by an id.
     pub pools: Vec<ids::Pool>,
+    /// The structs whose objects cannot be copied, by their names, and the families that they are of.
+    pub single: HashMap<String, String>,
 }
 
 pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {

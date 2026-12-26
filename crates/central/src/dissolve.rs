@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Takes away what the program can do without, once, and says whether there was anything.
 pub fn dissolve(p: &mut Closed) -> bool {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 18] = [
+    let steps: [Step; 19] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
@@ -23,6 +23,7 @@ pub fn dissolve(p: &mut Closed) -> bool {
         ("inline", inline),
         ("in place", in_place),
         ("loose", crate::loose::loose),
+        ("keepers", crate::keepers::keepers),
         ("literals", literals),
         ("whole", crate::whole::objects),
         ("parameters", parameters),
