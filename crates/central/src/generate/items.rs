@@ -103,6 +103,56 @@ const MUCH: usize = 40;
 /// A field of what the program shares: its name, its type and its first value.
 type Shared = (String, String, String);
 
+/// What runs once the world is there: the field that it gives a value, with that, if it is no more.
+struct Later {
+    of: Option<(String, String)>,
+    code: String,
+}
+
+/// Works out before the world is made what only takes other values that it starts with: gives the
+/// code for that, the fields, and the code that is left for later.
+fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (String, Vec<Shared>, String) {
+    let calls = |name: &str| {
+        let call = format!("{name}(");
+        after.iter().any(|l| l.code.contains(&call)) || main.contains(&call)
+    };
+    let mut first = String::new();
+    let mut left = String::new();
+    // What gets its value later, and whether code has run that could change any.
+    let mut late: Vec<&str> = Vec::new();
+    let mut open = true;
+    for later in &after {
+        let Some((name, code)) = &later.of else {
+            open = false;
+            left.push_str(&later.code);
+            continue;
+        };
+        let mut parts = code.split("world.");
+        let mut own = parts.next().unwrap_or_default().to_string();
+        let mut read: Vec<&str> = Vec::new();
+        for part in parts {
+            let end = part.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(part.len());
+            read.push(&part[..end]);
+            own.push_str(part);
+        }
+        let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
+        let whole = open && !mentions(&own, "world") && read.iter().chain([&name.as_str()]).all(known);
+        if !whole {
+            late.push(name);
+            left.push_str(&later.code);
+            continue;
+        }
+        for (field, _, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str())) {
+            let new = if field == name { &own } else { &*value };
+            if new != field {
+                first.push_str(&format!("let {field} = {new};\n"));
+            }
+            value.clone_from(field);
+        }
+    }
+    (first, fields, left)
+}
+
 impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
         let class = self.p.moved.get(key).or_else(|| self.p.classes.get(&key.0)).map_or(0, |c| c.order());
@@ -1708,7 +1758,10 @@ impl Gen<'_> {
                 } else {
                     derives.extend(["PartialEq", "Eq"]);
                     if derived.contains("Hash") {
-                        derives.push("Hash");
+                        match self.hash_by_hand(&name, &family.members, family.form) {
+                            Some(hash) => by_hand.push_str(&hash),
+                            None => derives.push("Hash"),
+                        }
                     }
                 }
             }
@@ -1887,6 +1940,49 @@ impl Gen<'_> {
         out
     }
 
+    /// `Hash` for what holds maps or sets that have no order, and so no hash of their own: how many
+    /// things are in them says enough. None where the derived one will do.
+    fn hash_by_hand(&mut self, name: &str, members: &[String], form: Form) -> Option<String> {
+        if !matches!(form, Form::Enum | Form::Struct) {
+            return None;
+        }
+        let (mut arms, mut unordered) = (Vec::new(), false);
+        for m in members {
+            let mut names = Vec::new();
+            let mut hashed = String::new();
+            for c in lineage(self.p, m) {
+                for f in self.p.classes[&c].fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>() {
+                    let t = self.f.fields[&(c.clone(), f.clone())];
+                    let counted = matches!(self.f.shape(t), Shape::Map | Shape::Set)
+                        && !self.f.null(t)
+                        && self.map_kind(t) != MapKind::Tree;
+                    unordered |= counted;
+                    let rust = self.field_name(&c, &f);
+                    let of = if form == Form::Struct { "self." } else { "" };
+                    let size = if counted { ".len()" } else { "" };
+                    hashed.push_str(&format!("{of}{rust}{size}.hash(state);\n"));
+                    names.push(rust);
+                }
+            }
+            if form == Form::Struct {
+                arms.push(hashed);
+                continue;
+            }
+            let head = format!("{name}::{}", self.variant(m));
+            arms.push(match names.is_empty() {
+                true => format!("{head} => {{}}\n"),
+                false => format!("{} => {{\n{hashed}}}\n", self.braced(m, &head, &names)),
+            });
+        }
+        let mut body = arms.concat();
+        if form == Form::Enum {
+            body = format!("std::mem::discriminant(self).hash(state);\nmatch self {{\n{body}}}\n");
+        }
+        unordered.then(|| {
+            format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\n{body}}}\n}}\n\n")
+        })
+    }
+
     /// The declarations of the class's fields: all, or only those that the kind holds or does not.
     fn fields_text(&mut self, class: &str, held: Option<bool>) -> Vec<String> {
         let mut out = Vec::new();
@@ -1919,11 +2015,12 @@ impl Gen<'_> {
         }
     }
 
-    /// The statics that the program changes, or that are not plain constants: `(name, type, value)`.
-    fn statics(&mut self) -> (String, Vec<Shared>, String) {
+    /// The statics that the program changes, or that are not plain constants: `(name, type, value)`;
+    /// and what gives some of them their value once the world is there.
+    fn statics(&mut self) -> (String, Vec<Shared>, Vec<Later>) {
         let mut constants = String::new();
         let mut fields = Vec::new();
-        let mut after = String::new();
+        let mut after = Vec::new();
         self.use_what_statics_need();
         // The code that runs before the static at hand has its value.
         let mut earlier: Vec<Stmt> = Vec::new();
@@ -1938,7 +2035,7 @@ impl Gen<'_> {
             self.group = method.clone();
             if s.ty == Type::Void {
                 let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
-                after.push_str(&self.stmts(std::slice::from_ref(&run), &Tail::None));
+                after.push(Later { of: None, code: self.stmts(std::slice::from_ref(&run), &Tail::None) });
                 earlier.push(run);
                 continue;
             }
@@ -2016,7 +2113,8 @@ impl Gen<'_> {
                 if !plain {
                     earlier.push(Stmt { line: 0, kind: StmtKind::Expr(init.clone()) });
                 }
-                after.push_str(&format!("{pre}world.{name} = {code};\n"));
+                let of = pre.is_empty().then(|| (name.clone(), code.clone()));
+                after.push(Later { of, code: format!("{pre}world.{name} = {code};\n") });
                 fields.push((name, shown, empty));
             }
         }
@@ -2052,6 +2150,8 @@ impl Gen<'_> {
 
     pub fn assemble(&mut self) -> String {
         let (constants, statics, after) = self.statics();
+        let (first, statics, after) =
+            before_the_world(statics, after, self.main.as_ref().map_or("", |m| &m.0));
         let (parts, statics) = self.in_parts(statics);
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
         order.retain(|i| self.names.get(i).is_none_or(|n| !parts.contains_key(n)));
@@ -2075,7 +2175,7 @@ impl Gen<'_> {
                 let name = self.names[i].clone();
                 let has = !self.section(Section::Type(*i)).is_empty()
                     || self.pools.contains_key(&name)
-                    || [&free, &main, &constants, &after]
+                    || [&free, &main, &constants, &after, &first]
                         .into_iter()
                         .chain(texts.values())
                         .any(|t| mentions(t, &name))
@@ -2140,12 +2240,14 @@ impl Gen<'_> {
             start.push_str("let _flush = Flush;\n");
         }
         if world && (mentions(&main, "world") || !after.is_empty()) {
+            start.push_str(&first);
             start.push_str("let world = &mut World {\n");
             for name in self.pools.values() {
                 start.push_str(&format!("{name}: Vec::new(),\n"));
             }
             for (name, _, value) in &statics {
-                start.push_str(&format!("{name}: {value},\n"));
+                let short = if name == value { String::new() } else { format!("{name}: ") };
+                start.push_str(&format!("{short}{value},\n"));
             }
             start.push_str("};\n");
             start.push_str(&after);
