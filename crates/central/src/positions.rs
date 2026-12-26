@@ -955,6 +955,12 @@ impl<'a> Find<'a> {
         match &test.kind {
             ExprKind::Logic { and, l, r } if *and == truth => {
                 env = self.learnt(env, l, truth);
+                // What the second part changes is not what the first has looked at.
+                let mut changes = self.nothing();
+                self.look(r, &mut changes);
+                if !changes.none() {
+                    env.forget(&|t| changes.touch(&t.what));
+                }
                 self.learnt(env, r, truth)
             }
             ExprKind::Unary { op: UnOp::Not, e } => self.learnt(env, e, !truth),

@@ -1,6 +1,7 @@
 //! Texts that an object is given after it was made: `view.name = name;` somewhere behind `new View()`.
 //! If nothing ever asks whether there is one, no text at first is as good as none, and the field needs
-//! no `Option`.
+//! no `Option`. A text that the program prints is one that it asks for, unless each object has its own
+//! before anybody sees it: `null` is not the same as nothing there.
 
 use crate::dissolve::{Numbers, takes_fields};
 use crate::ir::*;
@@ -17,9 +18,12 @@ pub fn begin_empty(p: &mut Closed) {
         let flows = Flows::of(p);
         let asked = flows.asked();
         let missing = flows.missing();
+        let told = flows.told();
         texts.retain(|k| {
             let place = Place::Field(k.0.clone(), k.1.clone());
-            !asked.contains(&place) && !missing.contains(&place)
+            !asked.contains(&place)
+                && !missing.contains(&place)
+                && (!told.contains(&place) || crate::filled::never_seen(p, k))
         });
     }
     let mut fields = crate::filled::at_once(p);
@@ -233,6 +237,13 @@ fn shown_first(p: &Closed, body: &[Stmt], name: &str, key: &FieldKey, reads: &Ha
     first == Some(true)
 }
 
+/// Whether the operation makes a part of a text of what it is given, or prints it.
+fn tells(op: &str) -> bool {
+    is_loud(op)
+        || op.ends_with("text")
+        || ["sb.", "text", "format", "literal"].iter().any(|k| op.starts_with(k))
+}
+
 fn is_loud(op: &str) -> bool {
     op.starts_with("out.") || op.starts_with("err.")
 }
@@ -270,8 +281,10 @@ enum Place {
 /// What becomes of a text.
 #[derive(Clone)]
 enum Use {
-    /// It is shown, compared with another or read through: that it is missing is no more than empty.
+    /// It is compared with another or read through: that it is missing is no more than empty.
     Shown,
+    /// It is printed, or a part of another text, which says so if it is missing.
+    Told,
     /// It goes to these places.
     To(Vec<Place>),
     /// Something else, such as a test whether there is one.
@@ -286,6 +299,7 @@ struct Flows<'a> {
     functions: usize,
     to: HashMap<Place, Vec<Place>>,
     asked: HashSet<Place>,
+    told: HashSet<Place>,
     missing: HashSet<Place>,
 }
 
@@ -298,6 +312,7 @@ impl<'a> Flows<'a> {
             functions: 0,
             to: HashMap::new(),
             asked: HashSet::new(),
+            told: HashSet::new(),
             missing: HashSet::new(),
         };
         for s in &p.statics {
@@ -317,11 +332,20 @@ impl<'a> Flows<'a> {
 
     /// The places from which a text goes to where something asks for it.
     fn asked(&self) -> HashSet<Place> {
+        self.lead_to(&self.asked)
+    }
+
+    /// The same for where one is a part of what the program says.
+    fn told(&self) -> HashSet<Place> {
+        self.lead_to(&self.told)
+    }
+
+    fn lead_to(&self, places: &HashSet<Place>) -> HashSet<Place> {
         let mut from: HashMap<&Place, Vec<&Place>> = HashMap::new();
         for (a, all) in &self.to {
             all.iter().for_each(|b| from.entry(b).or_default().push(a));
         }
-        spread(&self.asked, |q| from.get(q).cloned().unwrap_or_default())
+        spread(places, |q| from.get(q).cloned().unwrap_or_default())
     }
 
     /// The places to which a text that is missing goes.
@@ -333,6 +357,7 @@ impl<'a> Flows<'a> {
         match used {
             Use::Shown => {}
             Use::Asked => _ = self.asked.insert(from),
+            Use::Told => _ = self.told.insert(from),
             Use::To(places) => self.to.entry(from).or_default().extend(places.iter().cloned()),
         }
     }
@@ -385,6 +410,7 @@ impl<'a> Flows<'a> {
         match used {
             Use::Shown => {}
             Use::Asked => _ = self.asked.insert(here),
+            Use::Told => _ = self.told.insert(here),
             Use::To(places) => {
                 for q in places {
                     self.same(here.clone(), Place::In(Box::new(q.clone())));
@@ -503,6 +529,7 @@ impl<'a> Flows<'a> {
                 let each = match () {
                     () if kept => Use::To(vec![here.clone()]),
                     () if asks => Use::Asked,
+                    () if tells(op) => Use::Told,
                     () => Use::Shown,
                 };
                 for (i, a) in args.iter().enumerate() {
@@ -529,6 +556,7 @@ impl<'a> Flows<'a> {
                 }
                 children(e, &mut |x| self.value(x, &Use::Shown), &mut |_| {});
             }
+            ExprKind::Concat(parts) => parts.iter().for_each(|x| self.value(x, &Use::Told)),
             ExprKind::Items(items) => {
                 let here = self.inside(e);
                 items.iter().for_each(|x| self.value(x, &Use::To(vec![here.clone()])));

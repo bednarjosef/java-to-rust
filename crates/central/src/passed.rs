@@ -7,6 +7,7 @@ use crate::infer::{Facts, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use hashbrown::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of another argument that has the value: the place of that argument, or `None` for the
@@ -98,11 +99,14 @@ fn own_body(p: &Closed, class: &str, method: &str) -> Option<(String, String)> {
     p.implementation(class, method).map(|owner| (class.to_string(), owner))
 }
 
-/// The fields that methods give other values, and the methods that they call.
+/// The fields that methods give other values, and the methods that they call. What a constructor gives
+/// the new object is none of that.
 #[derive(Default)]
 pub struct Writes<'a> {
     fields: HashMap<&'a MethodKey, HashSet<(String, String)>>,
     calls: HashMap<&'a MethodKey, HashSet<&'a MethodKey>>,
+    /// What was asked for before.
+    known: RefCell<HashMap<MethodKey, HashSet<(String, String)>>>,
 }
 
 /// Whose are the changes that can happen at any time.
@@ -122,26 +126,50 @@ impl<'a> Writes<'a> {
                 writes.calls.entry(&ANYONE).or_default().insert(around);
             }
             let mut see = |e: &Expr| {
-                let mut write = |e: &Expr, by| {
+                // Nobody has seen the object yet that a constructor makes, but a function of it can run
+                // at any time after.
+                let mut write = |e: &Expr, by, new: bool| {
                     if let Some(g) = called(e).and_then(group) {
                         writes.calls.entry(by).or_default().insert(g);
                     }
                     if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
-                        && let ExprKind::Field { class, name, .. } = &target.kind
-                        && !(m.kind == MethodKind::Ctor && from.0 == *class)
+                        && let ExprKind::Field { obj, class, name } = &target.kind
+                        && !(new && matches!(obj.kind, ExprKind::This))
                     {
                         writes.fields.entry(by).or_default().insert((class.clone(), name.clone()));
                     }
                 };
-                write(e, around);
+                write(e, around, m.kind == MethodKind::Ctor);
                 // Who runs a function, and when, is not known.
                 if let ExprKind::Lambda { body, .. } = &e.kind {
-                    walk(body, &mut |e| write(e, &ANYONE), &mut |_| {});
+                    walk(body, &mut |e| write(e, &ANYONE, false), &mut |_| {});
                 }
             };
-            walk(m.body.as_deref().unwrap_or_default(), &mut see, &mut |_| {});
+            let body = m.body.as_deref().unwrap_or_default();
+            walk(body, &mut see, &mut |_| {});
+            let mut above = |s: &Stmt| {
+                if let StmtKind::Construct { on: Type::Class(c, _), ctor, .. } = &s.kind
+                    && let Some(g) = group(Made(c, ctor))
+                {
+                    writes.calls.entry(around).or_default().insert(g);
+                }
+            };
+            walk(body, &mut |_| {}, &mut above);
         }
         writes
+    }
+
+    /// Whether one of the fields can get another value while the method runs. `None` is one that is not
+    /// the program's.
+    pub fn change(&self, method: Option<&MethodKey>, fields: &HashSet<(String, String)>) -> bool {
+        let method = method.unwrap_or(&ANYONE);
+        if let Some(known) = self.known.borrow().get(method) {
+            return !known.is_disjoint(fields);
+        }
+        let all = self.while_running(method);
+        let change = !all.is_disjoint(fields);
+        self.known.borrow_mut().insert(method.clone(), all);
+        change
     }
 
     /// The fields that can get another value while the method runs.
@@ -176,15 +204,16 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             groups.get(&Made(&owner, method))
         })
     };
+    let writes = Writes::of(p, &group);
     let mut of_group: HashMap<&MethodKey, Vec<&MethodKey>> = HashMap::new();
     groups.iter().for_each(|(k, g)| of_group.entry(g).or_default().push(k));
+    let change = |k: Made, fields: &HashSet<(String, String)>| writes.change(group(k), fields);
     let bodies = |g: &MethodKey| -> BTreeSet<MethodKey> {
         of_group[g].iter().filter(|k| p.methods.contains_key::<MethodKey>(*k)).map(|k| (*k).clone()).collect()
     };
     let mut sites: BTreeMap<&MethodKey, Vec<Site>> = BTreeMap::new();
     // What is not only called from the bodies of methods keeps its parameters.
     let mut open: BTreeSet<&MethodKey> = BTreeSet::new();
-    let writes = Writes::of(p, &group);
     for (from, m) in &p.methods {
         walk(
             m.body.as_deref().unwrap_or_default(),
@@ -226,7 +255,7 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             continue;
         }
         // Most methods get nothing at all that a field of another argument has.
-        if !args.clone().any(|i| sites.iter().any(|s| !sources(f, s, i).is_empty())) {
+        if !args.clone().any(|i| sites.iter().any(|s| !sources(f, s, i, &change).is_empty())) {
             continue;
         }
         let members = bodies(g);
@@ -240,8 +269,8 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             let plain =
                 |k: &MethodKey| p.methods[k].params[i].ty.is_prim() || p.methods[k].params[i].ty == Type::Str;
             let plain = members.iter().any(plain);
-            let source = sources(f, first, i).into_iter().find(|source| {
-                given.iter().all(|s| sources(f, s, i).contains(source))
+            let source = sources(f, first, i, &change).into_iter().find(|source| {
+                given.iter().all(|s| sources(f, s, i, &change).contains(source))
                     && (given.len() == sites.len() && !plain
                         || !written.contains(&(source.1.clone(), source.2.clone())))
                     && sites.iter().all(|s| {
@@ -270,8 +299,9 @@ fn own(p: &Closed, s: &Site, i: usize) -> bool {
     matches!(&s.args[i].kind, ExprKind::Local(n) if Some(n) == param)
 }
 
-/// The other arguments of a call that have the argument `i` in a field, one that is there.
-fn sources(f: &Facts, s: &Site, i: usize) -> Vec<Source> {
+/// The other arguments of a call that have the argument `i` in a field, one that is there and still has
+/// it when the call is made.
+fn sources(f: &Facts, s: &Site, i: usize, change: &Change) -> Vec<Source> {
     let ExprKind::Field { obj, class, name } = &unwrapped(&s.args[i]).kind else { return Vec::new() };
     let key = (class.clone(), name.clone());
     if !pure(obj) || f.fields.get(&key).is_none_or(|t| f.null(*t)) {
@@ -280,7 +310,52 @@ fn sources(f: &Facts, s: &Site, i: usize) -> Vec<Source> {
     let same = |e: &Expr| same_value(e, obj);
     let recv = s.recv.is_some_and(same).then_some(None);
     let args = s.args.iter().enumerate().filter(|(j, a)| *j != i && same(a)).map(|(j, _)| Some(j));
-    recv.into_iter().chain(args).map(|j| (j, key.0.clone(), key.1.clone())).collect()
+    let found: Vec<Source> =
+        recv.into_iter().chain(args).map(|j| (j, key.0.clone(), key.1.clone())).collect();
+    if found.is_empty() || stays(unwrapped(&s.args[i]), &s.args[i + 1..], change) {
+        found
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether one of the fields can get another value while a method or a constructor runs.
+pub type Change<'a> = dyn Fn(Made, &HashSet<(String, String)>) -> bool + 'a;
+
+/// Whether the field keeps its value while the others are worked out.
+pub fn stays(field: &Expr, others: &[Expr], change: &Change) -> bool {
+    let mut path = HashSet::new();
+    let mut now = field;
+    let known = loop {
+        match &now.kind {
+            ExprKind::Field { obj, class, name } => {
+                path.insert((class.clone(), name.clone()));
+                now = obj;
+            }
+            ExprKind::This | ExprKind::Local(_) => break true,
+            _ => break false,
+        }
+    };
+    let mut stays = true;
+    for other in others {
+        walk_expr(
+            other,
+            &mut |e| {
+                stays &= match &e.kind {
+                    ExprKind::Call { .. } | ExprKind::New { .. } => {
+                        // The library makes objects without a look at the program's.
+                        let Some(k) = called(e) else { return };
+                        known && !change(k, &path)
+                    }
+                    ExprKind::Assign { .. } | ExprKind::Update { .. } => false,
+                    ExprKind::Op(op, _) => crate::touches::reads(op),
+                    _ => true,
+                };
+            },
+            &mut |_| {},
+        );
+    }
+    stays
 }
 
 /// Methods that the library calls.

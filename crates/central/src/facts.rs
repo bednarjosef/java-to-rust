@@ -63,7 +63,7 @@ pub fn key(e: &Expr) -> Option<String> {
         ExprKind::Local(n) => n.clone(),
         ExprKind::This => "self".into(),
         ExprKind::Int(n) => n.to_string(),
-        ExprKind::Field { obj, name, .. } => format!("{}.{name}", key(obj)?),
+        ExprKind::Field { obj, class, name } => format!("{}.{class}::{name}", key(obj)?),
         ExprKind::Static { class, name } => format!("{class}::{name}"),
         ExprKind::Index { array, index } => format!("{}[{}]", key(array)?, key(index)?),
         ExprKind::Cast(inner) if inner.ty == e.ty || inner.ty == Type::I32 && e.ty == Type::I64 => {

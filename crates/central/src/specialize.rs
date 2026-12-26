@@ -374,6 +374,7 @@ fn close_with(
 
 /// What can be said of the program as a whole once it is closed.
 fn made_simple(p: &mut Closed) {
+    pass("found", p, crate::found::improve);
     pass("listed", p, crate::listed::listed);
     pass("threads", p, crate::threads::improve);
     pass("idle handlers", p, crate::failures::without_idle);
@@ -559,11 +560,21 @@ impl Closed {
         if self.methods.get(&(class, method) as &dyn Names).is_some_and(|m| m.body.is_some()) {
             return Some(class);
         }
-        let supers = &self.classes.get(class)?.supers;
-        supers.iter().find_map(|s| match s {
-            Type::Class(n, _) => self.runs(n, method),
+        self.nearest(self.classes.get(class)?, &|of| self.runs(of, method))
+    }
+
+    /// What the first of the class's supertypes gives, unless it has that from one that a later supertype
+    /// extends: what an interface says anew goes before what a superclass has from the interface's own.
+    pub fn nearest<'a>(
+        &self,
+        class: &'a Class,
+        given: &dyn Fn(&'a str) -> Option<&'a str>,
+    ) -> Option<&'a str> {
+        let supers = class.supers.iter().filter_map(|s| match s {
+            Type::Class(n, _) => given(n),
             _ => None,
-        })
+        });
+        supers.reduce(|first, other| if other != first && self.extends(other, first) { other } else { first })
     }
 
     /// The methods that the library can call on the program's objects without the program saying so.
@@ -692,7 +703,7 @@ fn hollow(ty: &Type) -> bool {
 /// The class of an object, `x.getClass()`, that is asked for something.
 fn class_of(e: &Expr) -> Option<&Expr> {
     match &e.kind {
-        ExprKind::Op(op, args) if op == "needed" => class_of(&args[0]),
+        ExprKind::Op(op, args) if op == "needed" || op == crate::found::FIRST => class_of(&args[0]),
         ExprKind::Op(op, _) if op == "class_of" => Some(e),
         _ => None,
     }
@@ -975,7 +986,12 @@ impl<'a> Specializer<'a> {
             return Some(class.to_string());
         }
         let supers: Vec<String> = self.out.supers(class).map(str::to_string).collect();
-        supers.iter().find_map(|s| self.implementation(s, method))
+        let given = supers.iter().filter_map(|s| self.implementation(s, method));
+        given.reduce(
+            |first, other| {
+                if other != first && self.out.extends(&other, &first) { other } else { first }
+            },
+        )
     }
 
     fn reach(&mut self, class: &str, method: &str, targs: &[Type]) {
@@ -1380,6 +1396,14 @@ impl<'a> Specializer<'a> {
                 at = inner;
             }
             return out;
+        }
+        if let ExprKind::Op(name, args) = &e.kind
+            && name == crate::found::FIRST
+        {
+            let object = self.expr(&args[0], subst, class);
+            self.next += 1;
+            let ty = object.ty.clone();
+            return Expr { id: self.next, ty, line: e.line, kind: ExprKind::Op(name.clone(), vec![object]) };
         }
         let mut ty = self.ty(&e.ty, subst);
         let b = |s: &mut Self, e: &Expr| Box::new(s.expr(e, subst, class));

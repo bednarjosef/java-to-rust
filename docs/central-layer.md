@@ -133,7 +133,9 @@ together with all that gets its value from them ([`truths.rs`](../crates/central
 was C once says `(blocked(x, y) & 1) != 0`. A variable that gets another value for good is another variable
 ([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. What a call does on the way
 to one of the positions of a copy between arrays comes before the copy
-([`placed.rs`](../crates/central/src/ahead/placed.rs)). A name that a test gives in the
+([`placed.rs`](../crates/central/src/ahead/placed.rs)). An object whose part
+gets a new value is found before that value is worked out, and only once, if the order can be told
+([`found.rs`](../crates/central/src/found.rs)): `let entry = stack.pop(); entry.total += next();`. A name that a test gives in the
 middle of a condition is given before it, or in a condition of its own after what is asked first
 ([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
