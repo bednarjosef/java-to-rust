@@ -9,8 +9,8 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, guards, hashes, holders, lookups, maker, methods, named,
-    outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, changed, direct, first, guards, hashes, holders, lookups, maker, methods,
+    named, outright, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -264,6 +264,7 @@ pub fn settle(
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
+    let changed: Step = &|main, support| Some((changed::changed(main)?, support));
     let steps = [
         certain,
         made,
@@ -274,6 +275,7 @@ pub fn settle(
         guards,
         elements,
         cases,
+        changed,
         direct,
         shorter,
         tails,

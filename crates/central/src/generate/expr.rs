@@ -28,6 +28,7 @@ enum Filled {
 }
 
 use super::exceptions::Fate;
+use super::numbers::undecided;
 use super::*;
 use crate::positions::Numbers;
 use crate::unions::VALUE;
@@ -47,6 +48,15 @@ pub fn tight(code: &str, prec: u8, least: u8) -> String {
 /// A number that is asked for its `min` or `max`: a loan has these as well, for other loans.
 pub fn compared(code: &str, prec: u8) -> String {
     if code.starts_with('*') { format!("({code})") } else { tight(code, prec, ATOM) }
+}
+
+/// The bits of the number `e`, written as `code`, as a number of the type `unsigned`.
+pub fn bits_of(e: &Expr, code: &(String, u8), unsigned: &str) -> String {
+    match e.kind {
+        ExprKind::Int(-1) => format!("{unsigned}::MAX"),
+        ExprKind::Int(n) if n < 0 => format!("({n}_{}) as {unsigned}", unsigned.replace('u', "i")),
+        _ => format!("{} as {unsigned}", tight(&code.0, code.1, AS)),
+    }
 }
 
 /// Whether the code, which binds as tightly as `prec`, ends in a cast: a `<` after it starts the
@@ -2156,12 +2166,8 @@ impl Gen<'_> {
             _ => b.clone(),
         };
         if op == BinOp::UShr {
-            let (signed, unsigned) = if *at == Type::I64 { ("i64", "u64") } else { ("i32", "u32") };
-            let bits = match l.kind {
-                ExprKind::Int(-1) => format!("{unsigned}::MAX"),
-                ExprKind::Int(n) if n < 0 => format!("({n}_{signed}) as {unsigned}"),
-                _ => format!("{} as {unsigned}", tight(&a.0, a.1, AS)),
-            };
+            let signed = if *at == Type::I64 { "i64" } else { "i32" };
+            let bits = bits_of(l, &a, &signed.replace('i', "u"));
             let code = format!("{bits} >> {}", tight(&b.0, b.1, 71));
             let code = self.operation(code, r);
             return self.own_val(format!("({code}) as {signed}"), AS, ty);
@@ -2169,6 +2175,16 @@ impl Gen<'_> {
         if op == BinOp::Rem && at.is_int() && matches!(r.kind, ExprKind::Int(0)) {
             return self.own_val(method("wrapping_rem"), ATOM, ty);
         }
+        // Two literals would be numbers with more digits.
+        let short = *at == Type::F32 && undecided(l) && undecided(r);
+        let a = if short { (self.operand(l), ATOM) } else { a };
+        // `a - -b`, for all that is no number of its own.
+        let (op, b) = match b.0.strip_prefix('-').filter(|b| !b.starts_with(|c: char| c.is_ascii_digit())) {
+            Some(rest) if op == BinOp::Sub && (b.1 == UNARY || b.1 == 80 && !b.0.contains(" as ")) => {
+                (BinOp::Add, (rest.to_string(), b.1))
+            }
+            _ => (op, b),
+        };
         let level = level(op);
         // Comparisons do not chain, and `a as i32 < b` reads as a generic type.
         let left = if level == 50 { 51 } else { level };
@@ -3510,7 +3526,7 @@ impl Gen<'_> {
             MethodKind::Ctor | MethodKind::Instance if self.family(&k.0).members.contains(&k.0) => {
                 snake(&self.variant(&k.0))
             }
-            _ => snake(&class.short),
+            _ => snake(class.short.strip_suffix("Methods").unwrap_or(&class.short)),
         };
         let class_short = class_short.trim_end_matches('_').to_string();
         let key = format!("{}.{}", k.0, k.1);
@@ -3524,9 +3540,15 @@ impl Gen<'_> {
         };
         let overloads = self.overloads(k);
         let least = overloads.iter().map(|o| self.p.methods[o].params.len()).min().unwrap_or(0);
+        let of_type = overloads
+            .iter()
+            .filter(|o| *o != k && !matches!(kind, MethodKind::Ctor))
+            .find_map(|o| by_type(&self.p.methods[k].params, &self.p.methods[o].params));
         let overloads = overloads.len();
-        // Overloads are told apart by what they take that the shortest one does not.
-        let more = if overloads > 1 && params > 0 {
+        // Overloads are told apart by what they take that the shortest one does not, or by its type.
+        let more = if let Some(kind) = of_type {
+            kind
+        } else if overloads > 1 && params > 0 {
             let m = &self.p.methods[k];
             with(&m.params[if m.params.len() > least { least } else { 0 }..])
         } else {
@@ -3636,6 +3658,9 @@ impl Gen<'_> {
             && others.iter().all(crate::infer::pure)
             && self.f.length(ty).is_none()
         {
+            if self.untold.contains(&id) {
+                return format!("Vec::{}::new()", self.container_ty(ty).trim_start_matches("Vec"));
+            }
             return "Vec::new()".to_string();
         }
         let elem = self.f.arg(ty, 0);
@@ -4439,6 +4464,47 @@ fn with(params: &[Param]) -> String {
     let names: Vec<String> =
         params.iter().map(|p| snake(&p.name).trim_end_matches('_').to_string()).collect();
     format!("with_{}", names.join("_"))
+}
+
+/// The word that tells a function from another that takes things of the same names: that for the
+/// first that has another type there.
+fn by_type(params: &[Param], others: &[Param]) -> Option<String> {
+    if params.len() != others.len() || params.iter().zip(others).any(|(a, b)| a.name != b.name) {
+        return None;
+    }
+    params.iter().zip(others).map(|(a, b)| (type_word(&a.ty), type_word(&b.ty))).find(|(a, b)| a != b)?.0
+}
+
+/// What a type is called in the name of a function: `max_f64`, `sort_strs`.
+fn type_word(ty: &Type) -> Option<String> {
+    let word = match ty {
+        Type::Bool => "bool",
+        Type::I8 => "i8",
+        Type::I16 => "i16",
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::Char => "char",
+        Type::F32 => "f32",
+        Type::F64 => "f64",
+        Type::Str => "str",
+        Type::Builder => "string",
+        Type::List(_) => "list",
+        Type::Set(_) => "set",
+        Type::Map(..) => "map",
+        Type::Deque(_) => "queue",
+        Type::Boxed(of) | Type::Opt(of) => return type_word(of),
+        Type::Array(of) => {
+            return match &**of {
+                Type::Array(of) => Some(format!("{}_rows", type_word(of)?)),
+                of => Some(format!("{}s", type_word(of)?)),
+            };
+        }
+        Type::Class(class, _) => {
+            return Some(snake(class.rsplit(['.', '$']).next()?).trim_end_matches('_').to_string());
+        }
+        _ => return None,
+    };
+    Some(word.to_string())
 }
 
 /// How many arguments are too many for a function to take, as clippy has it.

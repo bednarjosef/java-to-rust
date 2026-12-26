@@ -9,6 +9,7 @@ mod body;
 pub mod cases;
 pub mod certain;
 mod chains;
+pub mod changed;
 pub mod direct;
 pub mod edits;
 mod exceptions;
@@ -362,6 +363,8 @@ pub struct Gen<'a> {
     names_functions: bool,
     /// The next function that is written is what a local begins with: nothing else says its type.
     alone: bool,
+    /// The function that is written next goes straight to a call, which says what it takes.
+    given_away: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -394,6 +397,8 @@ pub struct Gen<'a> {
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
+    /// The new arrays that something is asked of at once: no place says their type.
+    untold: HashSet<u32>,
     /// The array that the copy at hand is of, if it is given up right after that.
     given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
@@ -579,6 +584,7 @@ impl<'a> Gen<'a> {
             like_helpers: BTreeSet::new(),
             handed: 0,
             alone: false,
+            given_away: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),
@@ -600,6 +606,7 @@ impl<'a> Gen<'a> {
             worth: None,
             offered: None,
             emptied: Vec::new(),
+            untold: HashSet::new(),
             given_up: None,
             parting: HashSet::new(),
         };

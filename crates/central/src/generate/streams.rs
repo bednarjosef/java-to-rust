@@ -145,16 +145,40 @@ impl Gen<'_> {
         }
         if let ExprKind::Items(items) = &e.kind {
             let elem = self.f.arg(ty, 0);
+            if let Some(lists) = self.lists_lent(items, elem) {
+                return of(format!("[{}].into_iter()", lists.join(", ")), elem, Mode::Ref);
+            }
             let items: Vec<String> = items.iter().map(|i| self.own(i, elem)).collect();
             return of(format!("[{}].into_iter()", items.join(", ")), elem, Mode::Own);
         }
+        // An element that is given to the function is the function's.
+        let given = matches!(&e.kind, ExprKind::Local(n) if self.flattened.last() == Some(n)
+            && self.locals.get(n).is_some_and(|l| matches!(l.mode, Mode::Own | Mode::Place)));
         let v = self.walked(e);
         let elem = self.f.arg(v.ty, 0);
         let base = tight(&v.code, v.prec, ATOM);
-        if v.mode == Mode::Own {
+        if v.mode == Mode::Own || given {
             return of(format!("{base}.into_iter()"), elem, Mode::Own);
         }
         self.copied(of(format!("{base}.iter()"), elem, Mode::Ref))
+    }
+
+    /// Lists that have names, for a stream that goes over them: `[first, rest]`.
+    fn lists_lent(&mut self, items: &[Expr], elem: Ty) -> Option<Vec<String>> {
+        let named = |i: &Expr| matches!(i.kind, ExprKind::Local(_));
+        let lists = matches!(self.f.shape(elem), Shape::List | Shape::Array) && self.f.length(elem).is_none();
+        if !lists || self.f.null(elem) || self.pooled_node(elem) || !items.iter().all(named) {
+            return None;
+        }
+        let lent = items.iter().map(|i| self.val(i, false)).collect::<Vec<_>>();
+        let first = lent.first()?.mode == Mode::Ref;
+        let same = lent.iter().all(|v| (v.mode == Mode::Ref) == first);
+        let shown = |v: Val| match v.mode {
+            Mode::Ref => v.code,
+            _ if same => format!("&{}", v.code),
+            _ => format!("&{}[..]", v.code),
+        };
+        Some(lent.into_iter().map(shown).collect())
     }
 
     /// Loans of what can be copied become copies.

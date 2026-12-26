@@ -121,7 +121,9 @@ features/DivisionAndRemainder
 features/DivisionByZero
 features/DollarEnumConstants
 features/EagerStaticObjects
+features/ElementsChangedInLoops
 features/ElseIfConditionBorrows
+features/EmptyArraysAskedAtOnce
 features/EncodingsByName
 features/EnumArrayForVarargs
 features/EnumArraysAsTypeVariableArrays
@@ -144,6 +146,7 @@ features/EnvironmentVariables
 features/EqualsIgnoreCaseThrowingReceiver
 features/ErasedElementIdentity
 features/ErrCharArrays
+features/ExactQuotientsAndPowers
 features/Exit
 features/FallThroughAssignsBeforeUse
 features/Families
@@ -169,6 +172,7 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
+features/FormatsWithNames
 features/FoundOrNot
 features/GenericArraysPassedOn
 features/GenericBridges
@@ -320,6 +324,7 @@ features/PublicCloneOfDates
 features/QualifiedSuper
 features/QualifiedThisOfSuperclass
 features/QuietInitializerCalls
+features/QuotientsOfMixedNumbers
 features/RangeAnalysisLoops
 features/RangeDivisionAtZero
 features/RangeDivisionByZero
@@ -337,6 +342,7 @@ features/SeparateToStringGroups
 features/SharedStringsInSwitchesAndConstructors
 features/ShiftDistances
 features/SmallIntegers
+features/SmallLibraryMethods
 features/SmallTypesInContainers
 features/StackCaptures
 features/StackFactories
@@ -438,6 +444,7 @@ features/WrittenInto
 features/YieldThroughFinally
 projects/library
 projects/protected_accessors
+whole-program/AbsentKeysLookedUp
 whole-program/AddedLists
 whole-program/AnnotatedWildcardCaptures
 whole-program/AnyCollection
@@ -553,6 +560,7 @@ whole-program/ListsFromMaps
 whole-program/ListsInTables
 whole-program/ListsKeptOpen
 whole-program/ListsLent
+whole-program/ListsSideBySide
 whole-program/LoansFromTables
 whole-program/LoansOfSharedObjects
 whole-program/LocalTables
@@ -658,6 +666,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
+whole-program/SmallCollectionMethods
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
 whole-program/SortedCopies

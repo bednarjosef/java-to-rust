@@ -915,6 +915,33 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
             let ExprKind::Items(items) = &args[0].kind else { unreachable!("checked") };
             Some(ExprKind::Int(items.len() as i64))
         }
+        // `Objects.hashCode(null)`, and `Objects.equals(null, null)`.
+        ExprKind::Op(name, args)
+            if name == "hash" && matches!(&args[..], [Expr { kind: ExprKind::Null, .. }]) =>
+        {
+            Some(ExprKind::Int(0))
+        }
+        ExprKind::Op(name, args)
+            if name == "equals"
+                && matches!(
+                    &args[..],
+                    [Expr { kind: ExprKind::Null, .. }, Expr { kind: ExprKind::Null, .. }]
+                ) =>
+        {
+            Some(ExprKind::Bool(true))
+        }
+        // The text of a new array without elements, and how many it has.
+        ExprKind::Op(name, args)
+            if matches!(name.as_str(), "text" | "array.text" | "array.len" | "len")
+                && args.len() == 1
+                && empty(&args[0]) =>
+        {
+            Some(match (name.as_str(), &args[0].ty) {
+                ("array.len" | "len", _) => ExprKind::Int(0),
+                (_, Type::Array(of)) if **of == Type::Char => ExprKind::Str(String::new()),
+                _ => ExprKind::Str("[]".into()),
+            })
+        }
         // Values of different kinds are never equal.
         ExprKind::Op(name, args)
             if name == "equals"
@@ -994,6 +1021,20 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 _ => None,
             };
             same.map(|s| ExprKind::Bool(s == (*op == BinOp::Eq)))
+        }
+        ExprKind::Op(name, args)
+            if let [Expr { kind: ExprKind::Int(a), .. }, Expr { kind: ExprKind::Int(b), .. }] = &args[..]
+                && matches!(name.as_str(), "math.floor_div" | "math.floor_mod" | "math.ceil_div")
+                && let (Some(quotient), Some(left)) = (a.checked_div(*b), a.checked_rem(*b)) =>
+        {
+            // The remainder has the sign of what is divided.
+            let below = left != 0 && (left < 0) != (*b < 0);
+            let n = match name.as_str() {
+                "math.floor_div" => quotient - i64::from(below),
+                "math.floor_mod" => left + if below { *b } else { 0 },
+                _ => quotient + i64::from(left != 0 && !below),
+            };
+            bits(&e.ty).filter(|b| n == n << (64 - b) >> (64 - b)).map(|_| ExprKind::Int(n))
         }
         ExprKind::Binary { op, l, r } => match (&l.kind, &r.kind, op) {
             (ExprKind::Int(a), ExprKind::Int(b), BinOp::Lt) => Some(ExprKind::Bool(a < b)),
@@ -1202,11 +1243,17 @@ fn lacks(c: &Expr) -> Option<&str> {
     }
 }
 
+/// `new int[0]`
+fn empty(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::NewArray(sizes) if matches!(sizes[0].kind, ExprKind::Int(0)) && sizes.iter().all(crate::infer::pure))
+}
+
 fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut left = std::mem::take(body).into_iter();
     while let Some(mut s) = left.next() {
         match &mut s.kind {
+            StmtKind::Each { over, .. } if empty(over) => continue,
             StmtKind::If { c, t, e } => {
                 stmts(t);
                 stmts(e);

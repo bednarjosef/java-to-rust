@@ -333,7 +333,9 @@ impl Gen<'_> {
         self.assignments.clear();
         let Some(m) = self.p.methods.get(key) else { return };
         let mut targets = HashSet::new();
-        let (reads, called, assignments) = (&mut self.reads, &mut self.called, &mut self.assignments);
+        self.untold.clear();
+        let (reads, called, assignments, untold) =
+            (&mut self.reads, &mut self.called, &mut self.assignments, &mut self.untold);
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| match &e.kind {
@@ -347,6 +349,10 @@ impl Gen<'_> {
                 }
                 ExprKind::Local(n) if !targets.contains(&e.id) => {
                     reads.insert(n.clone());
+                }
+                ExprKind::Op(_, args) => {
+                    let new = args.first().filter(|a| matches!(a.kind, ExprKind::NewArray(_)));
+                    untold.extend(new.map(|a| a.id));
                 }
                 ExprKind::Call { recv: None, method, .. } => {
                     called.insert(snake(method.split('/').next().unwrap_or(method)));

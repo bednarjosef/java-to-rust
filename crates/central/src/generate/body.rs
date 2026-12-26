@@ -1404,7 +1404,8 @@ impl Gen<'_> {
                     || v.code.contains("collect()")
             }
             ExprKind::NewArray(_) => {
-                v.code.contains("collect()")
+                v.code == "Vec::new()"
+                    || v.code.contains("collect()")
                     || v.code.contains("Default::default()")
                     || self.f.null(self.f.arg(ty, 0))
             }
@@ -3374,9 +3375,9 @@ impl Gen<'_> {
             };
             let one = !body.contains('\n') && !body.contains(';') && !body.is_empty() || early;
             if one {
-                code.push_str(&format!("{}{guard} => {body},\n", pats.join(" | ")));
+                code.push_str(&format!("{}{guard} => {body},\n", super::matches::one_of(&pats)));
             } else {
-                code.push_str(&format!("{}{guard} => {{\n{body}\n}}\n", pats.join(" | ")));
+                code.push_str(&format!("{}{guard} => {{\n{body}\n}}\n", super::matches::one_of(&pats)));
             }
         }
         let all = !everything.is_empty() && covered.is_superset(&everything);
