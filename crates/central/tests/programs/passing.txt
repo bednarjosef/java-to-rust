@@ -213,7 +213,6 @@ features/ForEachIterable
 features/ForEachNullStringAsObject
 features/ForEachSplitAsObject
 features/ForEachSplitNameClash
-features/FormatsHandedOn
 features/FormatsWithNames
 features/FoundOrNot
 features/FoundWhereItIsMissing
@@ -543,6 +542,7 @@ features/WideningSwitchArms
 features/WildcardReferenceMessages
 features/WrapperSizes
 features/YieldThroughFinally
+porter/FormatsHandedOn
 porter/TablesThatShareRows
 projects/library
 projects/protected_accessors
