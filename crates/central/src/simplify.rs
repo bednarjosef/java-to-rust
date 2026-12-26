@@ -1321,6 +1321,9 @@ pub fn expr(p: &Closed, strict: &BTreeSet<String>, within: Of, e: &mut Expr) {
                 (ExprKind::Null, ExprKind::Null) => Some(true),
                 (ExprKind::Null, k) | (k, ExprKind::Null) if there(k) => Some(false),
                 (ExprKind::Int(a), ExprKind::Int(b)) => Some(a == b),
+                (ExprKind::Enum { class: a, name: x }, ExprKind::Enum { class: b, name: y }) => {
+                    Some(a == b && x == y)
+                }
                 (ExprKind::Null, _) if never(r) => Some(true),
                 (_, ExprKind::Null) if never(l) => Some(true),
                 // `if (this == other) return true;`, before a comparison that finds the same.
