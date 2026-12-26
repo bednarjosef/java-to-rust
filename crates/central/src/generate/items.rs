@@ -107,6 +107,8 @@ type Shared = (String, String, String);
 pub(super) struct Later {
     of: Option<(String, String)>,
     code: String,
+    /// Nothing that runs before can change what the value comes to.
+    still: bool,
 }
 
 /// Works out before the world is made what only takes other values that it starts with: gives the
@@ -147,7 +149,7 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
             own.push_str(&part[end..]);
         }
         let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
-        let whole = open
+        let whole = (open || later.still)
             && !mentions(&own, "world")
             && !wanted.contains(&name.as_str())
             && read.iter().chain([&name.as_str()]).all(known);
@@ -2161,7 +2163,11 @@ impl Gen<'_> {
             self.group = method.clone();
             if s.ty == Type::Void {
                 let run = Stmt { line: 0, kind: StmtKind::Expr(s.init.clone().expect("code has a value")) };
-                after.push(Later { of: None, code: self.stmts(std::slice::from_ref(&run), &Tail::None) });
+                after.push(Later {
+                    of: None,
+                    code: self.stmts(std::slice::from_ref(&run), &Tail::None),
+                    still: false,
+                });
                 earlier.push(run);
                 begun.push(s.class.clone());
                 continue;
@@ -2245,11 +2251,31 @@ impl Gen<'_> {
                     begun.push(s.class.clone());
                 }
                 let of = pre.is_empty().then(|| (name.clone(), code.clone()));
-                after.push(Later { of, code: format!("{pre}world.{name} = {code};\n") });
+                let still = !touched && self.is_still(init);
+                after.push(Later { of, code: format!("{pre}world.{name} = {code};\n"), still });
                 fields.push((name, shown, empty));
             }
         }
         (constants, fields, after)
+    }
+
+    /// Whether the value only takes texts, numbers and patterns that stay as they are, and nothing of the
+    /// program runs for it.
+    fn is_still(&self, init: &Expr) -> bool {
+        let mut still = true;
+        let mut see = |e: &Expr| match &e.kind {
+            ExprKind::Static { class, name } => {
+                let one = self.p.statics.iter().find(|s| s.class == *class && s.name == *name);
+                let plain = matches!(&e.ty, Type::Lib(of) if of == "Pattern")
+                    || matches!(e.ty, Type::Str)
+                    || e.ty.is_prim();
+                still &= plain && one.is_some_and(|s| s.is_final);
+            }
+            ExprKind::Call { .. } | ExprKind::New { .. } => still = false,
+            _ => {}
+        };
+        walk_expr(init, &mut see, &mut |_| {});
+        still
     }
 
     /// The structs of the parts of what the program shares, by their names, and its fields with one for

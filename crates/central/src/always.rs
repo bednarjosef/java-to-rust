@@ -392,7 +392,7 @@ fn ends(s: &Stmt) -> bool {
 
 /// `copy(null, 0, to, 0, 8);`: all that a statement does is to fail, where a field that is never
 /// given anything stood for what it needs. Nothing after it runs.
-fn stop_at_nothing(p: &mut Closed) -> bool {
+pub fn stop_at_nothing(p: &mut Closed) -> bool {
     let mut gone: HashSet<ExprId> = HashSet::new();
     each_expr(p, &mut |e| {
         if matches!(e.kind, ExprKind::Null) && p.needed.contains(&e.id) {
