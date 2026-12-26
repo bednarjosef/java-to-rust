@@ -43,6 +43,9 @@ pub struct Closed {
     pub lone: BTreeSet<String>,
     /// The fields that a class has from an object that was a part of its own: where that had them.
     pub joined: BTreeMap<(String, String), (String, String)>,
+    /// The parameters whose arrays have to be kept in the same way as those that they are given,
+    /// though the methods only look at them.
+    pub tied: BTreeSet<(MethodKey, usize)>,
     /// How many places held each such object.
     pub held: BTreeMap<String, usize>,
     /// That of them which what is shared is called after.

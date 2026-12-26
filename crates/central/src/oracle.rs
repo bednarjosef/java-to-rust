@@ -88,6 +88,8 @@ struct Oracle<'a> {
 pub enum Ask<'a> {
     /// The methods that ask for a pool, and the family that is to be in it if it is one of objects.
     Pool(Option<&'a str>, &'a [&'a MethodKey]),
+    /// The kind of arrays that are to be in a pool, by their node.
+    Arrays(u32),
     /// Fields, by class and name, that nothing reads.
     Unread(&'a [(String, String)]),
     /// The classes whose objects are compared or shown, and the methods that something asks for: what
@@ -463,6 +465,14 @@ impl Oracle<'_> {
         for round in 0..rounds {
             let before = repairs.clone();
             let draft = self.draft(repairs)?;
+            for r in &draft.repairs {
+                // What a pool lends is lent in one way.
+                if let Repair::PoolNode(node) = r
+                    && instead(Ask::Arrays(*node)) == Answer::Yes
+                {
+                    return Ok(Repaired::Instead(HashSet::new()));
+                }
+            }
             for r in draft.repairs.difference(&before) {
                 let blamed: Vec<&MethodKey> = blamed.iter().collect();
                 if shares(r).is_some_and(|family| instead(Ask::Pool(family, &blamed)) == Answer::Yes) {

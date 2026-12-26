@@ -234,6 +234,7 @@ features/LambdaObjects
 features/LambdasCapturingNullableStrings
 features/LargeArraysSharingBlocks
 features/LentAndMovedInOneCall
+features/LentArrays
 features/LettersByNumber
 features/ListCursorLoops
 features/LocalClasses

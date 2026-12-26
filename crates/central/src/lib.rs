@@ -66,6 +66,7 @@ mod kinds;
 mod laid;
 mod layout;
 pub mod left;
+mod lent;
 mod letters;
 mod loose;
 mod made;
@@ -560,6 +561,15 @@ fn accepted(
                 Ask::Pool(_, methods) if large => {
                     let known = known_names.get_or_init(|| tries.known(&closed, &facts));
                     return if tries.follow(known, &mut next, methods) { Answer::Later } else { Answer::No };
+                }
+                Ask::Arrays(node) => {
+                    let tied: Vec<_> = facts.tied(node).cloned().collect();
+                    first.tied.extend(tied.iter().cloned());
+                    (!tied.is_empty()).then(|| {
+                        let mut with = closed.clone();
+                        with.tied.extend(tied);
+                        with
+                    })
                 }
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
                 Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),

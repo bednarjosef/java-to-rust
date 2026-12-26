@@ -395,6 +395,8 @@ pub struct Gen<'a> {
     top: bool,
     /// Those statements.
     pre: String,
+    /// What comes after the statement, where something can.
+    post: Option<String>,
     /// The locals that the method reads, and how often it assigns each.
     reads: HashSet<String>,
     /// The functions that it calls: what a pattern names is not called the same.
@@ -629,6 +631,7 @@ impl<'a> Gen<'a> {
             beside: false,
             top: false,
             pre: String::new(),
+            post: None,
             reads: HashSet::new(),
             called: HashSet::new(),
             assignments: HashMap::new(),

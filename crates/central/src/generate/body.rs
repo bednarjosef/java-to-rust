@@ -268,6 +268,9 @@ impl Gen<'_> {
             let last = rest.is_empty();
             self.line = body[i].line;
             let outer = std::mem::take(&mut self.pre);
+            let after = matches!(body[i].kind, StmtKind::Let { .. })
+                || matches!(&body[i].kind, StmtKind::Expr(e) if e.ty == Type::Void);
+            let outer_post = std::mem::replace(&mut self.post, after.then(String::new));
             let cleared = rest
                 .first()
                 .and_then(emptied)
@@ -341,6 +344,8 @@ impl Gen<'_> {
                 used += 1;
             }
             let pre = std::mem::replace(&mut self.pre, outer);
+            let post = std::mem::replace(&mut self.post, outer_post).unwrap_or_default();
+            let code = if post.is_empty() { code } else { format!("{}\n{post}", code.trim_end()) };
             // What a block could hide by its names, were it not one.
             let around = if code.starts_with('{') || code.contains(" = {") || code.starts_with("return {") {
                 let known = [&self.locals, &self.narrow, &self.built].into_iter();
@@ -3009,7 +3014,7 @@ impl Gen<'_> {
     }
 
     /// Whether no failure that something catches leaves the statements.
-    fn unseen_failures(&self, body: &[Stmt]) -> bool {
+    pub fn unseen_failures(&self, body: &[Stmt]) -> bool {
         let (values, panics) = self.leaving(body, &BTreeSet::new());
         values.is_empty() && panics.is_empty()
     }

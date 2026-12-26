@@ -567,7 +567,7 @@ impl<'a> Find<'a> {
         }
         let node = self.facts.root(ty.node);
         match self.facts.shape(self.facts.arg(ty, 0)) {
-            Shape::Prim(t) if whole(t) => Some((Place::Elements(node), t.clone())),
+            Shape::Prim(t) if whole(t) => Some((Place::Elements(self.facts.first_alike(node)), t.clone())),
             _ => None,
         }
     }
@@ -1281,7 +1281,8 @@ impl<'a> Find<'a> {
     fn fix(&mut self, e: &Expr) {
         if let Some(ty) = self.type_of(e) {
             let nodes = self.within(ty);
-            self.fixed.extend(nodes.into_iter().map(|(node, _)| Place::Elements(node)));
+            let first = |node| Place::Elements(self.facts.first_alike(node));
+            self.fixed.extend(nodes.into_iter().map(|(node, _)| first(node)));
         }
     }
 
