@@ -964,6 +964,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetOnlyElsewhere
 whole-program/SetsForLists
 whole-program/SetsOfTexts
+whole-program/SettingsCopied
 whole-program/SettingsInLines
 whole-program/SeveralAtOnce
 whole-program/SharedNotes
