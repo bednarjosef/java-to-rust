@@ -10,6 +10,7 @@ pub mod cases;
 pub mod certain;
 mod chains;
 pub mod changed;
+mod compared;
 pub mod direct;
 pub mod edits;
 mod exceptions;

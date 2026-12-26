@@ -138,6 +138,12 @@ impl<'a> Unions<'a> {
     fn done(mut self) -> Result<(Unions<'a>, Closed), Vec<Place>> {
         let mut out = self.p.clone();
         self.program(&mut out);
+        // What the families are made of is known now.
+        let any = self.own.is_empty();
+        for (k, m) in out.methods.iter_mut().filter(|_| any) {
+            self.method = k.clone();
+            rewrite_stmts(m.body.get_or_insert_default(), &mut |e| self.compared(e));
+        }
         let caught = crate::simplify::caught(self.p, "Cast");
         let mut fields = HashMap::new();
         for (name, c) in &out.classes {
@@ -527,7 +533,6 @@ impl<'a> Unions<'a> {
             // SAFETY: the parts of `e` are apart from one another, and nothing else looks at them.
             self.expr(unsafe { &mut *x }, params);
         }
-        let line = e.line;
         match &mut e.kind {
             ExprKind::Cond { t, e, .. } => {
                 self.coerce(t, &own);
@@ -548,12 +553,8 @@ impl<'a> Unions<'a> {
             }
             ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } => {
                 let missing = matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null);
-                if !self.own.is_empty() {
-                    if !missing {
-                        self.same(e);
-                    }
-                } else if !missing && (self.union(&l.ty).is_some() || self.union(&r.ty).is_some()) {
-                    self.error(line, "whether two values of any kind are the same object".into());
+                if !self.own.is_empty() && !missing {
+                    self.same(e);
                 }
             }
             ExprKind::Op(name, args) => {
@@ -666,6 +667,33 @@ impl<'a> Unions<'a> {
         }
     }
 
+    /// `first == second` for values of any kind.
+    fn compared(&mut self, e: &mut Expr) {
+        let ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } = &e.kind else { return };
+        if matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null) {
+            return;
+        }
+        if self.objects(l, r) {
+            self.same(e);
+        } else if self.union(&l.ty).is_some() || self.union(&r.ty).is_some() {
+            self.error(e.line, "whether two values of any kind are the same object".into());
+        }
+    }
+
+    /// Whether no two that are compared can both be texts or numbers, of which Java makes new objects as it
+    /// likes, so that the test is one between objects of the program.
+    fn objects(&self, l: &Expr, r: &Expr) -> bool {
+        let object = |t: &Type| matches!(t, Type::Class(c, _) if self.p.classes.get(c).is_some_and(|c| c.kind != ClassKind::Record));
+        match (self.union(&l.ty), self.union(&r.ty)) {
+            (Some(a), Some(b)) => a == b && self.all[a].members.iter().all(|m| object(&m.of)),
+            (Some(u), None) | (None, Some(u)) => {
+                let one = if self.union(&l.ty).is_some() { r } else { l };
+                object(&one.ty) && self.all[u].members.iter().any(|m| self.covers(&m.of, bare(&one.ty)))
+            }
+            (None, None) => false,
+        }
+    }
+
     /// `actor == Season.SPRING`, and `first == second` where both can be constants.
     fn same(&mut self, e: &mut Expr) {
         let line = e.line;
@@ -697,7 +725,8 @@ impl<'a> Unions<'a> {
             expr(Type::Bool, line, kind)
         };
         let found = if left && right {
-            let kinds: Vec<Type> = self.all[0].members.iter().map(|m| m.of.clone()).collect();
+            let of = self.union(&l.ty).expect("a family");
+            let kinds: Vec<Type> = self.all[of].members.iter().map(|m| m.of.clone()).collect();
             let start = equal(l.clone(), r.clone());
             kinds.iter().fold(start, |all, k| {
                 let both = holds(&l, k, "this#one", &|a| holds(&r, k, "other#one", &|b| equal(a.clone(), b)));

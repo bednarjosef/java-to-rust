@@ -817,13 +817,28 @@ fn of_this(p: &Closed, e: &Expr) -> Option<Type> {
 
 /// The classes whose `equals` finds nothing equal that is not of their own.
 fn strict(p: &Closed) -> BTreeSet<String> {
+    let other = |e: &mut Expr| {
+        if matches!(e.ty, Type::Class(..)) {
+            e.ty = Type::Str;
+        }
+    };
+    unequal(p, &other)
+}
+
+/// The classes whose `equals` says that nothing is equal to `null`.
+pub fn refusing_null(p: &Closed) -> BTreeSet<String> {
+    unequal(p, &|e: &mut Expr| (e.kind, e.ty) = (ExprKind::Null, Type::Null))
+}
+
+/// The classes whose `equals` is false for the parameter that `turned` makes of theirs.
+fn unequal(p: &Closed, turned: &dyn Fn(&mut Expr)) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (k, m) in p.methods.iter().filter(|(k, m)| k.1 == "equals/1" && m.params.len() == 1) {
         let Some(mut body) = m.body.clone() else { continue };
         let param = &m.params[0].name;
         rewrite_stmts(&mut body, &mut |e| {
-            if matches!(&e.kind, ExprKind::Local(n) if n == param) && matches!(e.ty, Type::Class(..)) {
-                e.ty = Type::Str;
+            if matches!(&e.kind, ExprKind::Local(n) if n == param) {
+                turned(e);
             }
             expr(p, &BTreeSet::new(), true, e);
         });
@@ -888,6 +903,7 @@ fn tests_there(f: &Expr) -> bool {
 
 fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
     let kind = match &mut e.kind {
+        ExprKind::Is { e: of, .. } if matches!(of.kind, ExprKind::Null) => Some(ExprKind::Bool(false)),
         ExprKind::Is { e: of, class } if pure(of) => match is(p, &of.ty, class) {
             // Every object that can be there is one.
             // `equals` is also given what is not of its class.
@@ -982,6 +998,14 @@ fn expr(p: &Closed, strict: &BTreeSet<String>, equals: bool, e: &mut Expr) {
                 ) =>
         {
             Some(ExprKind::Bool(true))
+        }
+        // `Objects.equals(x, null)`
+        ExprKind::Op(name, args)
+            if name == "equals"
+                && matches!(&args[..], [a, b] if matches!(b.kind, ExprKind::Null) && !p.needed.contains(&a.id)) =>
+        {
+            let (r, l) = (args.pop().map(Box::new), args.pop().map(Box::new));
+            l.zip(r).map(|(l, r)| ExprKind::Binary { op: BinOp::Eq, l, r })
         }
         // The text of a new array without elements, and how many it has.
         ExprKind::Op(name, args)
@@ -1313,7 +1337,6 @@ pub fn decided(p: &Closed, positions: &Positions) -> Option<Closed> {
     Some(out)
 }
 
-/// Takes the branches whose condition is known, and drops what follows an end.
 /// The local that is tested for `null`.
 fn lacks(c: &Expr) -> Option<&str> {
     match &c.kind {
@@ -1330,6 +1353,30 @@ fn empty(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::NewArray(sizes) if matches!(sizes[0].kind, ExprKind::Int(0)) && sizes.iter().all(crate::infer::pure))
 }
 
+/// What is known to be null where the test has said so is written as that: `if (x == null) return x;`.
+fn missing(test: &Expr, is: bool, body: &mut Vec<Stmt>) {
+    match &test.kind {
+        ExprKind::Logic { and, l, r } if *and == is => {
+            missing(l, is, body);
+            missing(r, is, body);
+        }
+        ExprKind::Binary { op, l, r }
+            if *op == if is { BinOp::Eq } else { BinOp::Ne } && matches!(r.kind, ExprKind::Null) =>
+        {
+            let ExprKind::Local(name) = &l.kind else { return };
+            if !crate::specialize::assigns(body, name) {
+                rewrite_stmts(body, &mut |e| {
+                    if matches!(&e.kind, ExprKind::Local(n) if n == name) {
+                        (e.kind, e.ty) = (ExprKind::Null, Type::Null);
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Takes the branches whose condition is known, and drops what follows an end.
 fn stmts(body: &mut Vec<Stmt>) {
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut left = std::mem::take(body).into_iter();
@@ -1337,6 +1384,8 @@ fn stmts(body: &mut Vec<Stmt>) {
         match &mut s.kind {
             StmtKind::Each { over, .. } if empty(over) => continue,
             StmtKind::If { c, t, e } => {
+                missing(c, true, t);
+                missing(c, false, e);
                 stmts(t);
                 stmts(e);
                 if let ExprKind::Bool(b) = c.kind {

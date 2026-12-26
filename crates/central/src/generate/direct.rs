@@ -2,7 +2,8 @@
 //! end, also where each way through a choice ends with such a call, `name.unwrap_or("null")` for
 //! `name.map_or("null", |it| it)`, `name.map_or("null", F)` for `name.map(F).map_or("null", |it| it)`,
 //! and `route.push(speed)` for `let item = speed; route.push(item)`. A loan that has a name for one use
-//! has none, and two new objects are compared without a pointer to them.
+//! has none, two new objects are compared without a pointer to them, and `name.map_or(0, |name| name.len())`
+//! is `if let Some(name) = name { name.len() } else { 0 }`.
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, times};
@@ -395,6 +396,26 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         }
     }
 
+    fn visit_expr_paren(&mut self, p: &'a syn::ExprParen) {
+        if let Expr::If(i) = &*p.expr
+            && let Some(new) = self.or_other(i)
+        {
+            self.edits.put(at(p), new);
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_paren(self, p);
+    }
+
+    fn visit_expr_if(&mut self, i: &'a syn::ExprIf) {
+        if let Some(new) = self.or_other(i) {
+            self.edits.put(at(i), new);
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_if(self, i);
+    }
+
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
         visit::visit_expr_binary(self, b);
         // `a == b` for `Rc::new(a) == Rc::new(b)`
@@ -416,6 +437,80 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+impl Look<'_, '_> {
+    /// `name.map_or(0, |name| name.len())` for `if let Some(name) = name { name.len() } else { 0 }`.
+    fn or_other(&self, i: &syn::ExprIf) -> Option<String> {
+        let Expr::Let(l) = &*i.cond else { return None };
+        let Pat::TupleStruct(some) = &*l.pat else { return None };
+        let (true, [Pat::Ident(name)]) =
+            (some.path.is_ident("Some"), &some.elems.iter().collect::<Vec<_>>()[..])
+        else {
+            return None;
+        };
+        if name.mutability.is_some() || name.by_ref.is_some() {
+            return None;
+        }
+        let (of, lent) = match &*l.expr {
+            Expr::Reference(r) if r.mutability.is_none() => (&*r.expr, ".as_ref()"),
+            e => (e, ""),
+        };
+        let place = matches!(of, Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Call(_));
+        let Expr::Block(other) = &*i.else_branch.as_ref()?.1 else { return None };
+        let ([Stmt::Expr(found, None)], [Stmt::Expr(other, None)]) =
+            (&i.then_branch.stmts[..], &other.block.stmts[..])
+        else {
+            return None;
+        };
+        let literal = |e: &Expr| matches!(e, Expr::Lit(_));
+        let known = match other {
+            Expr::Unary(u) => literal(&u.expr),
+            e => literal(e) || is_name(e, "None"),
+        };
+        let name = name.ident.to_string();
+        if !place || !known || !is_plain(found) || is_name(found, &name) {
+            return None;
+        }
+        let (of, found, other) = (&self.text[at(of)], &self.text[at(found)], &self.text[at(other)]);
+        let new = match other {
+            "false" => format!("{of}{lent}.is_some_and(|{name}| {found})"),
+            "true" => format!("{of}{lent}.is_none_or(|{name}| {found})"),
+            "None" => match found.strip_prefix("Some(").and_then(|f| f.strip_suffix(')')) {
+                Some(_) => return None,
+                None => format!("{of}{lent}.and_then(|{name}| {found})"),
+            },
+            _ => format!("{of}{lent}.map_or({other}, |{name}| {found})"),
+        };
+        (new.len() <= 80 && !new.contains('\n')).then_some(new)
+    }
+}
+
+/// Whether the expression is short of anything that leaves it, changes something, or has statements.
+fn is_plain(e: &Expr) -> bool {
+    struct Plain(bool);
+    impl<'a> Visit<'a> for Plain {
+        fn visit_expr(&mut self, e: &'a Expr) {
+            self.0 &= match e {
+                Expr::Binary(b) => !is_assignment(&b.op),
+                Expr::Path(_)
+                | Expr::Lit(_)
+                | Expr::Field(_)
+                | Expr::Index(_)
+                | Expr::MethodCall(_)
+                | Expr::Call(_)
+                | Expr::Cast(_)
+                | Expr::Paren(_)
+                | Expr::Reference(_)
+                | Expr::Unary(_) => true,
+                _ => false,
+            };
+            visit::visit_expr(self, e);
+        }
+    }
+    let mut plain = Plain(true);
+    plain.visit_expr(e);
+    plain.0
 }
 
 /// The object that is put behind a pointer: `a` in `Rc::new(a)`.
@@ -480,6 +575,21 @@ mod tests {
         );
         let new = text.replace("check(n)?;\nreturn Ok(());", "return check(n);");
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn what_can_be_missing_has_a_way_of_its_own() {
+        let text = |code: &str| format!("fn cost(name: Option<&str>) -> i32 {{\n{code}\n}}\n");
+        let new = |code: &str| direct(&text(code));
+        assert_eq!(
+            new("3 + (if let Some(name) = name { size(name) } else { -1 })"),
+            Some(text("3 + name.map_or(-1, |name| size(name))"))
+        );
+        assert_eq!(
+            new("keep(if let Some(it) = &self.kept { it.done } else { false })"),
+            Some(text("keep(self.kept.as_ref().is_some_and(|it| it.done))"))
+        );
+        assert_eq!(new("if let Some(name) = name { read(name)? } else { 0 }"), None);
     }
 
     #[test]

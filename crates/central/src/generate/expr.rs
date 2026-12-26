@@ -482,7 +482,20 @@ impl Gen<'_> {
     pub fn element(&mut self, items: &Expr, index: &Expr, fate: Fate, get: &'static str, write: bool) -> Val {
         let a = self.container(items, write);
         let at = self.index(index);
-        let v = self.element_at(a, at, fate, get, write);
+        let v = if a.code.starts_with("self.") && self.writes_this(index) {
+            // `self.rows[self.next()]`: the object changes before anything of it is lent.
+            let name = self.free_name("at");
+            let v = self.element_at(a, name.clone(), fate, get, write);
+            let (loan, mode) = match v.mode {
+                Mode::Place if self.is_copy(v.ty) => ("", Mode::Own),
+                Mode::Place if write => ("&mut ", Mode::Mut),
+                Mode::Place => ("&", Mode::Ref),
+                mode => ("", mode),
+            };
+            Val { code: format!("{{ let {name} = {at}; {loan}{} }}", v.code), prec: BLOCK, mode, ..v }
+        } else {
+            self.element_at(a, at, fate, get, write)
+        };
         if !self.holds_parts(items) {
             return v;
         }
@@ -4533,6 +4546,7 @@ fn found_if(test: &str, a: &str, b: &str) -> Option<String> {
 
 /// `if test { a } else { b }`, where `b` can be such an expression itself.
 pub fn two_ways(test: &str, a: &str, b: &str) -> String {
+    let test = super::body::headed(test);
     if b.starts_with("if ") && whole_if(b) {
         return format!("if {test} {{ {a} }} else {b}");
     }

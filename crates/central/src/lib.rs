@@ -82,6 +82,7 @@ mod sentinels;
 mod settings;
 mod settled;
 mod shifted;
+mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
@@ -589,6 +590,10 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty()
         && let Some(with) = collections::improve(&closed, &facts)
     {
+        facts = infer::infer(&with);
+        closed = with;
+    }
+    if let Some(with) = shortcuts::improve(&closed, &facts) {
         facts = infer::infer(&with);
         closed = with;
     }

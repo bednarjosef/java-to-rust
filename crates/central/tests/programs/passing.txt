@@ -36,10 +36,12 @@ features/ArrayWriteIndexFromCall
 features/Arrays
 features/ArraysAndObjects
 features/ArraysCopyOfReferences
+features/ArraysEqualsAndHash
 features/ArraysEqualsInts
 features/ArraysFillNull
 features/ArraysHandedBack
 features/ArraysOfArraysAsObjectArrays
+features/ArraysSetAll
 features/ArraysSortInts
 features/ArraysSortStrings
 features/AsciiCharAt
@@ -48,6 +50,7 @@ features/AssignedInNullTest
 features/AssignedInTryOrThrown
 features/AssignedReceiverMessages
 features/AssignmentInTernaryOr
+features/AssignmentsInConditions
 features/BegunRightAway
 features/BitsOfConditions
 features/BlankCharacters
@@ -93,11 +96,14 @@ features/CompoundThroughNullableField
 features/ConcatOfNullableStrings
 features/ConcatOfThrowingOperands
 features/ConcatenationChangesThis
+features/ConditionalOfLiterals
 features/ConditionalOfMixedTypes
 features/ConditionalPromotion
 features/ConditionalTextArguments
 features/ConditionsAsText
+features/ConstantBodyFieldInLambda
 features/ConstantConditionAssignments
+features/ConstantFormatInTry
 features/Constants
 features/ConstructorAssignmentOrder
 features/ConstructorNamesThatClash
@@ -128,6 +134,7 @@ features/EncodingsByName
 features/EnumArrayForVarargs
 features/EnumArraysAsTypeVariableArrays
 features/EnumBodiesOfInterfaceMethods
+features/EnumBodyForeignField
 features/EnumCallOnTestedObject
 features/EnumConstantBodies
 features/EnumConstantBodyHelpers
@@ -143,7 +150,10 @@ features/EnumValueOfNullName
 features/Enums
 features/EnumsImplementingInterfaces
 features/EnvironmentVariables
+features/EqualToWhatMayBeMissing
+features/EqualsArgumentEffects
 features/EqualsIgnoreCaseThrowingReceiver
+features/EqualsShortcut
 features/ErasedElementIdentity
 features/ErrCharArrays
 features/ExactQuotientsAndPowers
@@ -174,10 +184,12 @@ features/ForEachSplitAsObject
 features/ForEachSplitNameClash
 features/FormatsWithNames
 features/FoundOrNot
+features/FoundWhereItIsMissing
 features/GenericArraysPassedOn
 features/GenericBridges
 features/GenericClosures
 features/GenericFailures
+features/GenericInheritedEquals
 features/GenericInnerClassOfGenericClass
 features/GenericIntersectionBounds
 features/GenericVarargs
@@ -191,6 +203,7 @@ features/HeapArrayBoundsGuards
 features/HeldInBranches
 features/Hello
 features/Identity
+features/IdentityShortcut
 features/IdiomaticBooleans
 features/IdiomaticConstantBounds
 features/IdiomaticSelfUpdates
@@ -209,6 +222,7 @@ features/InitializerBlocks
 features/InitializerBlocksAfterSuper
 features/InitializerNamedMethod
 features/InitializerOrder
+features/InitializersReadEarlierFields
 features/InnerClassTrees
 features/InnerClasses
 features/InnerClassesOfGenericsAndEnums
@@ -240,6 +254,7 @@ features/LocalMemberClasses
 features/LocalNullPointerMessages
 features/LocalTypesInBlocks
 features/LocalsDeclaredInsideTry
+features/LocalsSetInLoopsAndTries
 features/LocalsSharedByCases
 features/LongArithmetic
 features/LoopBoundGrowsInBody
@@ -256,6 +271,7 @@ features/MethodReferenceNullArguments
 features/MethodReferences
 features/Methods
 features/MinCursorLeft
+features/MixedFloatArithmetic
 features/MixedImplementors
 features/NamedPlaces
 features/NarrowedArrayCopies
@@ -309,6 +325,7 @@ features/OverflowAnalysis
 features/OverloadedPrimitives
 features/OverrideGroupMutation
 features/OverridesThatCannotThrow
+features/OwnEqualsByHand
 features/OwnedTypeArguments
 features/PartsOfLines
 features/PartsOfWideTexts
@@ -346,12 +363,14 @@ features/SmallIntegers
 features/SmallLibraryMethods
 features/SmallTypesInContainers
 features/StackCaptures
+features/StackCursorsOfOneClass
 features/StackFactories
 features/StackObjectFieldsFromTheSlot
 features/StackObjects
 features/StackObjectsInLists
 features/StackObjectsMovedPastArgumentCopies
 features/StackObjectsMovedToTheHeap
+features/StackObjectsNamedWhereTheyLeave
 features/StackObjectsOfSameNamedVariables
 features/StackReceivers
 features/StatementForms
@@ -390,6 +409,7 @@ features/SwitchOnEnum
 features/SwitchOnFieldThenMutate
 features/SwitchesThatReturn
 features/SynchronizedInFinally
+features/TableWithOwnRows
 features/TailReturns
 features/TextOrBuffer
 features/TextPartsThatChangeAnObject
@@ -408,6 +428,8 @@ features/ThrownMessagesOfLocals
 features/ThrowsWhileMakingTheMessage
 features/ToString
 features/ToStringUnderCatch
+features/TranslatedEscapes
+features/TranslatedEscapesUncaught
 features/TryAssignedAfterValue
 features/TryAssignedEnumsAndBoxes
 features/TryAssignedInBranches
@@ -461,6 +483,7 @@ whole-program/BankOfAccounts
 whole-program/BesideItsWhole
 whole-program/BigNumberBits
 whole-program/BigNumbersGrow
+whole-program/BitCompressExpand
 whole-program/BitSetsAndTokens
 whole-program/BitSetsFromNumbers
 whole-program/BoardOfTasks
@@ -547,11 +570,13 @@ whole-program/KeptForGood
 whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
+whole-program/KeysWithOwnEquals
 whole-program/KindsOfTheSameName
 whole-program/KindsThatMayBeMissing
 whole-program/LambdaInAnonymousField
 whole-program/LambdaInFormat
 whole-program/LambdasInConstantBodies
+whole-program/LanguagesPassedAlong
 whole-program/LentFunctions
 whole-program/LibraryCounters
 whole-program/LimitsThatAreNone
@@ -601,6 +626,7 @@ whole-program/NullMessagesOfBoundReferences
 whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAmong
 whole-program/NumbersAndLetters
+whole-program/ObjectMethodsOfBoxes
 whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
@@ -671,6 +697,7 @@ whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
+whole-program/SkipListValues
 whole-program/SmallCollectionMethods
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords

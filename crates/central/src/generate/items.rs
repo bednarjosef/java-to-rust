@@ -179,6 +179,10 @@ impl Gen<'_> {
             }
             Wanted::Hash(i) => {
                 let name = self.names[&i].clone();
+                if let Some(text) = self.hash_of_compared(i) {
+                    self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\n{text}}}\n}}\n"));
+                    return;
+                }
                 self.want(Wanted::HashCode(i));
                 self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nstate.write_i32(self.hash_code());\n}}\n}}\n"));
             }
@@ -1512,9 +1516,28 @@ impl Gen<'_> {
 
     // ---- the program
 
+    /// Whether a value of the type has numbers in it that Rust has no `Eq` for.
     fn fractions_in(&self, t: Ty) -> bool {
-        let n = self.f.node(t);
-        matches!(n.shape, Shape::Prim(Type::F32 | Type::F64)) || n.args.iter().any(|a| self.fractions_in(*a))
+        fn within(g: &Gen<'_>, t: Ty, seen: &mut HashSet<String>) -> bool {
+            let n = g.f.node(t);
+            if let Shape::Class(c) = &n.shape {
+                let family = g.family(c);
+                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                // One that has an equality of its own has all of it.
+                return !g.is_exception(c)
+                    && !family.members.is_empty()
+                    && family.storage == Storage::Value
+                    && seen.insert(family.name.clone())
+                    && (records() || g.compares_all(family))
+                    && family.members.iter().any(|m| {
+                        let mut fields = g.p.classes[m].fields.iter();
+                        fields.any(|f| within(g, g.f.fields[&(m.clone(), f.name.clone())], seen))
+                    });
+            }
+            matches!(n.shape, Shape::Prim(Type::F32 | Type::F64))
+                || n.args.iter().any(|a| within(g, *a, seen))
+        }
+        within(self, t, &mut HashSet::new())
     }
 
     /// Whether a failure of the program holds an object of the family.

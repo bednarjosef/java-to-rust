@@ -1819,7 +1819,7 @@ impl Gen<'_> {
                             out = Some(format!("break '{next};"));
                             break;
                         }
-                        let named = label.is_some() || blocks || next.is_some();
+                        let named = blocks || next.is_some();
                         *used |= named;
                         let word = if again { "continue" } else { "break" };
                         out = Some(if named { format!("{word} '{rust};") } else { format!("{word};") });
@@ -4244,7 +4244,7 @@ fn without_missing(t: &[Stmt], name: &str) -> Option<Vec<Stmt>> {
 
 /// What stands before the braces of a loop or a test: `for x in (Row { y }).cells() {`, where an
 /// object that is made in it would take the braces for its own.
-fn headed(code: &str) -> String {
+pub fn headed(code: &str) -> String {
     let made = code.contains(" { ") && syn::parse_str::<syn::Expr>(&format!("if {code} {{}}")).is_err();
     if !made {
         return code.to_string();

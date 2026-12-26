@@ -308,7 +308,7 @@ impl Gen<'_> {
     }
 
     /// Whether the expression calls a method that changes the object that the code is of.
-    fn writes_this(&self, e: &Expr) -> bool {
+    pub fn writes_this(&self, e: &Expr) -> bool {
         let mut found = false;
         walk_expr(
             e,
@@ -339,8 +339,14 @@ impl Gen<'_> {
                 _ => crate::infer::pure(e),
             }
         }
-        if self.unlike(a, b) && calm(a) && calm(b) {
-            return (not.to_string(), ATOM);
+        if self.unlike(a, b) {
+            let code: String =
+                [a, b].into_iter().filter(|e| !calm(e)).map(|e| self.val(e, false).code + "; ").collect();
+            return if code.is_empty() {
+                (not.to_string(), ATOM)
+            } else {
+                (format!("{{ {code}{not} }}"), BLOCK)
+            };
         }
         let one = self.f.of(a);
         if let Some(class) = self.own_equals(one) {
@@ -374,8 +380,15 @@ impl Gen<'_> {
                 _ => 0,
             }
         };
-        let (a, b) = (of(a), of(b));
-        a != 0 && b != 0 && a != b && a != 7
+        let (one, other) = (of(a), of(b));
+        let apart = |g: &Self| {
+            let family = |e: &Expr| match g.f.shape(g.f.of(e)) {
+                Shape::Class(c) => g.plan.family_of.get(c).copied(),
+                _ => None,
+            };
+            family(a).zip(family(b)).is_some_and(|(a, b)| a != b)
+        };
+        one != 0 && other != 0 && one != 7 && (one != other || one == 6 && apart(self))
     }
 
     /// The same of two arrays by what is in them.
@@ -852,7 +865,9 @@ impl Gen<'_> {
                 return;
             }
             let equal = own(self, "equals/1");
-            let record = family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record);
+            // What Rust derives compares each field, as a record does.
+            let record = family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record)
+                || equal.is_some() && self.compares_all(&family);
             if equal.is_none() && !record && family.shared {
                 self.derives.entry(index).or_default().insert(if what == "Hash" {
                     "same Hash"
@@ -866,7 +881,7 @@ impl Gen<'_> {
                 self.d.repair(Repair::Pool(family.name.clone()));
                 return;
             }
-            if equal.is_some() {
+            if equal.is_some() && !record {
                 self.want(if what == "Hash" { Wanted::Hash(index) } else { Wanted::Equal(index) });
                 return;
             }

@@ -79,12 +79,18 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     lifetimes::shorter(directory, texts, externs)
 }
 
-/// The code without the ways to what every program knows by its name.
-fn known_names(code: &str) -> String {
+/// The code without the ways to what every program knows by its name, or `main` does.
+fn known_names(code: &str, main: &str) -> String {
     let mut code = code.to_string();
     for (module, name) in [("string", "String"), ("string", "ToString"), ("vec", "Vec"), ("option", "Option")]
     {
         code = code.replace(&format!("std::{module}::{name}::"), &format!("{name}::"));
+    }
+    if let Some((_, rest)) = code.split_once("support::")
+        && let Some((name, _)) = rest.split_once("::")
+        && main.lines().any(|l| l.starts_with("use support::") && crate::generate::mentions(l, name))
+    {
+        code = code.replace(&format!("support::{name}::"), &format!("{name}::"));
     }
     code
 }
@@ -374,7 +380,7 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let at = |k: &str| s[k].as_u64().map(|n| n as usize);
                 let main = file.ends_with("main.rs");
                 let known = main || file.ends_with("support.rs");
-                let text = known_names(s["suggested_replacement"].as_str()?);
+                let text = known_names(s["suggested_replacement"].as_str()?, &texts.main);
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
             let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
@@ -384,6 +390,14 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
             };
             if !parts.iter().all(whole) {
                 continue;
+            }
+            // A name that nothing uses is only a test.
+            if lint == "unused_variables"
+                && let [(main, start, ..)] = &parts[..]
+                && let text = if *main { &texts.main } else { texts.support.as_ref()? }
+                && let Some((from, to, test)) = crate::trim::without_name(text, *start)
+            {
+                parts = vec![(*main, from, to, test)];
             }
             // `0..=(n as usize)`: nothing binds less than a range does.
             parts.iter_mut().filter(|p| lint == "range_plus_one" && p.3.ends_with(')')).for_each(|p| {
