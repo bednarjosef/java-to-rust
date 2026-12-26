@@ -349,6 +349,9 @@ impl Look<'_> {
         if test.method != "is_some" || !is_steady(&test.receiver) {
             return None;
         }
+        if let Some(new) = self.named_there(i, &test.receiver) {
+            return Some(new);
+        }
         let Expr::Field(f) = &*test.receiver else { return None };
         let syn::Member::Named(name) = &f.member else { return None };
         let place = self.at(&*test.receiver);
@@ -366,6 +369,28 @@ impl Look<'_> {
             (at(&*i.cond), format!("let Some({name}) = {place}.clone()")),
             (found.clone(), name.to_string()),
         ])
+    }
+
+    /// `if x.done.is_some() { let done = x.done.take().unwrap(); .. }`: `if let Some(done) = x.done.take() { .. }`.
+    fn named_there(&self, i: &syn::ExprIf, place: &Expr) -> Option<Vec<(At, String)>> {
+        let first @ Stmt::Local(l) = i.then_branch.stmts.first()? else { return None };
+        let init = l.init.as_ref().filter(|i| i.diverge.is_none())?;
+        let (Pat::Ident(name), Expr::MethodCall(unwrap)) = (&l.pat, &*init.expr) else { return None };
+        let of = match &*unwrap.receiver {
+            Expr::MethodCall(m)
+                if m.args.is_empty()
+                    && ["take", "clone", "as_ref", "as_mut", "as_deref", "as_deref_mut"]
+                        .iter()
+                        .any(|n| m.method == n) =>
+            {
+                &*m.receiver
+            }
+            e => e,
+        };
+        (unwrap.method == "unwrap" && self.at(of) == self.at(place)).then(|| {
+            let test = format!("let Some({}) = {}", self.at(name), self.at(&*unwrap.receiver));
+            vec![(at(&*i.cond), test), (at(first), String::new())]
+        })
     }
 
     /// `if x.is_none() { x = Some(Vec::new()); } x.as_mut().unwrap().push(1);`:
@@ -453,6 +478,14 @@ fn is_named(p: &Pat, name: &syn::Ident) -> bool {
         Pat::Type(t) => is_named(&t.pat, name),
         _ => false,
     }
+}
+
+/// `found.map(|part| part.as_str())`
+fn is_shown(m: &syn::ExprMethodCall) -> bool {
+    m.method == "map"
+        && matches!(m.args.first(), Some(Expr::Closure(c))
+            if matches!((&*c.body, c.inputs.first()), (Expr::MethodCall(text), Some(Pat::Ident(p)))
+                if text.method == "as_str" && is_name(&text.receiver, &p.ident.to_string())))
 }
 
 /// `at` for `at.map_or(-1, |i| i as i32)`: nothing is less than the first position, as -1 is.
@@ -624,6 +657,37 @@ impl<'a> Visit<'a> for Look<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         self.unwrapped(&m.receiver);
+        if let Expr::MethodCall(shown) = &*m.receiver
+            && is_shown(shown)
+            && m.args.is_empty()
+        {
+            // `found.get(1).map(|part| part.as_str()).is_some()`
+            if m.method == "is_some" || m.method == "is_none" {
+                self.found.push((at(&*shown.receiver).end..at(shown).end, String::new()));
+            }
+            // `found.get(1).map(|part| part.as_str()).unwrap()`: `&found[1]`
+            if m.method == "unwrap"
+                && let Expr::MethodCall(get) = &*shown.receiver
+                && get.method == "get"
+                && let Some(part @ Expr::Lit(_)) = get.args.first()
+                && matches!(&*get.receiver, Expr::Path(_))
+            {
+                self.found.push((at(m), format!("&{}[{}]", self.at(&*get.receiver), self.at(part))));
+                return;
+            }
+        }
+        // `letters[..letters.len()].iter()`
+        if let Expr::Index(i) = &*m.receiver
+            && let Expr::Range(r) = &*i.index
+            && r.start.is_none()
+            && matches!(r.limits, syn::RangeLimits::HalfOpen(_))
+            && let Some(Expr::MethodCall(len)) = r.end.as_deref()
+            && len.method == "len"
+            && is_steady(&i.expr)
+            && self.at(&*len.receiver) == self.at(&*i.expr)
+        {
+            self.found.push((at(&*i.expr).end..at(i).end, String::new()));
+        }
         visit::visit_expr_method_call(self, m);
     }
 
@@ -760,6 +824,25 @@ mod tests {
             shorter(&whole(&format!("h({} < {})", number("1"), number("2")))),
             Some(whole(&format!("h({} < {})", position("1"), position("2"))))
         );
+    }
+
+    #[test]
+    fn what_is_there_has_a_name() {
+        let whole = |f: &str| format!("fn f(&mut self) {{\n{f}\n}}\n");
+        let text =
+            whole("if self.text.is_some() {\nlet text = self.text.take().unwrap();\nself.give(text);\n}");
+        let new = whole("if let Some(text) = self.text.take() {\n\nself.give(text);\n}");
+        assert_eq!(shorter(&text), Some(new));
+        assert_eq!(shorter(&text.replace("= self.text.", "= self.other.")), None);
+    }
+
+    #[test]
+    fn parts_that_a_pattern_finds() {
+        let whole = |f: &str| format!("fn f(found: Captures, all: &[char]) {{\n{f}\n}}\n");
+        let part = "found.get(1).map(|part| part.as_str())";
+        let new = whole("g(found.get(1).is_some(), &found[1], all.iter())");
+        let text = whole(&format!("g({part}.is_some(), {part}.unwrap(), all[..all.len()].iter())"));
+        assert_eq!(shorter(&text), Some(new));
     }
 
     #[test]

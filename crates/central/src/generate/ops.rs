@@ -2620,7 +2620,7 @@ impl Gen<'_> {
                 let text = self.text_of(from);
                 let shown = text.strip_prefix('&').filter(|t| !t.ends_with(']')).unwrap_or(&text).to_string();
                 // What a call gives is asked for once, for the number and for the message.
-                let mut calls = shown.contains('?');
+                let mut calls = shown.contains('?') || shown.matches('(').count() > 1;
                 let twice = |e: &Expr| matches!(e.kind, ExprKind::Call { .. } | ExprKind::Concat(_));
                 walk_expr(from, &mut |e| calls |= twice(e), &mut |_| {});
                 // No text at all is no number either.
