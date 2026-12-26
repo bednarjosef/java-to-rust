@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,367 of 1,891 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,372 of 1,896 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 524 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
