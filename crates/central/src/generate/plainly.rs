@@ -1769,6 +1769,12 @@ mod tests {
     }
 
     #[test]
+    fn a_place_that_may_be_missing_is_asked_for() {
+        becomes("rows[at];\ng();", "_ = rows[at];\ng();");
+        becomes("rows[3];\ng();", "g();");
+    }
+
+    #[test]
     fn what_is_taken_leaves_nothing() {
         becomes(
             "let old = std::mem::take(&mut o.rows);\no.rows = Vec::new();\ng(old, o);",

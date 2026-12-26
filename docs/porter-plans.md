@@ -22,18 +22,17 @@ in memory, ready to be polished. This decides what to do where there is a choice
 
 ## Where it stands
 
-`leaner-code` is ahead of `main` and is what to go on from. On it the 286 unit tests pass and clippy is
-clean. Its full check over all sets has not been run to the end since the last branches came in, nor has
-the battle simulator been ported with them: do both before it goes into `main`. The last full check, on
-an earlier state (c4b9239), had 1,131 of 1,360 programs right; the other 229 are for the most part of
-sets that test the exact translator's reach.
+`leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
+the full check over all sets has 1,292 of 1,817 programs right, and every program of `passing.txt` and
+of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 525 are for
+the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
 [`tools/ports/port.py`](../tools/ports/port.py) fetches real projects at a fixed revision, ports a
 program that uses each, and compares it with Java. Known results:
 
 | Project | Result |
 |---|---|
-| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, 0.14 s against Java's 3 s and more (at 59c34cf, before `renewed.rs`, `paired.rs` and the last merges) |
+| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,300 lines, ported in 442 s |
 | commons-lang (two programs), commons-codec, commons-cli, t-digest, exp4j, JAMA, java-diff-utils, qrcodegen, javaluator, commonmark | same as Java, no `todo!`, each when it was last run; of these only exp4j was run again after the last merges |
 | chesslib, Lox, commons-csv | same as Java, no `todo!`, not run again after the last merges |
 | minimal-json | same as Java, with one `todo!` that is not reached: `indexOf` of an object that several places share, by its own `equals` |
