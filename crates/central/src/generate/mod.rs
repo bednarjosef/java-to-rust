@@ -5,6 +5,7 @@ pub mod added;
 pub mod alike;
 mod arguments;
 pub mod arms;
+pub mod attempted;
 mod bindings;
 mod body;
 pub mod cases;

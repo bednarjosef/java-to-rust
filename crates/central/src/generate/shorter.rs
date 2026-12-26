@@ -4,7 +4,7 @@
 
 use super::edits::{At, Edits, at};
 use super::gathered::calm;
-use super::syntax::{all_functions, arguments, bare, goes_first, is_name, times, times_alone};
+use super::syntax::{all_functions, arguments, bare, goes_first, is_name, still, times, times_alone};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -197,7 +197,10 @@ impl Look<'_> {
         if a.guard.is_some() || b.guard.is_some() {
             return None;
         }
-        if let (Some(value), Some(failure)) = (one_name(&a.pat, "Ok"), one_name(&b.pat, "Err"))
+        let unasked = matches!(&b.pat, Pat::TupleStruct(p) if p.path.is_ident("Err")
+            && matches!(p.elems.first(), Some(Pat::Wild(_))));
+        let failure = if unasked { Some("_".to_string()) } else { one_name(&b.pat, "Err") };
+        if let (Some(value), Some(failure)) = (one_name(&a.pat, "Ok"), failure)
             && is_name(&a.body, &value)
             && !matches!(&*b.body, Expr::Block(_) | Expr::Match(_) | Expr::If(_))
             && calm(&b.body)
@@ -205,7 +208,11 @@ impl Look<'_> {
             && !self.is_lent(&m.expr)
         {
             let (x, other) = (self.at(&*m.expr), self.at(&*b.body));
-            return Some(format!("{x}.unwrap_or_else(|{failure}| {other})"));
+            return Some(if unasked && still(&b.body) {
+                format!("{x}.unwrap_or({other})")
+            } else {
+                format!("{x}.unwrap_or_else(|{failure}| {other})")
+            });
         }
         if !none {
             return None;

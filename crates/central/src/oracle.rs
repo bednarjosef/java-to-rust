@@ -10,10 +10,10 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, cases, caught, certain, changed, direct, fields, first, flat, function_names,
-    gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe, methods, named,
-    one_name, otherwise, outright, parted, root, shorter, stacks, steady, syntax, tails, twins, unfolded,
-    unlocked, usual, whole,
+    added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
+    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
+    methods, named, one_name, otherwise, outright, parted, root, shorter, stacks, steady, syntax, tails,
+    twins, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -276,6 +276,7 @@ pub fn settle(
     let flat: Step = &|main, support| Some((flat::flat(main)?, support));
     let shorter: Step = &|main, support| Some((shorter::shorter(main)?, support));
     let otherwise: Step = &|main, support| Some((otherwise::otherwise(main)?, support));
+    let attempted: Step = &|main, support| Some((attempted::attempted(main)?, support));
     let caught: Step = &|main, support| Some((caught::caught(main)?, support));
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
@@ -308,6 +309,7 @@ pub fn settle(
         flat,
         gathered,
         direct,
+        attempted,
         caught,
         otherwise,
         shorter,
