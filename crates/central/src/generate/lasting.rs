@@ -12,6 +12,8 @@ pub enum Source {
     This,
     Param(usize),
     World,
+    /// A static, which is always there.
+    Always,
 }
 
 pub type Sources = BTreeSet<Source>;
@@ -25,12 +27,16 @@ impl Gen<'_> {
             return ("", result);
         }
         if keys.iter().all(|k| self.gives_fixed(k)) {
-            return ("", result.replace('&', "&'static ").replace("'static 'static", "'static"));
+            return ("", fixed(&result));
         }
         let instance = self.p.methods[&keys[0]].kind == MethodKind::Instance;
         let mut from = Sources::new();
         for key in keys {
             from.extend(self.sources(key));
+        }
+        // What is always there lasts as long as anything.
+        if from.remove(&Source::Always) && from.is_empty() {
+            return ("", fixed(&result));
         }
         let first = usize::from(instance);
         let params = self.p.methods[&keys[0]].params.len();
@@ -39,6 +45,7 @@ impl Gen<'_> {
             Source::This => 0,
             Source::Param(i) => first + i,
             Source::World => first + params,
+            Source::Always => unreachable!("it was taken out"),
         };
         let mut wanted: Vec<usize> = from.iter().map(place).filter(|i| loans.contains(i)).collect();
         let known = if instance && loans.contains(&0) {
@@ -207,7 +214,9 @@ impl Gen<'_> {
                 self.trace(key, e, inner, out, local);
             }
             ExprKind::Static { class, name } => {
-                if !self.constant(class, name).is_some() {
+                if self.held_static(class, name).is_some() {
+                    out.insert(Source::Always);
+                } else if self.constant(class, name).is_none() {
                     world(out);
                 }
             }
@@ -240,6 +249,7 @@ impl Gen<'_> {
                 for s in from {
                     match s {
                         Source::World => world(out),
+                        Source::Always => _ = out.insert(Source::Always),
                         Source::This => {
                             if let Some(recv) = recv {
                                 self.trace(key, recv, inner, out, local);
@@ -261,6 +271,11 @@ impl Gen<'_> {
     fn pooled_type(&self, t: Ty) -> bool {
         matches!(self.f.shape(t), Shape::Class(c) if self.pooled(c)) || self.pooled_node(t)
     }
+}
+
+/// The type of loans of what is always there.
+fn fixed(text: &str) -> String {
+    text.replace('&', "&'static ").replace("'static 'static", "'static")
 }
 
 /// The type with a name for its loans.

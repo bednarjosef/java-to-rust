@@ -468,9 +468,13 @@ pub fn marked(code: &str) -> (&str, &str) {
 fn iterator(items: &str, mode: Mode) -> String {
     let (marks, items) = marked(items);
     let simple = |s: &str| s.chars().all(|c| c.is_alphanumeric() || "_.".contains(c)) && !s.contains("..");
-    let code = if let Some(list) = items.strip_prefix("&mut ").filter(|l| simple(l)) {
+    let lent = |how: &str| {
+        let list = items.strip_prefix(how)?;
+        Some(list.strip_prefix('*').unwrap_or(list)).filter(|l| simple(l))
+    };
+    let code = if let Some(list) = lent("&mut ") {
         format!("{list}.iter_mut()")
-    } else if let Some(list) = items.strip_prefix('&').filter(|l| simple(l)) {
+    } else if let Some(list) = lent("&") {
         format!("{list}.iter()")
     } else if simple(items) && !items.is_empty() {
         match mode {
