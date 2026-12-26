@@ -194,9 +194,11 @@ fn own(p: &Closed, class: &str) -> BTreeSet<String> {
 fn only(p: &Closed) -> Vec<String> {
     let sites = Sites::find(p);
     let is = |class: &&String| {
-        let Some([(site, _)]) = sites.made.get(*class).map(Vec::as_slice) else { return false };
+        let Some([(site, ctor)]) = sites.made.get(*class).map(Vec::as_slice) else { return false };
         let own = own(p, class);
         p.classes.get(*class).is_some_and(|c| c.kind == ClassKind::Class)
+            // What is left of one has nothing more to give.
+            && ctor != NOTHING
             && !site.again
             && site.from.as_ref().is_none_or(|from| sites.once(p, from, &mut Vec::new()))
             && !p.created.iter().any(|c| c != *class && own.iter().any(|o| p.extends(c, o)))

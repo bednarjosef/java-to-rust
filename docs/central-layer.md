@@ -109,7 +109,9 @@ each place. A variable that gets another value for good is another variable
 middle of a condition is given before it, or in a condition of its own after what is asked first
 ([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
-([`given.rs`](../crates/central/src/given.rs)). A visitor is a `match` on what it visits
+([`given.rs`](../crates/central/src/given.rs)). A constructor does what it does with the object as a
+whole, such as to hand it on, only once the object has all of its fields, if nothing can tell
+([`made.rs`](../crates/central/src/made.rs)): in Java they are missing until then. A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
 ([`built.rs`](../crates/central/src/built.rs)). An object that looks through a text for a pattern, match

@@ -38,7 +38,14 @@ public class NotesCopied {
       notes.add("size");
       return row.withSize(0);
     }
-    return row;
+    return row.size() > 90 ? shrunk(row, notes) : row;
+  }
+
+  static Row shrunk(Row row, List<String> notes) {
+    if (row.size() % 2 == 1) {
+      notes.add("odd");
+    }
+    return row.withSize(row.size() / 10);
   }
 
   static Row read(String name, int size) {
@@ -70,8 +77,8 @@ public class NotesCopied {
 
   public static void main(String[] args) {
     Shelf shelf = new Shelf();
-    String[] names = {"pine", "oak", "spruce", "birch", "sequoia"};
-    int[] sizes = {4, 3, -2, 12, -1};
+    String[] names = {"pine", "oak", "spruce", "birch", "sequoia", "yew"};
+    int[] sizes = {4, 3, -2, 12, -1, 135};
     for (int i = 0; i < names.length; i++) {
       Row row = read(names[i], sizes[i]);
       System.out.println(row + " " + shelf.put(row));
