@@ -1,7 +1,9 @@
 //! How long what a method lends lasts: as long as what it was found in. Where the head of a function
 //! does not say that by itself, the loans get a name: `fn longer<'a>(a: &'a str, b: &'a str) -> &'a str`.
 
+use super::items::Parameter;
 use super::*;
+use crate::construct;
 use crate::ir::Pat;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -14,6 +16,10 @@ pub enum Source {
     World,
     /// A static, which is always there.
     Always,
+    /// What the object holds a loan of.
+    Held,
+    /// What the object that a parameter gives holds a loan of.
+    HeldBy(usize),
 }
 
 pub type Sources = BTreeSet<Source>;
@@ -34,6 +40,11 @@ impl Gen<'_> {
         for key in keys {
             from.extend(self.sources(key));
         }
+        // What the object only holds a loan of lasts longer than the object.
+        let looks = instance && self.plan.holds_loan(&keys[0].0);
+        if from.remove(&Source::Held) && from.iter().all(|s| *s == Source::Always) {
+            return ("", named(&result));
+        }
         // What is always there lasts as long as anything.
         if from.remove(&Source::Always) && from.is_empty() {
             return ("", fixed(&result));
@@ -43,9 +54,9 @@ impl Gen<'_> {
         let loans: Vec<usize> = (0..list.len()).filter(|i| elided(&list[*i])).collect();
         let place = |s: &Source| match s {
             Source::This => 0,
-            Source::Param(i) => first + i,
+            Source::Param(i) | Source::HeldBy(i) => first + i,
             Source::World => first + params,
-            Source::Always => unreachable!("it was taken out"),
+            Source::Always | Source::Held => unreachable!("it was taken out"),
         };
         let mut wanted: Vec<usize> = from.iter().map(place).filter(|i| loans.contains(i)).collect();
         let known = if instance && loans.contains(&0) {
@@ -61,9 +72,35 @@ impl Gen<'_> {
             return ("", result);
         }
         for i in wanted {
-            list[i] = named(&list[i]);
+            let by = i >= first && from.contains(&Source::HeldBy(i - first)) && list[i].contains("<'_>");
+            list[i] = if by { held(&list[i]) } else { named(&list[i]) };
+        }
+        if looks {
+            // The type has a loan of that name.
+            list.iter_mut().for_each(|p| *p = p.replace("'a", "'b"));
+            return ("<'b>", named(&result).replace("'a", "'b"));
         }
         ("<'a>", named(&result))
+    }
+
+    /// Has the parameters of a constructor last as long as the loans that the object is made with.
+    pub fn last_as_objects(&self, key: &MethodKey, params: &mut [Parameter], plan: &construct::Plan) {
+        let mut roots = Vec::new();
+        for part in &plan.parts {
+            let construct::Part::Field(name, e) = part else { continue };
+            let lent = self.plan.lends(&key.0, name);
+            let looks = || matches!(self.f.shape(self.f.of(e)), Shape::Class(c) if self.plan.holds_loan(c));
+            if lent || looks() {
+                roots.push((*e, !lent));
+            }
+        }
+        for s in self.traced(key, roots, &mut |k: &MethodKey| self.sources(k)) {
+            match s {
+                Source::Param(i) => params[i].last(&named),
+                Source::HeldBy(i) => params[i].last(&held),
+                _ => {}
+            }
+        }
     }
 
     /// Whether all that the method gives is written out in it.
@@ -141,11 +178,27 @@ impl Gen<'_> {
 
     /// The same, where `inner` says it of the methods that this one calls.
     fn sources_by(&self, key: &MethodKey, inner: &mut dyn FnMut(&MethodKey) -> Sources) -> Sources {
+        let mut returned = Vec::new();
+        walk(self.p.methods[key].body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            if let StmtKind::Return(Some(e)) = &s.kind {
+                let looks = matches!(self.f.shape(self.f.of(e)), Shape::Class(c) if self.plan.holds_loan(c));
+                returned.push((e, looks));
+            }
+        });
+        self.traced(key, returned, inner)
+    }
+
+    /// Where the values come from, each with whether that is asked of the loans in an object instead.
+    fn traced<'e>(
+        &'e self,
+        key: &MethodKey,
+        mut returned: Vec<(&'e Expr, bool)>,
+        inner: &mut dyn FnMut(&MethodKey) -> Sources,
+    ) -> Sources {
         let mut out = Sources::new();
         let Some(body) = self.p.methods[key].body.as_deref() else { return out };
         let values: RefCell<HashMap<&str, Vec<&Expr>>> = RefCell::new(HashMap::new());
         let given = |name, e| values.borrow_mut().entry(name).or_default().push(e);
-        let mut returned = Vec::new();
         walk(
             body,
             &mut |e| match &e.kind {
@@ -164,20 +217,65 @@ impl Gen<'_> {
             &mut |s| match &s.kind {
                 StmtKind::Let { name, init: Some(init), .. } => given(name, init),
                 StmtKind::Each { name, over, .. } => given(name, over),
-                StmtKind::Return(Some(e)) => returned.push(e),
                 _ => {}
             },
         );
         let values = values.into_inner();
         let mut seen = HashSet::new();
-        while let Some(e) = returned.pop() {
-            self.trace(key, e, inner, &mut out, &mut |n: &str| {
-                if seen.insert(n.to_string()) {
-                    returned.extend(values.get(n).into_iter().flatten().copied());
+        while let Some((e, held)) = returned.pop() {
+            let mut local = |n: &str, held: bool| {
+                if seen.insert((n.to_string(), held)) {
+                    returned.extend(values.get(n).into_iter().flatten().map(|e| (*e, held)));
                 }
-            });
+            };
+            if held {
+                self.trace_held(key, e, inner, &mut out, &mut local);
+            } else {
+                self.trace(key, e, inner, &mut out, &mut local);
+            }
         }
         out
+    }
+
+    /// The same for what the object that `e` gives holds a loan of.
+    fn trace_held<'e>(
+        &self,
+        key: &MethodKey,
+        e: &'e Expr,
+        inner: &mut dyn FnMut(&MethodKey) -> Sources,
+        out: &mut Sources,
+        local: &mut dyn FnMut(&'e str, bool),
+    ) {
+        match &e.kind {
+            ExprKind::This => _ = out.insert(Source::Held),
+            ExprKind::Field { obj, .. } | ExprKind::Cast(obj) => self.trace_held(key, obj, inner, out, local),
+            ExprKind::Local(n) => {
+                if let Some(i) = self.p.methods[key].params.iter().position(|p| p.name == *n) {
+                    out.insert(Source::HeldBy(i));
+                }
+                local(n, true);
+            }
+            ExprKind::Cond { t, e, .. } => {
+                self.trace_held(key, t, inner, out, local);
+                self.trace_held(key, e, inner, out, local);
+            }
+            ExprKind::New { ctor, args } => {
+                let Type::Class(class, _) = &e.ty else { return };
+                let ctor = (class.clone(), ctor.clone());
+                for (i, a) in args.iter().enumerate() {
+                    match self
+                        .f
+                        .shape(self.f.locals[&(ctor.clone(), self.p.methods[&ctor].params[i].name.clone())])
+                    {
+                        Shape::Class(c) if self.plan.holds_loan(c) => {
+                            self.trace_held(key, a, inner, out, local)
+                        }
+                        _ => self.trace(key, a, inner, out, local),
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn trace<'e>(
@@ -186,7 +284,7 @@ impl Gen<'_> {
         e: &'e Expr,
         inner: &mut dyn FnMut(&MethodKey) -> Sources,
         out: &mut Sources,
-        local: &mut dyn FnMut(&'e str),
+        local: &mut dyn FnMut(&'e str, bool),
     ) {
         let method = &self.p.methods[key];
         let group = self.group_of(key);
@@ -203,13 +301,16 @@ impl Gen<'_> {
                         out.insert(Source::Param(i));
                     }
                 }
-                local(n);
+                local(n, false);
             }
             ExprKind::This => {
                 let place = self.pooled(&key.0) && !self.by_loan(&key.0, &group, None);
                 out.insert(if place { Source::World } else { Source::This });
             }
             _ if self.pooled_type(self.f.of(e)) => world(out),
+            ExprKind::Field { obj, class, name } if self.plan.lends(class, name) => {
+                self.trace_held(key, obj, inner, out, local);
+            }
             ExprKind::Field { obj: e, .. } | ExprKind::Index { array: e, .. } | ExprKind::Cast(e) => {
                 self.trace(key, e, inner, out, local);
             }
@@ -260,6 +361,16 @@ impl Gen<'_> {
                                 self.trace(key, a, inner, out, local);
                             }
                         }
+                        Source::Held => {
+                            if let Some(recv) = recv {
+                                self.trace_held(key, recv, inner, out, local);
+                            }
+                        }
+                        Source::HeldBy(i) => {
+                            if let Some(a) = args.get(i) {
+                                self.trace_held(key, a, inner, out, local);
+                            }
+                        }
                     }
                 }
             }
@@ -278,8 +389,13 @@ fn fixed(text: &str) -> String {
     text.replace('&', "&'static ").replace("'static 'static", "'static")
 }
 
+/// The type with a name for the loans that its objects hold.
+fn held(text: &str) -> String {
+    text.replace("<'_>", "<'a>")
+}
+
 /// The type with a name for its loans.
-fn named(text: &str) -> String {
+pub fn named(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 6);
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('&') {

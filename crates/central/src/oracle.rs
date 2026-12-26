@@ -614,6 +614,17 @@ impl Oracle<'_> {
             }
             // In a large program each round takes long, and what is left can be left open.
             let stuck = self.large && round >= fewest.1 + STUCK;
+            // Nothing else helps: whoever only looks at something gets a value of its own instead.
+            if !moved || stuck {
+                let held = draft.written.borrowed.iter().map(|(c, x)| Repair::Held(c.clone(), x.clone()));
+                let held: Vec<Repair> =
+                    held.filter(|r| !banned.contains(r) && !draft.repairs.contains(r)).collect();
+                if !held.is_empty() {
+                    self.say(|| format!("  without the loans of {held:?}"));
+                    repairs.extend(held);
+                    continue;
+                }
+            }
             if !moved || stuck || round + 1 == rounds {
                 // What only came up lately may still find its form without the rest.
                 let old = |e: &Complaint| methods_at(e).iter().any(|k| wrong[*k] >= STUCK);
@@ -1790,7 +1801,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,
         Repair::Return(_) | Repair::Place(..) => 4,
-        Repair::Reload(_) => 5,
+        Repair::Reload(_) | Repair::Held(..) => 5,
         Repair::PoolNode(_) => 7,
         Repair::Several(_) => 3,
         Repair::Pool(_) => 8,

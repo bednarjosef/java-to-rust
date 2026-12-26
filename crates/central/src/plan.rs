@@ -111,6 +111,8 @@ pub enum Repair {
     Wrap(ExprId),
     /// The function values of this kind change what they capture: they are `FnMut`.
     Changing(u32),
+    /// The objects have a value of their own in the field, by its class and name, instead of a loan.
+    Held(String, String),
     /// Nothing to fall back to: the text between two of these marks is what these methods became.
     Here(Vec<MethodKey>),
 }
@@ -188,6 +190,8 @@ pub struct Found {
     pub changed: Option<Arc<HashSet<u32>>>,
     /// The parameters that lend words of the program.
     pub said: Option<Arc<HashSet<(MethodKey, usize)>>>,
+    /// The fields that can hold a loan of what their objects are made with.
+    pub borrowed: Option<Arc<BTreeSet<(String, String)>>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
     /// What the last generators started with.
@@ -406,6 +410,10 @@ pub struct Plan {
     pub changed: Arc<HashSet<u32>>,
     /// The parameters that lend words of the program, by their places.
     pub said: Arc<HashSet<(MethodKey, usize)>>,
+    /// The fields that hold a loan of what their objects are made with.
+    pub borrowed: BTreeSet<(String, String)>,
+    /// The families whose objects have such a field, or hold one that has: their types say `<'a>`.
+    pub looking: BTreeSet<usize>,
 }
 
 /// The classes of every variable, method and field that the program really uses, and those with code
@@ -493,12 +501,13 @@ impl Plan {
         for n in &names {
             groups.entry(find(&group, n)).or_default().push(n.to_string());
         }
-        let (touches, changed, said) = {
+        let (touches, changed, said, borrowed) = {
             let mut known = d.known();
             let touches = known.touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone();
             let changed = known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone();
             let said = known.said.get_or_insert_with(|| Arc::new(crate::said::said(p))).clone();
-            (touches, changed, said)
+            let borrowed = known.borrowed.get_or_insert_with(|| Arc::new(crate::borrowed::find(p, f)));
+            (touches, changed, said, borrowed.clone())
         };
         let mut plan = Plan {
             families: Vec::new(),
@@ -516,6 +525,8 @@ impl Plan {
             touches,
             changed,
             said,
+            borrowed: BTreeSet::new(),
+            looking: BTreeSet::new(),
         };
         plan.effects(p, f);
         for classes in groups.into_values() {
@@ -580,12 +591,94 @@ impl Plan {
                 parts,
             });
         }
-        plan.storage(p, f, d);
+        plan.borrowed = borrowed.iter().filter(|x| plan.can_look(p, d, x)).cloned().collect();
+        // What one of them leads to can have a place in a pool, or be copied as it is, after all, and
+        // so can an object that holds one that looks at something.
+        loop {
+            plan.storage(p, f, d);
+            plan.find_looking(p, f);
+            let kept = plan.kept_for_long(p, f);
+            let held = |x: &(String, String)| {
+                let t = f.fields[x];
+                let looks =
+                    matches!(f.shape(t), Shape::Class(c) if plan.looking.contains(&plan.family_of[c]));
+                looks || plan.is_copy(f, d, t) || kept.contains(&plan.family_of[&x.0])
+            };
+            let held: Vec<_> = plan.borrowed.iter().filter(|x| held(x)).cloned().collect();
+            if held.is_empty() {
+                break;
+            }
+            held.iter().for_each(|x| _ = plan.borrowed.remove(x));
+        }
         plan.boxes(p, f);
         plan.varied(p, d);
         plan.optional(p, f);
         plan.find_dispatched(p);
         plan
+    }
+
+    /// Whether the field can hold a loan, as far as the shape of its class goes and what has been
+    /// decided says.
+    fn can_look(&self, p: &Closed, d: &Decisions, (class, field): &(String, String)) -> bool {
+        let family = self.family(class);
+        family.form == Form::Struct
+            && family.classes.len() == 1
+            && !d.has(&Repair::Held(class.clone(), field.clone()))
+            && !d.has(&Repair::Pool(class.clone()))
+            && !p.classes[class].fields.is_empty()
+    }
+
+    /// Finds the families whose objects have a loan somewhere in them.
+    fn find_looking(&mut self, p: &Closed, f: &Facts) {
+        self.looking = self.borrowed.iter().map(|(c, _)| self.family_of[c]).collect();
+        loop {
+            let holds = |family: &Family| {
+                let mut fields =
+                    family.classes.iter().flat_map(|c| p.classes[c].fields.iter().map(move |x| (c, x)));
+                fields.any(|(c, x)| {
+                    !x.is_static
+                        && matches!(f.shape(f.fields[&(c.clone(), x.name.clone())]), Shape::Class(of)
+                            if self.looking.contains(&self.family_of[of]))
+                })
+            };
+            let more: Vec<usize> = (0..self.families.len())
+                .filter(|i| !self.looking.contains(i) && holds(&self.families[*i]))
+                .collect();
+            if self.looking.is_empty() || more.is_empty() {
+                return;
+            }
+            self.looking.extend(more);
+        }
+    }
+
+    /// The families whose objects are in a pool, or in an object that is, though they look at something.
+    fn kept_for_long(&self, p: &Closed, f: &Facts) -> BTreeSet<usize> {
+        let mut out: BTreeSet<usize> = BTreeSet::new();
+        let pooled = |i: &usize| self.families[*i].storage == Storage::Pooled || self.families[*i].shared;
+        let mut open: Vec<usize> = self.looking.iter().copied().filter(pooled).collect();
+        while let Some(i) = open.pop() {
+            if !out.insert(i) {
+                continue;
+            }
+            for c in &self.families[i].classes {
+                for x in &p.classes[c].fields {
+                    if let Shape::Class(of) = f.shape(f.fields[&(c.clone(), x.name.clone())]) {
+                        open.push(self.family_of[of]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the objects of the class's family have a loan somewhere in them.
+    pub fn holds_loan(&self, class: &str) -> bool {
+        self.family_of.get(class).is_some_and(|i| self.looking.contains(i))
+    }
+
+    /// Whether the field holds a loan.
+    pub fn lends(&self, class: &str, field: &str) -> bool {
+        !self.borrowed.is_empty() && self.borrowed.contains(&(class.to_string(), field.to_string()))
     }
 
     /// Whether objects of the class's family hold others of it by value.
@@ -633,6 +726,7 @@ impl Plan {
             };
             self.families[i].storage = storage;
             self.families[i].shared = shared;
+            self.families[i].copy = false;
         }
         loop {
             let mut changed = false;
@@ -645,7 +739,9 @@ impl Plan {
                     p.classes[c].fields.iter().all(|x| {
                         let t = f.fields[&(c.clone(), x.name.clone())];
                         // Nothing copies the number where nothing copies the object.
-                        self.is_value(f, d, t, 0) || family.shared && f.takes_turns(t)
+                        self.lends(c, &x.name)
+                            || self.is_value(f, d, t, 0)
+                            || family.shared && f.takes_turns(t)
                     })
                 });
                 if !value && p.classes[&family.classes[0]].kind != ClassKind::Exception {
@@ -671,13 +767,16 @@ impl Plan {
                 {
                     continue;
                 }
-                let fields: Vec<Ty> = family
+                let fields: Vec<(&String, &String)> = family
                     .classes
                     .iter()
-                    .flat_map(|c| p.classes[c].fields.iter().map(|x| f.fields[&(c.clone(), x.name.clone())]))
+                    .flat_map(|c| p.classes[c].fields.iter().map(move |x| (c, &x.name)))
                     .collect();
+                let copied = |(c, x): &(&String, &String)| {
+                    self.lends(c, x) || self.is_copy(f, d, f.fields[&(c.to_string(), x.to_string())])
+                };
                 let exception = p.classes[&family.classes[0]].kind == ClassKind::Exception;
-                if !exception && fields.len() <= 6 && fields.iter().all(|t| self.is_copy(f, d, *t)) {
+                if !exception && fields.len() <= 6 && fields.iter().all(copied) {
                     self.families[i].copy = true;
                     changed = true;
                 }
@@ -813,7 +912,7 @@ impl Plan {
                 continue;
             }
             for c in &family.classes {
-                for x in &p.classes[c].fields {
+                for x in p.classes[c].fields.iter().filter(|x| !self.lends(c, &x.name)) {
                     if let Shape::Class(k) = f.shape(f.fields[&(c.clone(), x.name.clone())]) {
                         let j = self.family_of[k];
                         let to = &self.families[j];

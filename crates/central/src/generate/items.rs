@@ -24,6 +24,11 @@ pub struct Parameter {
 }
 
 impl Parameter {
+    /// Says in its type how long its loans last.
+    pub fn last(&mut self, named: &dyn Fn(&str) -> String) {
+        self.ty = named(&self.ty);
+    }
+
     /// A name that `body` does not use starts with `_`.
     pub fn shown(&self, body: &str) -> String {
         if self.name.starts_with('(') {
@@ -667,7 +672,7 @@ impl Gen<'_> {
         let name = self.method_name(key);
         let ty_name = self.type_name(&class);
         let pooled = self.pooled(&class);
-        let params = self.parameters(key);
+        let mut params = self.parameters(key);
         self.this = This::Fields;
         self.ret = Ret::Nothing;
         let body = self.p.methods[key].body.clone().unwrap_or_default();
@@ -724,7 +729,9 @@ impl Gen<'_> {
                         &mut self.even,
                         even.iter().find(|(n, _)| n == name).map(|(_, x)| (e.id, (*x).clone(), false)),
                     );
-                    let mut value = self.own_there(e, t, null, boxed).0;
+                    let lent = self.plan.lends(&owner, name);
+                    let mut value =
+                        if lent { self.lend(e, t, false) } else { self.own_there(e, t, null, boxed).0 };
                     self.even = outer;
                     self.top = false;
                     code.push_str(&std::mem::take(&mut self.pre));
@@ -777,9 +784,10 @@ impl Gen<'_> {
                             }
                         }
                         self.names_used.insert(local.clone());
+                        let mode = if lent { Mode::Ref } else { Mode::Own };
                         self.built.insert(
                             name.to_string(),
-                            Local { null, boxed, declared: true, ..Local::new(&local, Mode::Own, t) },
+                            Local { null, boxed, declared: true, ..Local::new(&local, mode, t) },
                         );
                         value = local;
                     }
@@ -856,7 +864,14 @@ impl Gen<'_> {
             Form::Flat => format!("{ty_name} {{ {} }}", parts.join(", ")),
             _ => self.braced(&class, &self.head(&class), &parts),
         };
-        let result_ty = if pooled { self.id_name(&ty_name) } else { ty_name.clone() };
+        let result_ty = if pooled {
+            self.id_name(&ty_name)
+        } else if self.plan.holds_loan(&class) {
+            self.last_as_objects(key, &mut params, &plan);
+            format!("{ty_name}<'a>")
+        } else {
+            ty_name.clone()
+        };
         if pooled {
             self.world(2);
             if mentions(&made, "world") {
@@ -1666,6 +1681,30 @@ impl Gen<'_> {
     }
 
     fn type_text(&mut self, i: usize) -> String {
+        let text = self.whole_type(i);
+        if !self.plan.looking.contains(&i) {
+            return text;
+        }
+        // Where its functions say how long the loans last, the type gives that a name for them.
+        let name = &self.names[&i];
+        let mut items: Vec<String> = vec![String::new()];
+        for line in text.split_inclusive('\n') {
+            if ["#[derive(", "impl ", "struct "].iter().any(|w| line.starts_with(w)) {
+                items.push(String::new());
+            }
+            items.last_mut().expect("there is one").push_str(line);
+        }
+        let whole = items.into_iter().map(|item| {
+            let says = item.contains("&'a ") || item.contains("<'a>");
+            let (head, looks) = if says { ("impl<'a>", "<'a>") } else { ("impl", "<'_>") };
+            item.replacen(&format!("struct {name} {{"), &format!("struct {name}<'a> {{"), 1)
+                .replacen(&format!("impl {name} {{"), &format!("{head} {name}{looks} {{"), 1)
+                .replacen(&format!(" for {name} {{"), &format!(" for {name}<'_> {{"), 1)
+        });
+        whole.collect()
+    }
+
+    fn whole_type(&mut self, i: usize) -> String {
         let family = self.plan.families[i].clone();
         let name = self.names[&i].clone();
         let derived = self.derives.get(&i).cloned().unwrap_or_default();
@@ -2003,7 +2042,12 @@ impl Gen<'_> {
                 continue;
             }
             let (t, null) = self.repr_of_field(class, &f.name);
-            let mut ty = self.ty_with(t, false);
+            if self.plan.lends(class, &f.name) {
+                let ty = super::lasting::named(&self.param_ty_as(t, null, false));
+                out.push(format!("{}: {ty}", self.field_name(class, &f.name)));
+                continue;
+            }
+            let mut ty = self.ty_with(t, false).replace("<'_>", "<'a>");
             if self.field_boxed(class, &f.name) {
                 ty = format!("{}<{ty}>", self.pointer_to(t));
             }
