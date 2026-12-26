@@ -150,6 +150,7 @@ features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
+features/FieldsOfOneName
 features/FieldsThatSayNothing
 features/FinalConstantFolding
 features/Finally
@@ -231,6 +232,7 @@ features/LocalMemberClasses
 features/LocalNullPointerMessages
 features/LocalTypesInBlocks
 features/LocalsDeclaredInsideTry
+features/LocalsHandedUp
 features/LocalsSharedByCases
 features/LongArithmetic
 features/LoopBoundGrowsInBody
@@ -605,6 +607,7 @@ whole-program/OwnLists
 whole-program/PartsCopied
 whole-program/PartsNamed
 whole-program/PartsOfArrays
+whole-program/PartsOfOthers
 whole-program/PassedAlong
 whole-program/PatternMatcher
 whole-program/PatternVariableNamedLikeANullableLocal

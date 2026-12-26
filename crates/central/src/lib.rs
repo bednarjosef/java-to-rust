@@ -80,6 +80,7 @@ mod ranges;
 mod sentinels;
 mod settings;
 mod settled;
+mod shadowed;
 mod shifted;
 mod simplify;
 mod sorters;
@@ -369,6 +370,8 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     for (i, c) in program.classes.iter_mut().enumerate() {
         c.place = i as u32;
     }
+    left::begin();
+    shadowed::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     // With functions for the objects that are no more than that, if all of the program works out so.
