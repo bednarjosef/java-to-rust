@@ -6912,8 +6912,9 @@ impl Gen<'_> {
                 let mut list: Vec<(String, u8)> = args[1..].iter().map(|a| self.prim(a)).collect();
                 let v = self.container(&args[0], true);
                 let class = self.failure_class("Argument");
-                let checked = matches!(name, "rand.below" | "rand.between") && !self.positive(&args[1..]);
-                let fate = if checked { self.fate(&class, false) } else { Fate::End };
+                let bounded = matches!(name, "rand.below" | "rand.between");
+                let fate = if bounded { self.fate(&class, false) } else { Fate::End };
+                let fate = if self.positive(&args[1..]) { Fate::End } else { fate };
                 let mut before = String::new();
                 if fate != Fate::End {
                     for (base, (code, prec)) in ["from", "to"].iter().skip(2 - list.len()).zip(&mut list) {

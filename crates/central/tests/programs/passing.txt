@@ -905,6 +905,7 @@ whole-program/PatternVariableNamedLikeANullableLocal
 whole-program/PatternsInTables
 whole-program/PatternsOfText
 whole-program/PickedElements
+whole-program/PickedFromStream
 whole-program/PickedOnce
 whole-program/PiecesIntoOneText
 whole-program/PiecesOfSides
