@@ -38,6 +38,7 @@ mod endings;
 mod ends;
 mod entries;
 mod enums;
+mod erased;
 mod even;
 mod facts;
 mod failures;
@@ -73,6 +74,7 @@ mod other;
 mod parts;
 mod passed;
 mod patterns;
+mod phantom;
 mod plan;
 mod pointers;
 mod polish;
@@ -374,6 +376,8 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     }
     left::begin();
     shadowed::improve(&mut program);
+    phantom::improve(&mut program);
+    erased::improve(&mut program);
     characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };

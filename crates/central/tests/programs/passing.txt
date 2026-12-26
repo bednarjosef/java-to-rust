@@ -689,6 +689,7 @@ whole-program/TextsInMaps
 whole-program/TheSameEverywhere
 whole-program/ThereForCertain
 whole-program/ThingsBetween
+whole-program/ThingsByKey
 whole-program/ThingsToWalk
 whole-program/TokensThatReset
 whole-program/TreeOfValues
