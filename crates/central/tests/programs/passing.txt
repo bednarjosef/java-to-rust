@@ -573,6 +573,7 @@ whole-program/BoardOfTasks
 whole-program/BoundReceivers
 whole-program/BuildersAsSequences
 whole-program/BuiltFromAnother
+whole-program/ByOwner
 whole-program/BytesOfFiles
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages

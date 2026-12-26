@@ -543,6 +543,15 @@ fn hollow(ty: &Type) -> bool {
     ty.vague() || matches!(ty, Type::Class(n, _) if open(n))
 }
 
+/// The class of an object, `x.getClass()`, that is asked for something.
+fn class_of(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Op(op, args) if op == "needed" => class_of(&args[0]),
+        ExprKind::Op(op, _) if op == "class_of" => Some(e),
+        _ => None,
+    }
+}
+
 /// `Pair<?, ?>`, for a value that is known to be a `Pair<String, Integer>`: that.
 fn known(ty: Type, from: &Type) -> Type {
     let base =
@@ -1434,6 +1443,14 @@ impl<'a> Specializer<'a> {
             }
             // `type.cast(x)` is tested, whatever the type variable stands for.
             ExprKind::Op(name, args) if name == "class.cast" => ExprKind::Cast(b(self, &args[0])),
+            // `getClass().hashCode()` is another number on every run: that of the name does as well.
+            ExprKind::Op(name, args) if name == "hash" && class_of(&args[0]).is_some() => {
+                let class = self.expr(class_of(&args[0]).expect("a class"), subst, class);
+                self.next += 1;
+                let named = ExprKind::Op("class.full_name".into(), vec![class]);
+                let named = Expr { id: self.next, ty: Type::Str, line: args[0].line, kind: named };
+                ExprKind::Op(name.clone(), vec![named])
+            }
             // A plain value looks at the other one at once.
             ExprKind::Op(name, args) if name == "compare" && args.len() == 2 => {
                 let mut args = self.exprs(args, subst, class);
