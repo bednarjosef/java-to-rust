@@ -23,6 +23,9 @@ enum Kind {
 const TO_INT: u32 = 64;
 const TO_SIZE: u32 = 72;
 
+/// More than all conversions of a program.
+const ALWAYS: u32 = u32::MAX / 2;
+
 /// The two ends.
 const SIZE: usize = 0;
 const INT: usize = 1;
@@ -111,12 +114,19 @@ struct Wishes<'f, 'a> {
     possible: HashSet<Place>,
     vertices: HashMap<Place, usize>,
     cut: Cut,
+    /// The places that somebody wants to know the conversions of.
+    watched: &'f HashSet<Place>,
+    /// Two sides of which one needs a conversion if they are not the same.
+    pairs: Vec<(Kind, Kind)>,
+    /// The places that each vertex is worked out from, where somebody wants to know.
+    parts: HashMap<usize, Vec<usize>>,
     /// In the body of a function value.
     inner: bool,
 }
 
-/// Chooses the places that are a `usize`.
-pub fn choose(find: &Find) -> HashSet<Place> {
+/// Chooses the places that are a `usize`. Of those that are `watched`, it says how many conversions
+/// there are next to them, too.
+pub fn choose(find: &Find, watched: &HashSet<Place>) -> (HashSet<Place>, HashMap<Place, u32>) {
     let alike = find.alike();
     let group = |p: &Place| alike.get(p).unwrap_or(p).clone();
     let can = |p: &Place| find.flows.contains_key(p) && find.known.natural.contains(p) && find.free(p);
@@ -129,6 +139,9 @@ pub fn choose(find: &Find) -> HashSet<Place> {
         possible,
         vertices: HashMap::new(),
         cut: Cut { edges: Vec::new(), out: vec![Vec::new(), Vec::new()] },
+        watched,
+        pairs: Vec::new(),
+        parts: HashMap::new(),
         inner: false,
     };
     for (k, m) in &find.p.methods {
@@ -146,16 +159,36 @@ pub fn choose(find: &Find) -> HashSet<Place> {
             wishes.given(&nowhere, Some((name.clone(), k.ctor.clone())), &k.args);
         }
     }
-    let Wishes { alike, vertices, cut, .. } = wishes;
+    let Wishes { alike, vertices, cut, pairs, parts, .. } = wishes;
     let sizes = cut.sizes();
-    let chosen = |p: &&Place| vertices.get(alike.get(*p).unwrap_or(*p)).is_some_and(|&v| sizes[v]);
-    find.flows.keys().filter(chosen).cloned().collect()
+    let vertex = |p: &Place| vertices.get(alike.get(p).unwrap_or(p)).copied();
+    let chosen = find.flows.keys().filter(|p| vertex(p).is_some_and(|v| sizes[v])).cloned().collect();
+    let mut costs: HashMap<usize, u32> = HashMap::new();
+    for (a, b) in pairs {
+        let side = |k: Kind| match k {
+            Kind::Size => Some(true),
+            Kind::Int => Some(false),
+            Kind::Either => None,
+            Kind::Open(v) => Some(sizes[v]),
+        };
+        if let (Some(x), Some(y)) = (side(a), side(b))
+            && x != y
+        {
+            let near = [a, b].into_iter().filter_map(|k| if let Kind::Open(v) = k { Some(v) } else { None });
+            let near: BTreeSet<usize> =
+                near.flat_map(|v| parts.get(&v).cloned().unwrap_or(vec![v])).collect();
+            near.into_iter().for_each(|v| *costs.entry(v).or_default() += 1);
+        }
+    }
+    let cost = |p: &Place| Some((p.clone(), *costs.get(&vertex(p)?)?));
+    (chosen, watched.iter().filter_map(cost).collect())
 }
 
 impl Wishes<'_, '_> {
     fn kind(&mut self, p: &Place) -> Kind {
         let group = self.alike.get(p).unwrap_or(p);
-        if !self.possible.contains(group) {
+        let possible = self.possible.contains(group);
+        if !possible && !self.watched.contains(p) {
             return Kind::Int;
         }
         if let Some(&v) = self.vertices.get(group) {
@@ -163,12 +196,15 @@ impl Wishes<'_, '_> {
         }
         let v = self.cut.vertex();
         // Where nothing asks for a `usize`, it stays what the program calls it.
-        self.cut.join(v, INT, (1, 0));
+        self.cut.join(v, INT, (if possible { 1 } else { ALWAYS }, 0));
         self.vertices.insert(group.clone(), v);
         Kind::Open(v)
     }
 
     fn join(&mut self, a: Kind, b: Kind) {
+        if !self.watched.is_empty() {
+            self.pairs.push((a, b));
+        }
         match (a, b) {
             (Kind::Open(v), Kind::Size) | (Kind::Size, Kind::Open(v)) => self.cut.join(SIZE, v, (TO_SIZE, 0)),
             (Kind::Open(v), Kind::Int) | (Kind::Int, Kind::Open(v)) => self.cut.join(v, INT, (TO_INT, 0)),
@@ -205,6 +241,20 @@ impl Wishes<'_, '_> {
                 self.inside(m, e);
                 return Kind::Size;
             }
+            ExprKind::Op(name, _) if works && counts(name) => {
+                self.inside(m, e);
+                return Kind::Size;
+            }
+            ExprKind::Op(name, _) if of_its_own(name) => {
+                self.inside(m, e);
+                return Kind::Either;
+            }
+            // What is less than a `usize` is given as one.
+            ExprKind::Op(name, args) if name == "rand.below" => {
+                self.value(m, &args[0]);
+                vec![(&args[1], false)]
+            }
+            _ if let Some((l, r)) = floored(e) => vec![(l, false), (r, false)],
             ExprKind::Op(name, args) if name == "math.min" || name == "math.max" => {
                 args.iter().map(|a| (a, false)).collect()
             }
@@ -226,18 +276,36 @@ impl Wishes<'_, '_> {
         };
         let kinds: Vec<Kind> = parts.into_iter().map(|(e, index)| self.number(m, e, index)).collect();
         if !works {
-            kinds.into_iter().for_each(|k| self.join(k, Kind::Int));
-            return Kind::Int;
+            kinds.iter().for_each(|k| self.join(*k, Kind::Int));
+            if self.watched.is_empty() {
+                return Kind::Int;
+            }
+            let v = self.worked_out(&kinds);
+            self.cut.join(v, INT, (ALWAYS, 0));
+            return Kind::Open(v);
         }
         match kinds.into_iter().filter(|k| !matches!(k, Kind::Either)).collect::<Vec<_>>()[..] {
             [] => Kind::Either,
             [one] => one,
             ref several => {
-                let sum = Kind::Open(self.cut.vertex());
-                several.iter().for_each(|k| self.join(sum, *k));
-                sum
+                let v = self.worked_out(several);
+                several.iter().for_each(|k| self.join(Kind::Open(v), *k));
+                Kind::Open(v)
             }
         }
+    }
+
+    /// A vertex for what is worked out from these.
+    fn worked_out(&mut self, from: &[Kind]) -> usize {
+        let v = self.cut.vertex();
+        if !self.watched.is_empty() {
+            let of = |k: &Kind| match k {
+                Kind::Open(w) => self.parts.get(w).cloned().unwrap_or(vec![*w]),
+                _ => Vec::new(),
+            };
+            self.parts.insert(v, from.iter().flat_map(of).collect());
+        }
+        v
     }
 
     /// What `e` is that is not worked out from others.
@@ -299,7 +367,13 @@ impl Wishes<'_, '_> {
     }
 
     fn stmts(&mut self, m: &MethodKey, body: &[Stmt]) {
-        for s in body {
+        for (i, s) in body.iter().enumerate() {
+            // `items.iter().filter(..).count()`
+            if let Some(name) = body.get(i + 1).and_then(|next| tallied(s, next))
+                && let Kind::Open(v) = self.kind(&Place::Local(m.clone(), name.to_string()))
+            {
+                self.cut.join(SIZE, v, (TO_SIZE, 0));
+            }
             self.stmt(m, s);
         }
     }
@@ -445,8 +519,19 @@ impl Wishes<'_, '_> {
             "list.slice" | "str.slice" => i == 1 || i == 2,
             _ => false,
         };
+        // A key, and a value.
+        let mapped: Vec<(usize, (Place, Type))> = match in_map(name) {
+            Some((key, value)) => [(Some(key), 0), (value, 1)]
+                .into_iter()
+                .filter_map(|(at, part)| Some((at?, self.find.of_map(&args[0], part)?)))
+                .collect(),
+            None => Vec::new(),
+        };
         for (i, a) in args.iter().enumerate() {
             match &added {
+                _ if let Some((_, (to, ty))) = mapped.iter().find(|(at, _)| *at == i) => {
+                    self.flow(m, to.clone(), ty, a);
+                }
                 _ if from_either_end(i) && (Scope { find: self.find, method: m }).natural(a) => {
                     self.position(m, a);
                 }
@@ -455,6 +540,40 @@ impl Wishes<'_, '_> {
                 _ if written => self.either(m, a),
                 _ => self.value(m, a),
             }
+        }
+    }
+}
+
+/// `int n = 0; for (var x : all) if (test(x)) n++;`: the local that nothing but the number of some
+/// elements goes to there.
+fn tallied<'e>(first: &'e Stmt, next: &Stmt) -> Option<&'e str> {
+    let StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Int(0), .. }), .. } = &first.kind else {
+        return None;
+    };
+    let mut body = match &next.kind {
+        StmtKind::Each { body, .. } => body,
+        StmtKind::Block(b) => match counted(b) {
+            Some(_) => match &b[1].kind {
+                StmtKind::Loop { body, .. } => body,
+                _ => return None,
+            },
+            None => return None,
+        },
+        _ => return None,
+    };
+    loop {
+        let (last, before) = body.split_last()?;
+        if !before.iter().all(|s| matches!(s.kind, StmtKind::Let { .. })) {
+            return None;
+        }
+        match &last.kind {
+            StmtKind::If { t, e, .. } if e.is_empty() => body = t,
+            StmtKind::Expr(Expr { kind: ExprKind::Update { target, op: BinOp::Add, value, .. }, .. }) => {
+                let counts = matches!(&target.kind, ExprKind::Local(n) if n == name)
+                    && matches!(value.kind, ExprKind::Int(1));
+                return counts.then_some(name);
+            }
+            _ => return None,
         }
     }
 }

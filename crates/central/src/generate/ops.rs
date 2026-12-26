@@ -3504,6 +3504,12 @@ impl Gen<'_> {
 
     /// The loan of a key that a map or set is asked about.
     pub fn look(&mut self, k: &Expr, key: Ty) -> String {
+        if self.is_size_type(key) && !self.f.null(key) {
+            let (code, prec) = self.index_code(k);
+            return code
+                .strip_prefix('*')
+                .map_or_else(|| format!("&{}", tight(&code, prec, UNARY)), str::to_string);
+        }
         if self.f.null(key) {
             if *self.f.shape(key) == Shape::Str && !self.f.dynamic(key) {
                 // The keys are literals, and any loan is compared with them.
@@ -5206,7 +5212,10 @@ impl Gen<'_> {
             }
         }
         if self.is_copy(t) {
-            let x = self.own_as(other, null, false);
+            let x = match self.is_size_type(t) {
+                true => (self.own(other, Ty { null: to.null, ..t }), ATOM),
+                false => self.own_as(other, null, false),
+            };
             let code =
                 if null { format!("{base}.or({})", x.0) } else { format!("{base}.unwrap_or({})", x.0) };
             return Val { null, ..self.own_val(code, ATOM, t) };
@@ -6892,7 +6901,13 @@ impl Gen<'_> {
                 if name == "rand.gaussian" {
                     self.helpers.insert("gaussian");
                 }
-                let mut list: Vec<(String, u8)> = args[1..].iter().map(|a| self.prim(a)).collect();
+                // What is less than a `usize` is one, too.
+                let sized = if name == "rand.below" { self.plain_size(&args[1]) } else { None };
+                let in_size = sized.is_some();
+                let mut list: Vec<(String, u8)> = match sized {
+                    Some(n) => vec![n],
+                    None => args[1..].iter().map(|a| self.prim(a)).collect(),
+                };
                 let v = self.container(&args[0], true);
                 let class = self.failure_class("Argument");
                 let checked = matches!(name, "rand.below" | "rand.between") && !self.positive(&args[1..]);
@@ -6921,10 +6936,15 @@ impl Gen<'_> {
                 }
                 let list: Vec<String> = list.into_iter().map(|(code, _)| code).collect();
                 let code = format!("{}.{}({})", tight(&v.code, v.prec, ATOM), &name[5..], list.join(", "));
-                match before.as_str() {
-                    "" => self.own_val(code, ATOM, ty),
-                    _ => self.own_val(format!("{{\n{before}{code}\n}}"), BLOCK, ty),
+                let (code, prec) = match before.as_str() {
+                    "" => (code, ATOM),
+                    _ => (format!("{{\n{before}{code}\n}}"), BLOCK),
+                };
+                if in_size {
+                    let code = format!("{} as {}", tight(&code, prec, AS), super::prim(&e.ty));
+                    return self.own_val(code, AS, ty);
                 }
+                self.own_val(code, prec, ty)
             }
             "input.new" => {
                 self.helpers.insert("Input");

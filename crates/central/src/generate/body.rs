@@ -2371,13 +2371,16 @@ impl Gen<'_> {
             return Some(format!("{mark}for {rust} in {round} {{\n{code}}}"));
         }
         let c = counted(body)?;
-        if !self.steady(c.bound, c.body) {
-            return None;
-        }
-        // A range that goes down names its bound first, but the start is worked out first.
-        let begin = Stmt { line: c.start.line, kind: StmtKind::Expr(c.start.clone()) };
-        if !c.up && !self.steady(c.bound, &[begin]) {
-            return None;
+        // What is known of the counter counts on the range.
+        if !self.f.positions.ranged(c.step) {
+            if !self.steady(c.bound, c.body) {
+                return None;
+            }
+            // A range that goes down names its bound first, but the start is worked out first.
+            let begin = Stmt { line: c.start.line, kind: StmtKind::Expr(c.start.clone()) };
+            if !c.up && !self.steady(c.bound, &[begin]) {
+                return None;
+            }
         }
         // Past the bound, `i != b` holds for ever.
         if c.test == BinOp::Ne && !(matches!(c.start.kind, ExprKind::Int(0)) && self.natural(c.bound)) {

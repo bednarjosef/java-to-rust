@@ -661,6 +661,7 @@ fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, st
                 }
                 // Only the method itself can tell.
                 ExprKind::Local(_) => {}
+                ExprKind::Index { array, .. } => change(array, &own, deeds),
                 _ => change(target, &own, deeds),
             },
             ExprKind::Call { class, method, direct, args, .. } => {
