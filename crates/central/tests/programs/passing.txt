@@ -300,6 +300,7 @@ features/LoopBoundGrowsInBody
 features/LoopBoundThroughBorrow
 features/LoopFieldReads
 features/LoopsInLoopsThatLook
+features/LoopsOverKnownLengths
 features/LoopsOverPossiblyNullArrays
 features/LoopsToTextLength
 features/MainArguments
@@ -316,6 +317,7 @@ features/MixedFloatArithmetic
 features/MixedImplementors
 features/MultiplyHigh
 features/NamedPlaces
+features/NamesForWhatIsKnown
 features/NamesThatMeet
 features/NarrowedArrayCopies
 features/NarrowedBorrowedParameter

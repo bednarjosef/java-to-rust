@@ -2,12 +2,12 @@
 //! before it.
 
 use super::edits::{At, Edits, at};
+use super::lengths::Names;
 use super::plainly::is_quiet;
 use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
-use hashbrown::HashMap;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, Pat, PatIdent, Stmt};
+use syn::{Block, Expr, Pat, Stmt};
 
 /// The program without the second names.
 pub fn repeated(text: &str) -> Option<String> {
@@ -28,10 +28,7 @@ fn once(text: &str) -> Option<String> {
     let mut edits = Edits::new(text);
     let mut found = false;
     for (_, _, sig, block) in all_functions(&file) {
-        let mut bound = Bound(HashMap::new());
-        bound.visit_signature(sig);
-        bound.visit_block(block);
-        let mut look = Look { text, bound: bound.0, found: Vec::new() };
+        let mut look = Look { text, names: Names::of(sig, block), found: Vec::new() };
         look.visit_block(block);
         // One change at a time where they are in each other's way.
         let mut done: Vec<At> = Vec::new();
@@ -80,21 +77,9 @@ impl Change {
     }
 }
 
-/// How often a function gives each name to something, and whether that can change.
-struct Bound(HashMap<String, (usize, bool)>);
-
-impl<'a> Visit<'a> for Bound {
-    fn visit_pat_ident(&mut self, p: &'a PatIdent) {
-        let known = self.0.entry(p.ident.to_string()).or_default();
-        known.0 += 1;
-        known.1 |= p.mutability.is_some();
-        visit::visit_pat_ident(self, p);
-    }
-}
-
 struct Look<'t> {
     text: &'t str,
-    bound: HashMap<String, (usize, bool)>,
+    names: Names,
     found: Vec<Change>,
 }
 
@@ -145,9 +130,9 @@ impl Look<'_> {
 
     /// Whether the names stay what they are in what follows. `to` is one that never changes.
     fn stay(&self, from: &str, to: &str, then: &[Stmt]) -> bool {
-        let mut again = Bound(HashMap::new());
+        let mut again = Names::default();
         then.iter().for_each(|s| again.visit_stmt(s));
-        self.bound.get(to).is_some_and(|b| !b.1) && !again.0.contains_key(from) && !again.0.contains_key(to)
+        self.names.stay(to) && !again.has(from) && !again.has(to)
     }
 
     /// `let parent = node;`, and what is known of a place by what it was just given:

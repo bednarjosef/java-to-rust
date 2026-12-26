@@ -129,10 +129,16 @@ impl Types {
             Expr::Binary(b) => match b.op {
                 BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => {
                     // A number that is written out has the type of the other one.
-                    self.look(&b.left, locals, deep).or_else(|| self.look(&b.right, locals, deep))?
+                    let known = |e: &Expr| self.look(e, locals, deep);
+                    let left = known(&b.left);
+                    match left.as_ref().is_none_or(|t| type_name(t).is_some_and(|n| n == NUMBER)) {
+                        true => known(&b.right).or(left)?,
+                        false => left?,
+                    }
                 }
                 _ => return None,
             },
+            Expr::Lit(l) => literal(&l.lit)?,
             Expr::Struct(s) => named(&s.path.segments.last()?.ident.to_string())?,
             Expr::Array(a) => {
                 let (n, inside) = (a.elems.len(), a.elems.first().and_then(|e| self.look(e, locals, deep)));
@@ -193,6 +199,21 @@ impl Types {
     }
 }
 
+/// The type of a number that does not say which.
+pub const NUMBER: &str = "number";
+
+fn literal(l: &syn::Lit) -> Option<Type> {
+    match l {
+        syn::Lit::Int(n) if !n.suffix().is_empty() => named(n.suffix()),
+        syn::Lit::Float(n) if !n.suffix().is_empty() => named(n.suffix()),
+        syn::Lit::Int(_) | syn::Lit::Float(_) => named(NUMBER),
+        syn::Lit::Bool(_) => named("bool"),
+        syn::Lit::Char(_) => named("char"),
+        syn::Lit::Str(_) => named("&str"),
+        _ => None,
+    }
+}
+
 /// Whether it is a list with nothing in it yet.
 fn is_made_empty(e: &Expr) -> bool {
     let Expr::Call(c) = e else { return false };
@@ -241,6 +262,16 @@ fn part(ty: &Type, n: usize) -> Option<Type> {
     types.nth(n).cloned()
 }
 
+/// `items` for `items.iter().enumerate().skip(1)`.
+fn numbered(e: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(m) = e else { return None };
+    match m.method.to_string().as_str() {
+        "enumerate" => Some(&m.receiver),
+        "skip" | "take" | "rev" | "filter" | "skip_while" | "take_while" => numbered(&m.receiver),
+        _ => None,
+    }
+}
+
 /// What a list has, and the values of a map.
 pub fn element(ty: &Type) -> Option<Type> {
     match ty {
@@ -272,6 +303,12 @@ impl<'a> Locals<'a> {
         locals
     }
 
+    /// Where the thing begins that has the name at a place in the text.
+    pub fn known_from(&self, name: &str, here: usize) -> Option<usize> {
+        let known = self.all.iter().rfind(|l| l.name == name && l.from <= here && here < l.to);
+        known.map(|l| l.from)
+    }
+
     fn add(&mut self, name: String, from: usize, source: Source<'a>) {
         self.all.push(Local { name, from, to: usize::MAX, source });
     }
@@ -297,7 +334,7 @@ impl<'a> Locals<'a> {
             // `for (name, value) in &map`
             (Pat::Tuple(t), Source::Element(e)) if t.elems.len() == 2 => {
                 self.known(&t.elems[0], from, Source::Unknown);
-                self.known(&t.elems[1], from, Source::Element(e));
+                self.known(&t.elems[1], from, Source::Element(numbered(e).unwrap_or(e)));
             }
             (Pat::Struct(s), _) => {
                 let of = s.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();

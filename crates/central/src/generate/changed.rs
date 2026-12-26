@@ -4,7 +4,7 @@
 
 use super::edits::{At, Edits, at};
 use super::syntax::{all_functions, arguments, is_assignment, is_name, parsed, times};
-use super::typed::{Locals, Types, element};
+use super::typed::{Locals, NUMBER, Types, element};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprForLoop, Member, Pat, Type};
@@ -124,9 +124,10 @@ fn one(list: &str) -> Option<String> {
     crate::unions::one_of(list).filter(|one| !one.contains('_'))
 }
 
-fn is_plain(ty: &Type) -> bool {
+pub fn is_plain(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.get_ident().is_some_and(|n| {
-        ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool", "char"].iter().any(|k| n == k)
+        const ALL: [&str; 14] = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool", "char", NUMBER];
+        ALL.iter().any(|k| n == k)
     }))
 }
 

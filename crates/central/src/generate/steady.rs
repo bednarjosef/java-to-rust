@@ -21,7 +21,7 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItemFn, Pat, Stmt, Type};
 
-pub use elements::elements;
+pub use elements::{Takes, elements};
 pub use lent::lent;
 
 /// Library methods that change what they are called on.

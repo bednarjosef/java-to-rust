@@ -349,15 +349,7 @@ impl Gen<'_> {
             },
             _ => {
                 // `a.length()` prints the same without the way through `i32`.
-                if let Some((mut code, _)) = self.plain_size(e) {
-                    if matches!(
-                        e.kind,
-                        ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Index { .. }
-                    ) {
-                        let copy = Repair::Clone(e.id);
-                        code =
-                            if self.d.has(&copy) { format!("{{ {code} }}") } else { self.mark(copy) + &code };
-                    }
+                if let Some(code) = self.size_part(e) {
                     out.push(Piece::Code(code, String::new()));
                     return;
                 }
@@ -400,6 +392,16 @@ impl Gen<'_> {
                 out.push(piece);
             }
         }
+    }
+
+    /// A position as part of a text.
+    fn size_part(&mut self, e: &Expr) -> Option<String> {
+        let (code, _) = self.plain_size(e)?;
+        if !matches!(e.kind, ExprKind::Field { .. } | ExprKind::Static { .. } | ExprKind::Index { .. }) {
+            return Some(code);
+        }
+        let copy = Repair::Clone(e.id);
+        Some(if self.d.has(&copy) { format!("{{ {code} }}") } else { self.mark(copy) + &code })
     }
 
     fn no_text(&mut self, class: &str) -> String {
@@ -1042,10 +1044,10 @@ impl Gen<'_> {
                     };
                     let code = match &arg.kind {
                         _ if let Some(n) = written => n.to_string(),
-                        ExprKind::Op(name, a) if matches!(name.as_str(), "len" | "array.len" | "str.len") => {
-                            self.length(name, &a[0])
-                        }
-                        _ => kept(self.prim(arg).0),
+                        _ => match self.size_part(arg) {
+                            Some(code) => kept(code),
+                            None => kept(self.prim(arg).0),
+                        },
                     };
                     if flags.contains(',') {
                         self.helpers.insert("grouped");

@@ -34,6 +34,7 @@ mod items;
 pub mod iterated;
 mod known;
 mod lasting;
+pub mod lengths;
 mod lent;
 mod library;
 mod literal;
@@ -91,6 +92,7 @@ mod unchanged;
 pub mod unfolded;
 pub mod unlocked;
 pub mod usual;
+pub mod walked;
 pub mod whole;
 
 pub use body::frozen;
