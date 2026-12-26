@@ -6,7 +6,7 @@ use super::edits::{At, Edits, at};
 use super::shorter::{is_empty, only};
 use super::syntax::is_name;
 use syn::visit::{self, Visit};
-use syn::{Expr, Pat};
+use syn::{Expr, Pat, Stmt};
 
 /// How long one line of such code is at most: what is longer has a better place in a block.
 const LINE: usize = 70;
@@ -32,7 +32,62 @@ pub fn maybe(text: &str) -> Option<String> {
             changed = true;
         }
     }
+    for (guard, end) in found.tests {
+        if let Some(new) = both(guard, end, &edits) {
+            edits.instead(at(guard).start..at(end).end, new);
+            changed = true;
+        }
+    }
     changed.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// `seen || n > 1` for `if seen { return true; } n > 1`, at the end of a function that answers a
+/// question.
+fn both(guard: &syn::ExprIf, end: &Expr, edits: &Edits) -> Option<String> {
+    let [Stmt::Expr(Expr::Return(r), _)] = &guard.then_branch.stmts[..] else { return None };
+    let Some(Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(answer), .. })) = r.expr.as_deref() else {
+        return None;
+    };
+    let whole = matches!(
+        end,
+        Expr::MethodCall(_)
+            | Expr::Call(_)
+            | Expr::Binary(_)
+            | Expr::Path(_)
+            | Expr::Field(_)
+            | Expr::Unary(_)
+            | Expr::Macro(_)
+    );
+    if guard.else_branch.is_some() || has_let(&guard.cond) || !whole {
+        return None;
+    }
+    let either = |e: &Expr| matches!(e, Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)));
+    let said = edits.rendered(&at(end));
+    let new = match answer.value {
+        true => format!("{} || {said}", edits.rendered(&at(&guard.cond))),
+        false => {
+            let said = if either(end) { format!("({said})") } else { said };
+            format!("{} && {said}", opposite(&guard.cond, edits)?)
+        }
+    };
+    (new.len() <= LINE + LINE / 3 && !new.contains('\n')).then_some(new)
+}
+
+/// The opposite of a simple condition.
+fn opposite(e: &Expr, edits: &Edits) -> Option<String> {
+    match e {
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => Some(edits.rendered(&at(&u.expr))),
+        Expr::Binary(b) => {
+            let op = match b.op {
+                syn::BinOp::Eq(_) => "!=",
+                syn::BinOp::Ne(_) => "==",
+                _ => return None,
+            };
+            Some(format!("{} {op} {}", edits.rendered(&at(&b.left)), edits.rendered(&at(&b.right))))
+        }
+        e if alone(e) => Some(format!("!{}", edits.rendered(&at(e)))),
+        _ => None,
+    }
 }
 
 /// What `Some` holds.
@@ -181,10 +236,34 @@ fn leaves(e: &Expr) -> bool {
 struct Found<'a> {
     /// The places, and whether something is asked of one right away.
     all: Vec<(&'a Expr, bool)>,
+    /// The last test of a function that answers a question, and what is its answer else.
+    tests: Vec<(&'a syn::ExprIf, &'a Expr)>,
     before: Option<At>,
 }
 
+impl<'a> Found<'a> {
+    fn function(&mut self, sig: &syn::Signature, b: &'a syn::Block) {
+        let asks = matches!(&sig.output, syn::ReturnType::Type(_, ty)
+            if matches!(&**ty, syn::Type::Path(p) if p.path.is_ident("bool")));
+        if let [.., Stmt::Expr(Expr::If(guard), _), Stmt::Expr(end, None)] = &b.stmts[..]
+            && asks
+        {
+            self.tests.push((guard, end));
+        }
+    }
+}
+
 impl<'a> Visit<'a> for Found<'a> {
+    fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
+        self.function(&f.sig, &f.block);
+        visit::visit_item_fn(self, f);
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) {
+        self.function(&f.sig, &f.block);
+        visit::visit_impl_item_fn(self, f);
+    }
+
     fn visit_expr(&mut self, e: &'a Expr) {
         match e {
             Expr::If(i) => {
@@ -244,6 +323,15 @@ mod tests {
         ] {
             assert_eq!(of(long).as_deref(), Some(short));
         }
+    }
+
+    #[test]
+    fn a_question_has_one_answer() {
+        let of = |body: &str| maybe(&format!("fn f() -> bool {{\n{body}\n}}\n"));
+        let is = |body: &str| Some(format!("fn f() -> bool {{\n{body}\n}}\n"));
+        assert_eq!(of("if seen {\nreturn true;\n}\nn > 1"), is("seen || n > 1"));
+        assert_eq!(of("if n == 0 {\nreturn false;\n}\na || b"), is("n != 0 && (a || b)"));
+        assert_eq!(of("if let Some(n) = x {\nreturn true;\n}\nn > 1"), None);
     }
 
     #[test]

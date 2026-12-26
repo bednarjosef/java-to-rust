@@ -17,6 +17,9 @@ const LINES: usize = 80;
 /// How many values are empty at first where that is said of all of them at once.
 const EMPTY: usize = 6;
 
+/// How many fields an object has from another one at least where only the others are said.
+const KEPT: usize = 3;
+
 /// A constructor that does nothing but fill its object.
 struct Filler<'a> {
     params: Vec<String>,
@@ -467,17 +470,125 @@ pub fn defaults(text: &str) -> Option<String> {
         said.insert(of);
     }
     said.into_iter().filter(|name| !structs.has.contains(*name)).for_each(|name| {
-        let s = structs.all[name];
-        let derives = s.attrs.iter().find(|a| a.path().is_ident("derive"));
-        match derives.and_then(|a| a.meta.require_list().ok()) {
-            Some(list) if !list.tokens.is_empty() => {
-                let end = at(&list.tokens).end;
-                edits.put(end..end, ", Default");
-            }
-            _ => edits.put(at(s).start..at(s).start, "#[derive(Default)]\n"),
-        }
+        structs.derive(name, "Default", &mut edits);
     });
     Some(edits.rendered(&(0..text.len())))
+}
+
+/// The program where an object that has most of what another of its kind has says only what differs:
+/// `Self { width, ..self.clone() }`.
+pub fn kept(text: &str) -> Option<String> {
+    let file = syn::parse_file(text).ok()?;
+    let structs = Structs::of(&file);
+    let mut like =
+        Like { text, structs: &structs, within: String::new(), known: Vec::new(), found: Vec::new() };
+    like.visit_file(&file);
+    if like.found.is_empty() {
+        return None;
+    }
+    let mut edits = Edits::new(text);
+    let mut said: HashSet<&String> = HashSet::new();
+    for (of, made, from, lent) in &like.found {
+        let own: Vec<String> = made
+            .fields
+            .iter()
+            .filter(|f| kept_from(text, f).is_none_or(|(k, _)| k != *from))
+            .map(|f| edits.rendered(&at(f)))
+            .collect();
+        let path = edits.text(&at(&made.path));
+        let base = match structs.derives(of, "Copy") {
+            true if *lent => format!("*{from}"),
+            true => from.to_string(),
+            false => format!("{from}.clone()"),
+        };
+        let all = match own.is_empty() {
+            true => base,
+            false => format!("{path} {{\n{},\n..{base}\n}}", own.join(",\n")),
+        };
+        edits.instead(at(*made), all);
+        said.insert(of);
+    }
+    said.into_iter().filter(|name| !structs.derives(name, "Clone")).for_each(|name| {
+        structs.derive(name, "Clone", &mut edits);
+    });
+    Some(edits.rendered(&(0..text.len())))
+}
+
+/// The object that the value of a field is taken from, `x` of `width: x.width.clone()`, and whether
+/// that makes a copy.
+fn kept_from<'t>(text: &'t str, f: &syn::FieldValue) -> Option<(&'t str, bool)> {
+    let syn::Member::Named(name) = &f.member else { return None };
+    let (value, copied) = match &f.expr {
+        Expr::MethodCall(c) if c.args.is_empty() && (c.method == "clone" || c.method == "to_vec") => {
+            (&*c.receiver, true)
+        }
+        Expr::Call(c) if c.args.len() == 1 && at(&c.func).len() == "Rc::clone".len() => match &c.args[0] {
+            Expr::Reference(r) if text[at(&c.func)] == *"Rc::clone" => (&*r.expr, true),
+            _ => return None,
+        },
+        e => (e, false),
+    };
+    let Expr::Field(from) = value else { return None };
+    let same = matches!(&from.member, syn::Member::Named(n) if n == name);
+    (same && matches!(&*from.base, Expr::Path(p) if p.path.get_ident().is_some()))
+        .then(|| (&text[at(&from.base)], copied))
+}
+
+/// The objects that have most of what another one of their kind has.
+struct Like<'a, 's, 't> {
+    text: &'t str,
+    structs: &'s Structs<'a>,
+    within: String,
+    /// The parameters that are an object, its type, and whether it is lent.
+    known: Vec<(String, String, bool)>,
+    found: Vec<(String, &'a syn::ExprStruct, &'t str, bool)>,
+}
+
+impl<'a> Visit<'a> for Like<'a, '_, '_> {
+    fn visit_item_impl(&mut self, i: &'a syn::ItemImpl) {
+        self.within = type_name(&i.self_ty).unwrap_or_default();
+        visit::visit_item_impl(self, i);
+        self.within.clear();
+    }
+
+    fn visit_signature(&mut self, s: &'a syn::Signature) {
+        self.known.clear();
+        for p in &s.inputs {
+            let (name, of, lent) = match p {
+                syn::FnArg::Receiver(r) if r.colon_token.is_none() => {
+                    ("self".to_string(), Some(self.within.clone()), r.reference.is_some())
+                }
+                syn::FnArg::Typed(p) => match (&*p.pat, &*p.ty) {
+                    (Pat::Ident(name), syn::Type::Reference(ty)) => {
+                        (name.ident.to_string(), type_name(&ty.elem), true)
+                    }
+                    (Pat::Ident(name), ty) => (name.ident.to_string(), type_name(ty), false),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let Some(of) = of else { continue };
+            self.known.push((name, if of == "Self" { self.within.clone() } else { of }, lent));
+        }
+    }
+
+    fn visit_expr_struct(&mut self, s: &'a syn::ExprStruct) {
+        visit::visit_expr_struct(self, s);
+        let of = match s.path.get_ident().map(|i| i.to_string()) {
+            Some(name) if name == "Self" => self.within.clone(),
+            Some(name) => name,
+            None => return,
+        };
+        let froms: Vec<(&str, bool)> = s.fields.iter().filter_map(|f| kept_from(self.text, f)).collect();
+        let Some((from, _)) = froms.first() else { return };
+        let same = froms.iter().filter(|(f, _)| f == from).count();
+        let Some(&(_, _, lent)) = self.known.iter().find(|(n, ty, _)| n == from && *ty == of) else { return };
+        // What is copied for nothing is not much.
+        let few = s.fields.len() - same <= same;
+        if s.rest.is_none() && same >= KEPT && few && self.structs.can(&of, "Clone") {
+            self.found.push((of, s, from, lent));
+        }
+    }
 }
 
 /// Whether the value is what a thing of its type is that nothing was put into.
@@ -528,6 +639,31 @@ impl<'a> Structs<'a> {
             }
         }
         out
+    }
+
+    fn derives(&self, name: &str, what: &str) -> bool {
+        let says = |a: &syn::Attribute| {
+            a.path().is_ident("derive")
+                && times(a.to_token_stream(), &syn::Ident::new(what, proc_macro2::Span::call_site())) > 0
+        };
+        self.all.get(name).is_some_and(|s| s.attrs.iter().any(says))
+    }
+
+    /// Whether the struct derives the trait or, as all of its fields are plain, could.
+    fn can(&self, name: &str, what: &str) -> bool {
+        self.derives(name, what) || self.able(name)
+    }
+
+    fn derive(&self, name: &str, what: &str, edits: &mut Edits) {
+        let s = self.all[name];
+        let derives = s.attrs.iter().find(|a| a.path().is_ident("derive"));
+        match derives.and_then(|a| a.meta.require_list().ok()) {
+            Some(list) if !list.tokens.is_empty() => {
+                let end = at(&list.tokens).end;
+                edits.put(end..end, format!(", {what}"));
+            }
+            _ => edits.put(at(s).start..at(s).start, format!("#[derive({what})]\n")),
+        }
     }
 
     /// Whether the struct has an empty form that costs nothing to make.
@@ -673,6 +809,20 @@ println!();
 }}\n"
         );
         assert_eq!(named(&text), None);
+    }
+
+    #[test]
+    fn only_what_differs_is_said() {
+        let text = format!(
+            "{TABLE}impl Table {{
+fn renamed(&self, name: String) -> Self {{
+Self {{ name, a: self.a, b: self.b, c: 1, d: self.d, e: self.e, f: self.f, g: true, rows: self.rows.clone() }}
+}}
+}}\n"
+        );
+        let new = kept(&text).unwrap();
+        assert!(new.contains("#[derive(Clone)]\nstruct Table"), "{new}");
+        assert!(new.contains("Self {\nname,\nc: 1,\ng: true,\n..self.clone()\n}"), "{new}");
     }
 
     #[test]

@@ -277,6 +277,7 @@ pub fn settle(
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
     let fields: Step = &|main, support| Some((fields::named(main)?, support));
+    let kept: Step = &|main, support| Some((fields::kept(main)?, support));
     let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let steps = [
         certain,
@@ -300,6 +301,7 @@ pub fn settle(
         names,
         fields,
         maybe,
+        kept,
         defaults,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
