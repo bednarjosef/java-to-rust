@@ -1,6 +1,7 @@
 import com.sun.tools.javac.code.Flags;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.tree.JCTree;
 import com.sun.tools.javac.tree.JCTree.*;
 import com.sun.tools.javac.tree.TreeInfo;
@@ -23,6 +24,9 @@ final class StaticCode {
         final Set<ClassSymbol> creates = new LinkedHashSet<>();
         final Set<VarSymbol> reads = new LinkedHashSet<>();
         final Set<VarSymbol> writes = new LinkedHashSet<>();
+        /** The fields of objects that get another value: those of others, and those of the object at work. */
+        final Set<VarSymbol> sets = new HashSet<>();
+        final Set<VarSymbol> setsOwn = new HashSet<>();
         boolean writesOwn;
     }
 
@@ -36,6 +40,10 @@ final class StaticCode {
     private final Map<ClassSymbol, String> known = new HashMap<>();
     /** The statics that code other than their own class's static code changes. */
     private Set<VarSymbol> changed;
+    /** The classes whose code names a static, besides what gives it its first value. */
+    private final Map<VarSymbol, Set<Symbol>> named = new HashMap<>();
+    /** What the constructors do: the object at work is one that nobody else has yet. */
+    private final Set<Info> making = Collections.newSetFromMap(new IdentityHashMap<>());
 
     StaticCode(Lowering all) {
         this.all = all;
@@ -90,24 +98,47 @@ final class StaticCode {
     String seen(ClassSymbol c, JCTree code) {
         if (changed == null) {
             changed = new HashSet<>();
+            Map<VarSymbol, ClassSymbol> begun = new HashMap<>();
             for (MethodSymbol m : all.reached.methods) {
                 JCMethodDecl tree = all.reached.declaration(m);
                 if (tree != null && tree.body != null) {
-                    changed.addAll(info(tree.body).writes);
+                    if (m.isConstructor() && m.owner instanceof ClassSymbol k && k.isEnum()) {
+                        info(tree.body).writes.forEach(v -> begun.put(v, k));
+                    } else {
+                        changed.addAll(info(tree.body).writes);
+                    }
+                    names(m.owner, info(tree.body));
                 }
             }
+            for (ClassSymbol k : all.classes.keySet()) {
+                for (JCTree def : all.classes.get(k).defs) {
+                    if (def instanceof JCBlock || def instanceof JCVariableDecl v && v.init != null) {
+                        names(k, info(def));
+                    }
+                    if (all.reached.created.contains(k) && (def instanceof JCBlock b && !b.isStatic()
+                            || def instanceof JCVariableDecl v && v.init != null && !v.sym.isStatic())) {
+                        changed.addAll(info(def).writes);
+                    }
+                }
+            }
+            // What the constants of an enum enter themselves in is as it stays when anybody looks at it.
+            begun.forEach((v, k) -> {
+                if (!alone(v, k)) {
+                    changed.add(v);
+                }
+            });
         }
         return search(code, info -> {
             if (info.seen != null) {
                 return info.seen;
             }
             for (VarSymbol v : info.writes) {
-                if (v.owner != c) {
+                if (v.owner != c && !alone(v, c)) {
                     return "changes " + v.owner.name + "." + v.name;
                 }
             }
             for (VarSymbol v : info.reads) {
-                if (v.owner != c && changed.contains(v)) {
+                if (v.owner != c && changed.contains(v) && !alone(v, c)) {
                     return "reads " + v.owner.name + "." + v.name + ", which changes";
                 }
             }
@@ -118,6 +149,28 @@ final class StaticCode {
             }
             return null;
         });
+    }
+
+    private void names(Symbol owner, Info info) {
+        info.reads.forEach(v -> named.computeIfAbsent(v, k -> new HashSet<>()).add(owner));
+        info.writes.forEach(v -> named.computeIfAbsent(v, k -> new HashSet<>()).add(owner));
+    }
+
+    /** Whether only code of the class itself, which its static code comes before, asks for a static of another one. */
+    private boolean alone(VarSymbol v, ClassSymbol c) {
+        return named.getOrDefault(v, Set.of()).equals(Set.of(c));
+    }
+
+    /** Whether the code, or what it calls, gives the variable another value, if it is one of an object that is there. */
+    boolean sets(JCTree code, VarSymbol v) {
+        if (making.isEmpty()) {
+            for (MethodSymbol m : all.reached.methods) {
+                if (m.isConstructor() && all.reached.declaration(m) instanceof JCMethodDecl tree && tree.body != null) {
+                    making.add(info(tree.body));
+                }
+            }
+        }
+        return search(code, info -> info.sets.contains(v) || info.setsOwn.contains(v) && !making.contains(info) ? "" : null) != null;
     }
 
     /** What is found first in the code, or in code that it calls. */
@@ -138,6 +191,12 @@ final class StaticCode {
                             work.add(def);
                         }
                     }
+                }
+            }
+            // Whoever has a function that a static holds may call it.
+            for (VarSymbol v : info.reads) {
+                if (all.reached.declaration(v) instanceof JCVariableDecl d && function(d.init) && done.add(v)) {
+                    work.add(TreeInfo.skipParens(d.init));
                 }
             }
             for (MethodSymbol m : info.calls) {
@@ -162,6 +221,50 @@ final class StaticCode {
         return null;
     }
 
+    /** Whether it makes no difference when the object is made: its constructor only keeps what it is given. */
+    boolean keeps(JCNewClass n) {
+        if (n.def != null || !all.classes.containsKey(n.type.tsym) || late((ClassSymbol) n.type.tsym)) {
+            return false;
+        }
+        boolean[] other = new boolean[1];
+        com.sun.tools.javac.tree.TreeScanner looks = new com.sun.tools.javac.tree.TreeScanner() {
+            private void look(Symbol s) {
+                other[0] |= s instanceof VarSymbol v && v.owner instanceof ClassSymbol c && (v.flags() & Flags.FINAL) == 0
+                        && !n.type.tsym.isSubClass(c, JavaFrontend.types);
+            }
+
+            @Override
+            public void visitIdent(JCIdent id) {
+                look(id.sym);
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess s) {
+                super.visitSelect(s);
+                look(s.sym);
+            }
+        };
+        looks.scan(n.args);
+        looks.scan(n.encl);
+        String seen = search(n, i -> i.seen != null || i.fails || !i.writes.isEmpty() || !i.sets.isEmpty() || !i.reads.isEmpty() ? "seen" : null);
+        if (seen != null || n.args.stream().anyMatch(a -> !ClassLowering.quiet(a))) {
+            return false;
+        }
+        for (MethodSymbol m : info(n).calls) {
+            if (!m.isConstructor()) {
+                return false;
+            }
+            looks.scan(all.reached.declaration(m).body);
+        }
+        return !other[0];
+    }
+
+    /** Whether the value is a function, nothing of which runs before somebody calls it. */
+    static boolean function(JCExpression value) {
+        JCExpression bare = value == null ? null : TreeInfo.skipParens(value);
+        return bare instanceof JCLambda || bare instanceof JCMemberReference r && TreeInfo.symbol(r.expr) instanceof ClassSymbol;
+    }
+
     /** The static field that a place is in: {@code TABLE} for {@code TABLE[i].size}. */
     private static VarSymbol root(JCTree place) {
         JCTree at = place instanceof JCExpression e ? TreeInfo.skipParens(e) : place;
@@ -171,6 +274,12 @@ final class StaticCode {
             case JCArrayAccess a -> root(a.indexed);
             case null, default -> null;
         };
+    }
+
+    /** Whether a value of the type is as it is for good: a constant of an enum, a text or a number. */
+    private static boolean stays(Type type) {
+        return JavaFrontend.types.unboxedTypeOrType(type).isPrimitive()
+                || type.tsym instanceof ClassSymbol c && (c.isEnum() || c.getQualifiedName().contentEquals("java.lang.String"));
     }
 
     private Info info(JCTree code) {
@@ -190,6 +299,15 @@ final class StaticCode {
                 }
             }
 
+            void set(JCTree place) {
+                if (TreeInfo.symbol(place) instanceof VarSymbol f && !f.isStatic()) {
+                    boolean own = TreeInfo.skipParens(place) instanceof JCIdent || TreeInfo.skipParens(place) instanceof JCFieldAccess s
+                            && s.selected instanceof JCIdent of && of.name.contentEquals("this");
+                    (own ? info.setsOwn : info.sets).add(f);
+                }
+                write(place);
+            }
+
             void name(Symbol s) {
                 if (s instanceof VarSymbol v && v.isStatic() && v.getConstValue() == null) {
                     if (v.owner.getQualifiedName().contentEquals("java.lang.System")) {
@@ -203,6 +321,13 @@ final class StaticCode {
 
             @Override
             public void visitClassDef(JCClassDecl c) {
+            }
+
+            @Override
+            public void visitVarDef(JCVariableDecl v) {
+                if (!v.sym.isStatic() || !function(v.init)) {
+                    super.visitVarDef(v);
+                }
             }
 
             @Override
@@ -225,20 +350,20 @@ final class StaticCode {
             @Override
             public void visitAssign(JCAssign a) {
                 super.visitAssign(a);
-                write(a.lhs);
+                set(a.lhs);
             }
 
             @Override
             public void visitAssignop(JCAssignOp a) {
                 super.visitAssignop(a);
-                write(a.lhs);
+                set(a.lhs);
             }
 
             @Override
             public void visitUnary(JCUnary u) {
                 super.visitUnary(u);
                 if (u.getTag().isIncOrDecUnaryOp()) {
-                    write(u.arg);
+                    set(u.arg);
                 }
             }
 
@@ -266,7 +391,7 @@ final class StaticCode {
                         write(on);
                     }
                     args.forEach(a -> {
-                        if (root(a) != null) {
+                        if (root(a) != null && !stays(a.type)) {
                             write(a);
                         }
                     });

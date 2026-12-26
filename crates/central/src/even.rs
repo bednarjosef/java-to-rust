@@ -2,6 +2,7 @@
 //! `a.fill(7)`, and right after `int[] a = new int[n];` it is what the array is made of,
 //! `vec![7; n]`.
 
+use crate::dissolve::made_empty;
 use crate::fill::{same, same_size};
 use crate::infer::pure;
 use crate::ir::*;
@@ -40,6 +41,16 @@ fn counts(s: &Stmt) -> Option<(&str, &Expr, &[Stmt])> {
     let ExprKind::Update { target, op: BinOp::Add, value: by, .. } = &step.kind else { return None };
     let steps = is_i(l) && is_i(target) && matches!(by.kind, ExprKind::Int(1)) && !assigns(body, i);
     steps.then_some((i, r, &body[..]))
+}
+
+/// How often the loop puts the same new thing into a list, if that is all that it does.
+pub fn times(s: &Stmt) -> Option<&Expr> {
+    let (_, n, body) = counts(s)?;
+    let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(op, args), .. }), .. }] = body else {
+        return None;
+    };
+    let new = |e: &Expr| matches!(&e.kind, ExprKind::Op(op, args) if args.is_empty() && made_empty(op));
+    (op == "list.push" && args.last().is_some_and(new)).then_some(n)
 }
 
 /// A value that is there without anything that could fail.
@@ -148,6 +159,42 @@ pub fn evenly(names: &mut BTreeSet<String>, made: &[Stmt], s: &Stmt) -> Option<S
     });
     let (place, rows, value) = even(s, sizes)?;
     Some(filled(names, place, rows, value))
+}
+
+/// Makes the array that `s` fills with a text, a number that could be missing or an array without
+/// elements, out of copies of that where `made` has just made it: none of its elements is ever missing then.
+pub fn copies(made: &mut Stmt, s: &Stmt) -> bool {
+    let StmtKind::Expr(Expr { kind: ExprKind::Op(op, args), .. }) = &s.kind else { return false };
+    let [array, x] = &args[..] else { return false };
+    let Type::Array(elem) = &array.ty else { return false };
+    let there = match &x.kind {
+        ExprKind::Str(_) => true,
+        _ if crate::sentinels::stands_alone(x) => true,
+        ExprKind::Cast(x) => plain(x),
+        _ => x.ty.is_prim() && plain(x),
+    };
+    if op != "array.fill"
+        || !there
+        || !(matches!(**elem, Type::Str | Type::Boxed(_)) || x.ty == **elem && !elem.is_prim())
+    {
+        return false;
+    }
+    let n = match set(made) {
+        Some((place, Expr { kind: ExprKind::NewArray(dims), .. }))
+            if same(&place, array) && !names(x, array) =>
+        {
+            let [n] = &dims[..] else { return false };
+            n.clone()
+        }
+        _ => return false,
+    };
+    let new = match &mut made.kind {
+        StmtKind::Let { init: Some(e), .. } => e,
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) => &mut **value,
+        _ => return false,
+    };
+    new.kind = ExprKind::Op("list.copies".into(), vec![n, x.clone()]);
+    true
 }
 
 /// `a.fill(x)`, for the array or each of its rows.

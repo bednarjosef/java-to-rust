@@ -62,7 +62,10 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
         "enum.value_of" => "Argument",
         "regex.compile" => "Pattern",
         "json.parse" | "json.read" | "path.absolute" | "fs.read_text" | "fs.read_bytes" | "fs.read_lines"
-        | "fs.write_text" | "fs.write_lines" | "fs.create_dirs" | "fs.remove" | "fs.list" => "Io",
+        | "fs.write_text" | "fs.write_lines" | "fs.write_bytes" | "fs.append_text" | "fs.append_lines"
+        | "fs.append_bytes" | "fs.create_dirs" | "fs.create_dir" | "fs.create_dir_all" | "fs.remove"
+        | "fs.remove_any" | "fs.remove_there" | "fs.list" | "fs.entries" | "fs.size" | "fs.read_link"
+        | "fs.is_same" | "fs.canonicalize" => "Io",
         "opt.get" | "opt.need" | "deque.pop_front" | "deque.pop_back" | "deque.first" | "deque.last"
         | "list.first" | "list.last" | "list.remove_first" | "list.remove_last" | "map.first_key"
         | "map.last_key" | "set.first" | "set.last" | "iter.next" | "list.max" | "list.min" => "Missing",
@@ -85,6 +88,9 @@ pub fn raised_by(op: &str) -> Option<&'static str> {
 /// missing value.
 pub fn panics(p: &Closed, f: &Facts, e: &Expr) -> Vec<&'static str> {
     let mut out = apart_from_null(e);
+    if matches!(&e.kind, ExprKind::Index { index, .. } if f.within.contains(&index.id)) {
+        out.clear();
+    }
     if absent(p, f, e) {
         out.insert(0, "Null");
     }
@@ -170,6 +176,86 @@ fn rigid(k: &MethodKey) -> bool {
 /// Stands for the function values that the program keeps or hands on: any call of one can run any.
 pub fn functions() -> MethodKey {
     (String::new(), "a function value".into())
+}
+
+/// Stands for the functions of one kind that only the program itself calls: what they fail with is a
+/// value that they give, as that of any other function is.
+pub fn functions_of(node: u32) -> MethodKey {
+    (String::new(), format!("the function values {node}"))
+}
+
+/// The kinds of functions, by their nodes, that only the program itself calls: no operation of the
+/// library runs one, or makes one of others.
+pub fn called(p: &Closed, f: &Facts) -> HashSet<u32> {
+    let kind = |e: &Expr| {
+        let t = f.exprs.get(e.id as usize).copied().flatten()?;
+        (*f.shape(t) == Shape::Fn).then(|| f.root(t.node))
+    };
+    fn holds(f: &Facts, t: Ty, node: u32, depth: u32) -> bool {
+        f.root(t.node) == node || depth < 4 && f.node(t).args.iter().any(|a| holds(f, *a, node, depth + 1))
+    }
+    let (mut all, mut run) = (HashSet::new(), HashSet::new());
+    let mut look = |e: &Expr| {
+        if matches!(e.kind, ExprKind::Lambda { .. }) {
+            all.extend(kind(e));
+        }
+        let ExprKind::Op(name, args) = &e.kind else { return };
+        if name != "needed" && (!keeps(name) || name.starts_with("cmp.")) {
+            run.extend(args.iter().filter_map(kind));
+        }
+        // One that comes out of a container is one that the program put there.
+        if let Some(node) = kind(e)
+            && !args.iter().filter_map(|a| f.exprs[a.id as usize]).any(|t| holds(f, t, node, 0))
+        {
+            run.insert(node);
+        }
+    };
+    for m in p.methods.values() {
+        walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |_| {});
+    }
+    p.statics.iter().filter_map(|s| s.init.as_ref()).for_each(|e| walk_expr(e, &mut look, &mut |_| {}));
+    all.retain(|n| !run.contains(n));
+    all
+}
+
+/// The indices, by their ids, that are in the array for sure: a number, and a local that is one array
+/// of a length that the program says, `int[] count = {0}`.
+pub fn within(p: &Closed) -> HashSet<ExprId> {
+    let mut out = HashSet::new();
+    for m in p.methods.values() {
+        let body = m.body.as_deref().unwrap_or_default();
+        let mut lengths: HashMap<&str, i64> = HashMap::new();
+        walk(body, &mut |_| {}, &mut |s| {
+            let StmtKind::Let { name, init: Some(e), .. } = &s.kind else { return };
+            let length = match &e.kind {
+                ExprKind::Items(items) => items.len() as i64,
+                ExprKind::NewArray(dims) => match dims.first().map(|d| &d.kind) {
+                    Some(ExprKind::Int(n)) => *n,
+                    _ => return,
+                },
+                _ => return,
+            };
+            lengths.insert(name, length);
+        });
+        if lengths.is_empty() {
+            continue;
+        }
+        let mut look = |e: &Expr| {
+            let ExprKind::Index { array, index } = &e.kind else { return };
+            let array = match &array.kind {
+                ExprKind::Op(name, args) if name == "needed" => &args[0],
+                _ => array,
+            };
+            if let (ExprKind::Local(n), ExprKind::Int(at)) = (&array.kind, &index.kind)
+                && lengths.get(n.as_str()).is_some_and(|length| (0..*length).contains(at))
+                && !crate::specialize::assigns(body, n)
+            {
+                out.insert(index.id);
+            }
+        };
+        walk(body, &mut look, &mut |_| {});
+    }
+    out
 }
 
 /// A place that raises.
@@ -284,6 +370,81 @@ pub fn find(it: &Program) -> Failures {
     }
     out.fails = out.thrown.keys().cloned().collect();
     out
+}
+
+/// What a cast says that fails.
+pub const OTHER_CLASS: &str = "an object of another class";
+
+/// The program without the tests before a value is taken out of a family of unlike values, where
+/// nobody sees which failure it is: it fails there, too, if it is of another kind.
+pub fn without_tests(p: &Closed, f: &Facts) -> Option<Closed> {
+    let of_family = |c: &str| p.classes.get(c).is_some_and(|c| c.source.is_some());
+    let test = |s: &Stmt| -> bool {
+        let StmtKind::If { c, t, e } = &s.kind else { return false };
+        let [Stmt { kind: StmtKind::Throw(Expr { kind: ExprKind::New { ctor, args }, .. }), .. }] = &t[..]
+        else {
+            return false;
+        };
+        let says = matches!(&args[..], [Expr { kind: ExprKind::Str(s), .. }] if s == OTHER_CLASS);
+        let mut found = false;
+        walk_expr(
+            c,
+            &mut |e| {
+                if let ExprKind::Is { class: Type::Class(c, _), .. } = &e.kind {
+                    found |= of_family(c) && p.supers(c).all(of_family);
+                }
+            },
+            &mut |_| {},
+        );
+        e.is_empty() && ctor == "library" && says && found
+    };
+    let has = |m: &Method| {
+        let found = std::cell::Cell::new(false);
+        walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+            found.set(found.get() || test(s));
+        });
+        found.get()
+    };
+    let with: Vec<&MethodKey> = p.methods.iter().filter(|(_, m)| has(m)).map(|(k, _)| k).collect();
+    if with.is_empty() {
+        return None;
+    }
+    let class = p.failures.get("Cast")?;
+    let known = find(&Program { p, f, group: &|k| k.clone() });
+    let sees = |k: &MethodKey| known.observed.get(k).is_some_and(|o| observes(p, class, o));
+    let mut out = p.clone();
+    let mut changed = false;
+    for k in with.into_iter().filter(|k| !sees(k) && !sees(&functions())) {
+        let body = out.methods.get_mut(k).and_then(|m| m.body.as_mut())?;
+        let mut inside = false;
+        walk(body, &mut |_| {}, &mut |s| {
+            if let StmtKind::Try { catches, last, .. } = &s.kind {
+                let all = catches.iter().flat_map(|c| &c.classes);
+                inside |=
+                    !last.is_empty() || all.into_iter().any(|c| p.extends(class, c) || p.extends(c, class));
+            }
+        });
+        if inside {
+            continue;
+        }
+        let mut drop = |body: &mut Vec<Stmt>| body.retain(|s| !test(s));
+        drop(body);
+        bodies(body, &mut drop);
+        changed = true;
+    }
+    changed.then_some(out)
+}
+
+/// Every list of statements in these.
+fn bodies(body: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+    for s in body {
+        let mut each = |b: &mut Vec<Stmt>| {
+            f(b);
+            bodies(b, f);
+        };
+        own_bodies(s, &mut each);
+        inner_bodies(s, &mut each);
+    }
 }
 
 /// The methods whose failures of the machine become values: those that a handler sees where it
@@ -414,7 +575,7 @@ fn seen(p: &Closed) -> BTreeSet<&'static str> {
             let StmtKind::Try { resources, body, catches, last } = &s.kind else { return };
             let mut around: Set = catches.iter().flat_map(|c| c.classes.iter().cloned()).collect();
             // A resource is closed all the same: the program ends.
-            if shows(last) {
+            if shows(p, last) {
                 around.insert(ANY.to_string());
             }
             let class = |k: &str| p.failures.get(k).map_or("", String::as_str);
@@ -524,38 +685,63 @@ impl Reach {
     }
 }
 
+fn visible(p: &Closed, e: &Expr) -> bool {
+    acts(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }])
+}
+
 /// Whether anyone could tell that the code ran if the program ended right after it.
-pub fn shows(last: &[Stmt]) -> bool {
-    let shows = std::cell::Cell::new(false);
-    walk(last, &mut |e| shows.set(shows.get() || acts(e)), &mut |s| {
-        shows.set(
-            shows.get()
-                || matches!(
-                    s.kind,
-                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
-                ),
-        )
+pub fn shows(p: &Closed, last: &[Stmt]) -> bool {
+    let mut leaves = false;
+    walk(last, &mut |_| {}, &mut |s| {
+        leaves |= matches!(
+            s.kind,
+            StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
+        );
     });
-    shows.get()
+    leaves || acts(p, last)
 }
 
-fn visible(e: &Expr) -> bool {
-    let mut found = false;
-    walk_expr(e, &mut |e| found |= acts(e), &mut |_| {});
-    found
-}
-
-/// Whether the expression itself can do something that others see.
-fn acts(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Call { .. } | ExprKind::New { .. } => true,
-        ExprKind::Op(name, _) => {
-            name.starts_with("out.")
-                || name.starts_with("err.")
-                || matches!(name.as_str(), "call" | "sys.exit" | "exc.print")
-        }
-        _ => false,
+/// Whether the code, or what it calls, does something that others see: what is only written down in
+/// the program itself is gone with it.
+fn acts(p: &Closed, body: &[Stmt]) -> bool {
+    let mut work: Vec<MethodKey> = Vec::new();
+    let mut seen: HashSet<MethodKey> = HashSet::new();
+    let look = |body: &[Stmt], work: &mut Vec<MethodKey>| {
+        let mut found = false;
+        walk(
+            body,
+            &mut |e| match &e.kind {
+                ExprKind::Call { .. } | ExprKind::New { .. } => {
+                    let to = crate::there::targets(p, e);
+                    found |= to.is_empty();
+                    work.extend(to);
+                }
+                ExprKind::Op(name, _) => {
+                    found |= name.starts_with("out.")
+                        || name.starts_with("err.")
+                        || matches!(name.as_str(), "call" | "sys.exit" | "exc.print");
+                }
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        found
+    };
+    if look(body, &mut work) {
+        return true;
     }
+    while let Some(k) = work.pop() {
+        if !seen.insert(k.clone()) {
+            continue;
+        }
+        let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_deref()) else { return true };
+        let mut raises = false;
+        walk(body, &mut |_| {}, &mut |s| raises |= matches!(s.kind, StmtKind::Throw(_)));
+        if raises || seen.len() > NEAR || look(body, &mut work) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Visit<'a> {
@@ -669,7 +855,7 @@ impl<'a> Visit<'a> {
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Try { resources, body, catches, last } => {
-                let finally = shows(last);
+                let finally = shows(self.it.p, last);
                 if finally {
                     self.handle(vec![ANY.to_string()]);
                 }
@@ -679,13 +865,13 @@ impl<'a> Visit<'a> {
                 // Each is closed after what follows it, whatever that raises.
                 for r in resources {
                     self.expr(&r.init);
-                    if visible(&r.close) {
+                    if visible(self.it.p, &r.close) {
                         self.handle(vec![ANY.to_string()]);
                     }
                 }
                 self.stmts(body);
                 for r in resources.iter().rev() {
-                    if visible(&r.close) {
+                    if visible(self.it.p, &r.close) {
                         self.close();
                     }
                     self.expr(&r.close);
@@ -735,9 +921,24 @@ impl<'a> Visit<'a> {
         (self.function, self.outside) = outer;
     }
 
+    /// The kind of the function, if only the program itself calls it.
+    fn called(&self, e: &Expr) -> Option<MethodKey> {
+        let t = self.it.f.exprs.get(e.id as usize).copied().flatten()?;
+        let node = self.it.f.root(t.node);
+        self.it.f.called.contains(&node).then(|| functions_of(node))
+    }
+
     fn expr(&mut self, e: &Expr) {
         if let ExprKind::Lambda { body, .. } = &e.kind {
-            return self.function(body, true);
+            let Some(key) = self.called(e) else { return self.function(body, true) };
+            // Nothing around the place where it is made is around it when it runs.
+            let outer = (std::mem::replace(&mut self.method, key), self.function.take(), self.outside);
+            let (around, open) = (std::mem::take(&mut self.around), std::mem::take(&mut self.open));
+            self.outside = 0;
+            self.stmts(body);
+            (self.method, self.function, self.outside) = outer;
+            (self.around, self.open) = (around, open);
+            return;
         }
         let mut exprs = Vec::new();
         let mut stmts = Vec::new();
@@ -778,7 +979,7 @@ impl<'a> Visit<'a> {
             ExprKind::Op(name, args) => {
                 self.hidden(name, args);
                 if name == "call" {
-                    self.call(functions());
+                    self.call(self.called(&args[0]).unwrap_or_else(functions));
                 }
                 let frozen = crate::generate::frozen(self.it.f, e);
                 if let Some(f) = if frozen { Some("Unsupported") } else { raised_by(name) } {

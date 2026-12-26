@@ -36,7 +36,7 @@ import javax.tools.*;
  * of Core nor operations, such as {@code StringJoiner} ({@link Library}).
  *
  * <p>Usage: {@code java JavaFrontend [--library DIR] [--main CLASS] [--classpath PATH] [--processorpath PATH]
- * [--strict] [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
+ * [--add-exports MODULE/PACKAGE=ALL-UNNAMED] [--strict] [--survey [--everything]] FILE_OR_DIR...}. With {@code --processorpath} the annotation processors found there
  * run as in the program's own build, and what they generate or add is part of the program.
  * {@code --survey} counts the constructs that stand in the way, the most common first, each with
  * the first place that has it; with {@code --everything}, in every class and not only in what
@@ -62,8 +62,12 @@ public class JavaFrontend {
     static boolean asks;
     /** Whether the program reads its standard input. */
     static boolean reads;
-    /** How much javac last found wrong with the program. */
-    private static int refused;
+
+    /** Whether the program names a language whose texts are not those of no language in particular. */
+    static boolean foreign;
+
+    /** The languages of which that is not so. */
+    static final Set<String> PLAIN = Set.of("ROOT", "US", "ENGLISH", "UK", "CANADA");
 
     /** Notes the file that a text of the program names, if there is one. */
     static void resource(String name) {
@@ -119,12 +123,14 @@ public class JavaFrontend {
         String processors = null;
         String batch = null;
         List<File> files = new ArrayList<>();
+        exports.clear();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--main" -> mainClass = args[++i];
                 case "--classpath" -> classpath = args[++i];
                 case "--library" -> library = new Library(Path.of(args[++i]));
                 case "--processorpath" -> processors = args[++i];
+                case "--add-exports" -> exports.addAll(List.of("--add-exports", args[++i]));
                 case "--strict" -> strict = true;
                 case "--survey" -> survey = strict = true;
                 case "--everything" -> everything = true;
@@ -175,6 +181,9 @@ public class JavaFrontend {
         out.print(program);
         out.flush();
     }
+
+    /** The packages of the JDK's modules that the program reaches into. */
+    static final List<String> exports = new ArrayList<>();
 
     static String failure(Throwable t) {
         String places = Arrays.stream(t.getStackTrace()).limit(6).map(at -> "  at " + at + "\n").collect(Collectors.joining());
@@ -242,6 +251,7 @@ public class JavaFrontend {
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         StandardJavaFileManager manager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8);
         List<String> options = new ArrayList<>(List.of("-Xlint:none", "-XDshould-stop.at=FLOW"));
+        options.addAll(exports);
         if (processors == null) {
             options.add("-proc:none");
         } else {
@@ -278,6 +288,8 @@ public class JavaFrontend {
         });
         if (parsed) {
             task.analyze();
+            library.methods.use(units);
+            Sequences.rewrite(units);
         }
         // What javac says of code that can run stands in the way; the rest of the program may name
         // classes that are not there.
@@ -294,32 +306,36 @@ public class JavaFrontend {
                 }
             }
         }
-        refused = errors.length() + broken.size();
-        if (refused > 0 && library.flows() && !library.settled) {
-            int before = refused;
-            library.settled = true;
-            library.streams = false;
-            errors.setLength(0);
-            String program = lower(files, mainClass, classpath, processors, errors);
-            library.streams = true;
-            if (refused >= before) {
-                errors.setLength(0);
-                program = lower(files, mainClass, classpath, processors, errors);
+        String program = null;
+        boolean refused = !errors.isEmpty();
+        if (!refused) {
+            Lowering lowering = new Lowering(List.copyOf(units), broken);
+            program = lowering.program(mainClass);
+            refused = lowering.refused();
+            if (!problems.isEmpty()) {
+                program = null;
+                problems.entrySet().stream().sorted(Comparator.comparing(e -> -e.getValue().count)).forEach(e -> errors.append(
+                        survey ? e.getValue().count + "\t" + e.getKey() + "\t" + e.getValue().place : e.getKey()).append('\n'));
             }
-            library.settled = false;
-            return program;
         }
-        if (!errors.isEmpty()) {
-            return null;
+        if (refused && library.flows() && library.streams) {
+            // With the classes of `java.io` here, or without: what leaves less of the program open.
+            StringBuilder others = new StringBuilder();
+            library.streams = false;
+            String other = lower(files, mainClass, classpath, processors, others);
+            library.streams = true;
+            if (open(other) < open(program)) {
+                errors.setLength(0);
+                errors.append(others);
+                return other;
+            }
         }
-        Lowering lowering = new Lowering(List.copyOf(units), broken);
-        String program = lowering.program(mainClass);
-        if (problems.isEmpty()) {
-            return program;
-        }
-        problems.entrySet().stream().sorted(Comparator.comparing(e -> -e.getValue().count)).forEach(e -> errors.append(
-                survey ? e.getValue().count + "\t" + e.getKey() + "\t" + e.getValue().place : e.getKey()).append('\n'));
-        return null;
+        return program;
+    }
+
+    /** How much of the program is left open. */
+    private static long open(String program) {
+        return program == null ? Long.MAX_VALUE : java.util.regex.Pattern.compile("\\{\"Op\":\\[\"todo\"").matcher(program).results().count();
     }
 }
 
@@ -389,6 +405,8 @@ final class Lowering {
     final Map<ClassSymbol, String> names = new LinkedHashMap<>();
     final Reachability reached;
     final StaticCode statics = new StaticCode(this);
+    /** The classes that the program keeps in variables. */
+    final ClassValues values = new ClassValues(this);
     /** The class with the program's {@code main}: its static code runs first. */
     ClassSymbol start;
 
@@ -412,6 +430,7 @@ final class Lowering {
         }
         reached = new Reachability(classes, broken.keySet());
         JavaFrontend.reads = false;
+        JavaFrontend.foreign = false;
         JavaFrontend.asks = false;
         JavaFrontend.resources.clear();
         new com.sun.tools.javac.tree.TreeScanner() {
@@ -419,6 +438,8 @@ final class Lowering {
             public void visitSelect(JCFieldAccess s) {
                 JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
                         && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+                JavaFrontend.foreign |= s.sym instanceof VarSymbol && s.sym.owner.getQualifiedName().contentEquals("java.util.Locale")
+                        && !JavaFrontend.PLAIN.contains(s.name.toString());
                 super.visitSelect(s);
             }
         }.scan(com.sun.tools.javac.util.List.from(classes.values()));
@@ -427,8 +448,16 @@ final class Lowering {
 
     /** The library's interfaces that the classes of the program implement which objects are made of. */
     void implemented() {
+        Symbol list = JavaFrontend.elements.getTypeElement(ClassLowering.LIST) instanceof ClassSymbol c ? c : null;
+        Symbol collection = JavaFrontend.elements.getTypeElement(ClassLowering.COLLECTION) instanceof ClassSymbol c ? c : null;
         for (ClassSymbol c : reached.created) {
+            boolean lists = list != null && c.isSubClass(list, JavaFrontend.types);
+            boolean collects = collection != null && c.isSubClass(collection, JavaFrontend.types);
             for (Type s : JavaFrontend.types.closure(c.type)) {
+                if (lists && list.isSubClass(s.tsym, JavaFrontend.types) || collects && collection.isSubClass(s.tsym, JavaFrontend.types)) {
+                    // The library gets what is in it.
+                    continue;
+                }
                 String name = ((ClassSymbol) s.tsym).getQualifiedName().toString();
                 if (JavaOps.USER_IMPLEMENTED.contains(name) && !(c.isAnonymous() && JavaOps.functional(s) != null)) {
                     library.add((ClassSymbol) s.tsym);
@@ -501,7 +530,14 @@ final class Lowering {
         MethodSymbol root = root(m);
         String name = root.name + "/" + root.type.getParameterTypes().size();
         if (!ours((ClassSymbol) root.owner) && root != m) {
-            return name;
+            // `toArray` takes an array, or what makes one.
+            boolean several = StreamSupport.stream(root.owner.members().getSymbolsByName(root.name).spliterator(), false)
+                    .filter(s -> s instanceof MethodSymbol o && o.type.getParameterTypes().size() == root.type.getParameterTypes().size()).count() > 1;
+            return several ? name + ":" + parameters(root, false) : name;
+        }
+        if (listed(m) != null) {
+            // One that gives a collection of the program stands beside the one that gives one of the library, or the other way round.
+            return methodName(root) + "~";
         }
         int same = 0;
         boolean alike = false;
@@ -518,6 +554,186 @@ final class Lowering {
         }
         // Another class's method can have the very same signature.
         return hiding && (root.isStatic() || root.isPrivate()) ? name + "@" + name((ClassSymbol) root.owner) : name;
+    }
+
+    /** The collection that a collection of the program is, as a type, or null if it is none. */
+    Type collected(Type t) {
+        ClassSymbol base = JavaFrontend.elements.getTypeElement(ClassLowering.COLLECTION) instanceof ClassSymbol c ? c : null;
+        return base == null || t.tsym == null || !ours(t.tsym) ? null : JavaFrontend.types.asSuper(t, base);
+    }
+
+    /** Whether the method {@code own} of the program does what {@code m} of the library says, for a {@code t}. */
+    static boolean stands(MethodSymbol own, MethodSymbol m, Type t) {
+        return !own.isStatic() && own.params().size() == m.params().size() && JavaFrontend.types.overrideEquivalent(
+                JavaFrontend.types.memberType(t, own), JavaFrontend.types.memberType(t, m));
+    }
+
+    /** The version of the library's method {@code m} that a collection of the program, a {@code t}, has of its own, or {@code m}. */
+    MethodSymbol own(MethodSymbol m, Type t) {
+        if (m.isStatic() || ours((ClassSymbol) m.owner) || collected(t) == null) {
+            return m;
+        }
+        for (Type s : JavaFrontend.types.closure(t)) {
+            for (Symbol o : ours(s.tsym) ? s.tsym.members().getSymbolsByName(m.name) : List.<Symbol>of()) {
+                if (o instanceof MethodSymbol own && stands(own, m, t)) {
+                    return own;
+                }
+            }
+        }
+        // With none of its own, a collection is only equal to itself.
+        return List.of("equals", "hashCode").contains(m.name.toString())
+                ? (MethodSymbol) JavaFrontend.symbols.objectType.tsym.members().findFirst(m.name) : m;
+    }
+
+    /** Whether a collection of the program is wanted as one of the library's. */
+    boolean asCollection(Type from, Type to) {
+        return to.tsym != null && !ours(to.tsym) && collected(from) != null
+                && List.of("List", "Set", "Deque").contains(String.valueOf(JavaOps.type(to.tsym.getQualifiedName().toString())));
+    }
+
+    /** Whether a list of the program's own collections is wanted as one of the library's: `List<Chain<T>>` as `List<Iterable<T>>`. */
+    boolean asCollections(Type from, Type to) {
+        if (from.tsym == null || to.tsym == null || ours(to.tsym) || from.isPrimitive()
+                || !"List".equals(JavaOps.type(to.tsym.getQualifiedName().toString()))
+                || collected(from) == null && (ours(from.tsym) || !"List".equals(JavaOps.type(from.tsym.getQualifiedName().toString())))) {
+            return false;
+        }
+        Type own = part(from);
+        Type wanted = part(to);
+        return own != null && wanted != null && asCollection(own, wanted) && "List".equals(JavaOps.type(wanted.tsym.getQualifiedName().toString()));
+    }
+
+    /** What is in a collection of the type, or null. */
+    Type part(Type t) {
+        Type over = JavaFrontend.types.asSuper(t, JavaFrontend.symbols.iterableType.tsym);
+        return over == null || over.getTypeArguments().isEmpty() ? null : JavaFrontend.types.wildUpperBound(over.getTypeArguments().head);
+    }
+
+    /** The map that a map of the program is, as a type, or null if it is none. */
+    Type mapped(Type t) {
+        return t.tsym == null || !ours(t.tsym) ? null : ClassLowering.MAPS.stream().map(JavaFrontend.elements::getTypeElement)
+                .filter(ClassSymbol.class::isInstance).map(c -> JavaFrontend.types.asSuper(t, (ClassSymbol) c)).filter(Objects::nonNull)
+                .findFirst().orElse(null);
+    }
+
+    /** Whether a map of the program is wanted as one of the library's. */
+    boolean asMap(Type from, Type to) {
+        return to.tsym != null && !ours(to.tsym) && mapped(from) != null
+                && "Map".equals(JavaOps.type(to.tsym.getQualifiedName().toString()));
+    }
+
+    /** Whether a map of the program, whose type is given, does with its entries what the library's does. */
+    boolean plainMap(Type t) {
+        for (ClassSymbol c = (ClassSymbol) t.tsym; !ClassLowering.MAPS.contains(c.getQualifiedName().toString()); c = (ClassSymbol) c.getSuperclass().tsym) {
+            for (Symbol s : c.members().getSymbols(s -> s instanceof MethodSymbol && !s.isStatic() && !s.isConstructor())) {
+                if (root((MethodSymbol) s) != s) {
+                    return false;
+                }
+            }
+            boolean[] byUse = {false};
+            new com.sun.tools.javac.tree.TreeScanner() {
+                @Override
+                public void visitApply(JCMethodInvocation call) {
+                    // With a third value it keeps the entries in the order of their use.
+                    byUse[0] |= call.meth instanceof JCIdent i && i.name.contentEquals("super") && call.args.size() == 3;
+                    super.visitApply(call);
+                }
+            }.scan(classes.get(c));
+            if (byUse[0]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** What methods give back that they made themselves and that nothing else has. */
+    private Set<JCTree> leaving;
+
+    /** Whether the object that the expression has goes to whoever called the method, and is nowhere else. */
+    boolean leaves(JCTree e) {
+        if (leaving == null) {
+            leaving = Collections.newSetFromMap(new IdentityHashMap<>());
+            classes.values().stream().flatMap(c -> c.defs.stream()).forEach(d -> {
+                if (d instanceof JCMethodDecl m && m.body != null) {
+                    leaving(m.body);
+                }
+            });
+        }
+        return leaving.contains(e);
+    }
+
+    private void leaving(JCBlock body) {
+        Set<Symbol> made = new HashSet<>();
+        Set<Symbol> others = new HashSet<>();
+        List<JCIdent> given = new ArrayList<>();
+        new com.sun.tools.javac.tree.TreeScanner() {
+            private int inside;
+
+            @Override
+            public void visitVarDef(JCVariableDecl v) {
+                super.visitVarDef(v);
+                if (v.init instanceof JCNewClass) {
+                    made.add(v.sym);
+                }
+            }
+
+            @Override
+            public void visitSelect(JCFieldAccess f) {
+                if (!(f.selected instanceof JCIdent) || inside > 0) {
+                    super.visitSelect(f);
+                }
+            }
+
+            @Override
+            public void visitReturn(JCReturn r) {
+                if (r.expr instanceof JCIdent i && inside == 0) {
+                    given.add(i);
+                } else {
+                    super.visitReturn(r);
+                }
+            }
+
+            @Override
+            public void visitIdent(JCIdent i) {
+                others.add(i.sym);
+            }
+
+            @Override
+            public void visitLambda(JCLambda l) {
+                inside++;
+                super.visitLambda(l);
+                inside--;
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl c) {
+                inside++;
+                super.visitClassDef(c);
+                inside--;
+            }
+        }.scan(body);
+        given.stream().filter(i -> made.contains(i.sym) && !others.contains(i.sym)).forEach(leaving::add);
+    }
+
+    /** The method that {@code m} overrides, where one of them gives a collection of the library and the other one of the program; or null. */
+    MethodSymbol listed(MethodSymbol m) {
+        if (m.isConstructor() || m.isStatic() || m.getReturnType().isPrimitive() || m.getReturnType().hasTag(TypeTag.VOID)) {
+            return null;
+        }
+        MethodSymbol root = root(m);
+        return root != m && ours((ClassSymbol) root.owner) && (asCollection(m.getReturnType(), root.getReturnType())
+                || asCollections(m.getReturnType(), root.getReturnType())
+                || elements(m.getReturnType(), root.getReturnType()) != null) ? root : null;
+    }
+
+    /** The class whose objects are the library's lists, or its sets, as an {@code Iterable} of the program; or null if none is wanted. */
+    ClassSymbol elements(Type from, Type to) {
+        if (from.tsym == null || to.tsym == null || !to.tsym.getQualifiedName().contentEquals("java.lang.Iterable") || !ours(to.tsym)
+                || !(from.tsym instanceof ClassSymbol) || ours(from.tsym)) {
+            return null;
+        }
+        return JavaFrontend.elements.getTypeElement(Library.elements((ClassSymbol) from.tsym)) instanceof ClassSymbol c
+                && classes.containsKey(c) && reached.runs(ClassLowering.member(c, "of")) ? c : null;
     }
 
     /** The types of the method's parameters, by their simple names unless `whole`. */
@@ -653,6 +869,9 @@ final class Lowering {
                 }
             }
         }.scan(tree.defs);
+        if (c.getSuperclass().tsym instanceof ClassSymbol above && classes.containsKey(above)) {
+            captures(above).stream().filter(v -> !own.contains(v) && !found.contains(v)).toList().forEach(found::add);
+        }
         return found;
     }
 
@@ -696,9 +915,50 @@ final class Lowering {
                     uses[0] = true;
                 }
             }
-        }.scan(tree.defs);
+
+            /** The class above may need the object around it. */
+            private void above(ClassSymbol k) {
+                if (k.getSuperclass().tsym instanceof ClassSymbol above && classes.containsKey(above) && !qualified().contains(k)
+                        && usesOuter(above) && enclosing(c, (ClassSymbol) enclosingClass(above))) {
+                    uses[0] = true;
+                }
+            }
+
+            @Override
+            public void visitClassDef(JCClassDecl k) {
+                above(k.sym);
+                super.visitClassDef(k);
+            }
+        }.visitClassDef(tree);
         outer.put(c, uses[0]);
         return uses[0];
+    }
+
+    private Set<ClassSymbol> qualified;
+
+    /** The classes that say which object is around that of the class above: {@code shop.new Rule() { ... }}, {@code shop.super()}. */
+    Set<ClassSymbol> qualified() {
+        if (qualified == null) {
+            qualified = new HashSet<>();
+            classes.forEach((c, tree) -> tree.accept(new com.sun.tools.javac.tree.TreeScanner() {
+                @Override
+                public void visitNewClass(JCNewClass n) {
+                    if (n.encl != null && n.def != null) {
+                        qualified.add(n.def.sym);
+                    }
+                    super.visitNewClass(n);
+                }
+
+                @Override
+                public void visitApply(JCMethodInvocation m) {
+                    if (m.meth instanceof JCFieldAccess f && f.name.contentEquals("super")) {
+                        qualified.add(c);
+                    }
+                    super.visitApply(m);
+                }
+            }));
+        }
+        return qualified;
     }
 
     static Symbol enclosingClass(ClassSymbol c) {
@@ -718,7 +978,8 @@ final class Lowering {
         return false;
     }
 
-    String program(String mainClass) {
+    /** The method that the program starts with. */
+    private MethodSymbol main(String mainClass) {
         MethodSymbol main = null;
         for (var e : classes.entrySet()) {
             for (Symbol s : e.getKey().members().getSymbols()) {
@@ -729,6 +990,16 @@ final class Lowering {
                 }
             }
         }
+        return main;
+    }
+
+    /** Whether javac refuses a member that the program can come to. */
+    boolean refused() {
+        return JavaFrontend.everything ? !broken.isEmpty() : broken.keySet().stream().anyMatch(reached::comesTo);
+    }
+
+    String program(String mainClass) {
+        MethodSymbol main = main(mainClass);
         if (main == null && !JavaFrontend.everything) {
             JavaFrontend.problem("the program", "no main method" + (mainClass == null ? "" : " in " + mainClass));
             return null;
@@ -739,6 +1010,7 @@ final class Lowering {
             classes.keySet().stream().filter(reached.created::contains).forEach(this::name);
         } else {
             reached.from(main);
+            reached.settle();
             start = (ClassSymbol) main.owner;
             entry = Json.list(List.of(Json.string(name((ClassSymbol) main.owner)), Json.string(methodName(main))));
         }
@@ -746,16 +1018,21 @@ final class Lowering {
         implemented();
         // A class gets into the program when code of another names it.
         Map<ClassSymbol, String> lowered = new HashMap<>();
+        List<String> kept = new ArrayList<>();
         for (boolean more = true; more; ) {
             more = false;
+            kept.clear();
             for (ClassSymbol c : List.copyOf(names.keySet())) {
                 if (classes.containsKey(c) && !lowered.containsKey(c)) {
                     lowered.put(c, new ClassLowering(this, c, classes.get(c)).lower());
                     more = true;
                 }
             }
+            // It names classes of its own.
+            values.emit(kept);
         }
         List<String> output = new ArrayList<>(classes.keySet().stream().filter(lowered::containsKey).map(lowered::get).toList());
+        output.addAll(kept);
         // The exceptions that Core's own operations raise, by Core's names for them.
         List<String> failures = new ArrayList<>();
         Map<String, String> raised = new TreeMap<>(JavaOps.FAILURES);
@@ -784,8 +1061,11 @@ final class Lowering {
         JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\""), "entry", entry,
-                "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
-                "resources", Json.object(resources()),
+                "failures", Json.object(failures.toArray(String[]::new)),
+                "messages", Json.object("Arithmetic", Json.string("/ by zero")), "names", Json.object(kinds.toArray(String[]::new)),
+                "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
+                        Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
+                                "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),
                 "open", Json.list(JavaFrontend.open.stream().map(Json::strings).toList()), "classes", Json.list(output)) + "\n";
     }
 

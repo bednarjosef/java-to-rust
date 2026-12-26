@@ -27,9 +27,11 @@ pub fn find(p: &Closed, f: &Facts, writes: &[(ExprId, u32)]) -> HashSet<u32> {
     let functions = functions(p);
     let lent = lent(p, f, &written, &functions);
     let (mut good, mut bad): (HashSet<ExprId>, HashSet<ExprId>) = (HashSet::new(), HashSet::new());
-    for m in p.methods.values() {
+    for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
         let mut walk = Walk::new(p, f, &written, &functions, &lent);
+        let own = m.params.iter().enumerate().filter(|(i, _)| lent.contains_key(&(k, *i)));
+        walk.own = own.map(|(_, q)| q.name.as_str()).collect();
         walk.stmts(body, Around::default());
         bad.extend(walk.bad);
         for life in walk.locals.into_values().chain(walk.before) {
@@ -179,6 +181,8 @@ struct Walk<'a, 'b> {
     /// The parameters of the method that are looked at: the place of each, what happens to it, and
     /// whether the method keeps it.
     params: HashMap<&'a str, (usize, Loan<'a>, bool)>,
+    /// The parameters that the method only has as a loan: what happens to them is their owner's.
+    own: HashSet<&'a str>,
     /// The changes that methods make to containers that are not only a local's.
     bad: Vec<ExprId>,
 }
@@ -203,6 +207,7 @@ impl<'a, 'b> Walk<'a, 'b> {
             locals: HashMap::new(),
             before: Vec::new(),
             params: HashMap::new(),
+            own: HashSet::new(),
             bad: Vec::new(),
         }
     }
@@ -232,6 +237,9 @@ impl<'a, 'b> Walk<'a, 'b> {
         let Some(name) = local(a) else { return false };
         if let Some((_, loan, _)) = self.params.get_mut(name) {
             loan.onto.extend(to.iter().map(|k| (*k, i)));
+            return !around.late;
+        }
+        if self.own.contains(name) && !self.locals.contains_key(name) {
             return !around.late;
         }
         let lent: Vec<&Loan> = to.iter().filter_map(|k| self.lent.get(&(*k, i))).collect();
@@ -320,6 +328,10 @@ impl<'a, 'b> Walk<'a, 'b> {
                 self.on(array, around);
                 self.expr(index, around);
             }
+            // Whether it is there.
+            ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } if matches!(r.kind, ExprKind::Null) => {
+                self.on(l, around);
+            }
             ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. } => {
                 self.expr(value, around);
                 match &target.kind {
@@ -399,9 +411,12 @@ impl<'a, 'b> Walk<'a, 'b> {
         }
     }
 
-    /// Whether the operation on `on` gives something of its own, or an element: no other way to the
-    /// container.
+    /// Whether the operation on `on` gives something of its own, such as a copy, or an element: no other
+    /// way to the container.
     fn only_asks(&self, e: &Expr, on: &Expr) -> bool {
+        if new(e) {
+            return true;
+        }
         let (Some(from), Some(to)) = (self.f.exprs[on.id as usize], self.f.exprs[e.id as usize]) else {
             return false;
         };
@@ -443,7 +458,7 @@ fn new(e: &Expr) -> bool {
         ExprKind::Op(name, _) => {
             matches!(name.as_str(), "array.clone" | "str.chars" | "str.split" | "str.split_limit")
                 || name.split('.').nth(1).is_some_and(|n| {
-                    n.starts_with("new") || n.starts_with("copy") || matches!(n, "sized" | "empty")
+                    n.starts_with("new") || n.contains("copy") || matches!(n, "sized" | "empty")
                 })
         }
         _ => false,

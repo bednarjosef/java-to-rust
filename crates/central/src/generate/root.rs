@@ -5,7 +5,8 @@ use super::edits::{At, Edits, at};
 use super::ids::Pool;
 use super::snake;
 use super::syntax::{
-    Brackets, all_fields, all_functions, arguments, bare, is_name, names_in, takes_world, times, type_name,
+    Brackets, all_fields, all_functions, arguments, bare, is_name, names_in, parsed, takes_world, times,
+    type_name,
 };
 use crate::ir::{ExprKind, MethodKind, walk};
 use crate::specialize::Closed;
@@ -45,7 +46,7 @@ pub fn class_of(p: &Closed) -> Option<String> {
 
 /// The program with what it shares in its one object of `root`'s, if it is made for that.
 pub fn flattened(text: &str, root: &Pool, pools: &[Pool]) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let whole = snake(&root.of);
     let noun = whole.rsplit('_').next().unwrap_or(&whole).to_string();
     let ways = [(noun.clone(), true), (noun, false), ("world".to_string(), false)];
@@ -139,6 +140,19 @@ fn is_id_type(ty: &syn::Type, root: &Pool) -> bool {
     type_name(ty).is_some_and(|n| n == root.id)
 }
 
+/// The fields of `let world = &mut World { .. };`.
+fn first_values(s: &syn::Stmt) -> Option<impl Iterator<Item = &syn::FieldValue>> {
+    let syn::Stmt::Local(syn::Local { init: Some(init), .. }) = s else { return None };
+    let value = match &*init.expr {
+        Expr::Reference(r) => &r.expr,
+        e => e,
+    };
+    match value {
+        Expr::Struct(w) if w.path.is_ident("World") => Some(w.fields.iter()),
+        _ => None,
+    }
+}
+
 fn is_lent_object(ty: &syn::Type, root: &Pool) -> bool {
     matches!(ty, syn::Type::Reference(r) if type_name(&r.elem).is_some_and(|n| n == root.of))
 }
@@ -207,6 +221,12 @@ impl<'a> Walk<'a> {
         if made != 1 || new {
             return None;
         }
+        let main = all_functions(file).find(|(_, _, sig, _)| sig.ident == "main");
+        let values = main.and_then(|(_, _, _, block)| block.stmts.iter().find_map(first_values));
+        let values = values.into_iter().flatten().filter_map(|f| match &f.member {
+            syn::Member::Named(n) => Some((n.to_string(), text[at(&f.expr)].to_string())),
+            syn::Member::Unnamed(_) => None,
+        });
         let constants = maker.as_ref().map_or_else(HashMap::new, |m| constants(text, file, m));
         Some(Walk {
             edits: Edits::new(text),
@@ -214,7 +234,7 @@ impl<'a> Walk<'a> {
             noun,
             anew,
             fields,
-            values: HashMap::new(),
+            values: values.collect(),
             own,
             later: Vec::new(),
             ids: HashSet::new(),
@@ -579,22 +599,14 @@ impl<'a> Walk<'a> {
             && let syn::Pat::Ident(name) = &l.pat
         {
             let name = name.ident.to_string();
+            if self.here.main && first_values(s).is_some() {
+                self.edits.without(at(s));
+                return i + 1;
+            }
             let value = match &*init.expr {
                 Expr::Reference(r) => &r.expr,
                 e => e,
             };
-            if self.here.main
-                && let Expr::Struct(w) = value
-                && w.path.is_ident("World")
-            {
-                for f in &w.fields {
-                    if let syn::Member::Named(n) = &f.member {
-                        self.values.insert(n.to_string(), self.edits.text(&at(&f.expr)).to_string());
-                    }
-                }
-                self.edits.without(at(s));
-                return i + 1;
-            }
             if self.here.main
                 && let Expr::MethodCall(c) = value
                 && self.is_shared(&c.receiver)

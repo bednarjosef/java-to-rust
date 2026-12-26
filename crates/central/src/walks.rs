@@ -17,7 +17,7 @@ pub fn walks(p: &mut Closed) {
 }
 
 /// `scores.forEach((name, score) -> ..);` is a loop over what is in the collection.
-fn loops(body: &mut [Stmt]) {
+pub fn loops(body: &mut [Stmt]) {
     for s in body {
         if let StmtKind::Expr(e) = &mut s.kind
             && let Some(kind) = as_loop(e)
@@ -159,8 +159,16 @@ fn stmts(body: &mut Vec<Stmt>, given: &[String]) {
             continue;
         }
         if i + 1 < body.len() {
-            if let Some(s) = looped(&body[i], &body[i + 1], &body[i + 2..]) {
-                body.splice(i..i + 2, [s]);
+            if let Some((s, at)) = first_and_more(body, i) {
+                body[i + 1] = s;
+                body.drain(at..=i);
+                i = at;
+                continue;
+            }
+            let to = beside(body, i);
+            if let Some(s) = looped(&body[i], &body[to], &body[to + 1..]) {
+                body[to] = s;
+                body.remove(i);
                 continue;
             }
             if waits(&body[i], &body[i + 1..]) {
@@ -365,6 +373,20 @@ fn on<'a>(e: &'a Expr, op: &str, name: &str) -> Option<&'a Expr> {
     }
 }
 
+/// Where the loop is that goes with the iterator that the statement at `i` makes: only locals that
+/// start with something plain are between the two.
+fn beside(body: &[Stmt], i: usize) -> usize {
+    let StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Op(op, _), .. }), .. } = &body[i].kind else {
+        return i + 1;
+    };
+    let plain = |s: &Stmt| {
+        uses(std::slice::from_ref(s), name) == 0
+            && matches!(&s.kind, StmtKind::Let { init, .. } if init.as_ref().is_none_or(crate::infer::pure))
+    };
+    let after = body[i + 1..].iter().take_while(|s| op == "iter" && plain(s)).count();
+    if i + 1 + after < body.len() { i + 1 + after } else { i + 1 }
+}
+
 /// `it = xs.iter(); while (it.has_next()) { x = it.next(); .. }`
 fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
     let StmtKind::Let { name: it, init: Some(Expr { kind: ExprKind::Op(op, args), .. }), .. } = &first.kind
@@ -377,6 +399,8 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
     if op != "iter" || !update.is_empty() || uses(rest, it) > 0 || on(cond, "iter.has_next", it).is_none() {
         return None;
     }
+    let named = named_first(body, it, one_of(&args[0]));
+    let body = named.as_ref().unwrap_or(body);
     let (Stmt { kind: StmtKind::Let { name, ty, init: Some(next) }, .. }, inside) = body.split_first()?
     else {
         return None;
@@ -397,6 +421,200 @@ fn looped(first: &Stmt, second: &Stmt, rest: &[Stmt]) -> Option<Stmt> {
         }
         _ => None,
     }
+}
+
+/// `if (it.hasNext()) { use(it.next()); while (it.hasNext()) { between(); use(it.next()); } }` is a
+/// loop over all elements with something between them. With it goes another iterator that is asked for
+/// one element each time. The loop, and where the first of its iterators is made.
+fn first_and_more(body: &[Stmt], at: usize) -> Option<(Stmt, usize)> {
+    let made = |s: &Stmt| match &s.kind {
+        StmtKind::Let { name, init: Some(Expr { kind: ExprKind::Op(op, args), .. }), .. }
+            if op == "iter" && matches!(args[0].ty, Type::List(_)) =>
+        {
+            Some((name.clone(), args[0].clone()))
+        }
+        _ => None,
+    };
+    let StmtKind::If { c, t, e } = &body[at + 1].kind else { return None };
+    let (
+        Stmt {
+            kind: StmtKind::Loop { label: None, cond: Some(cond), update, body: more, after: false }, ..
+        },
+        first,
+    ) = t.split_last()?
+    else {
+        return None;
+    };
+    if !e.is_empty() || !update.is_empty() || first.is_empty() || more.len() <= first.len() {
+        return None;
+    }
+    let (between, again) = more.split_at(more.len() - first.len());
+    let from = (0..=at).rev().take_while(|i| made(&body[*i]).is_some()).last()?;
+    let its: Vec<(String, Expr)> = body[from..=at].iter().filter_map(made).collect();
+    let (it, list) = its.iter().find(|(it, _)| on(c, "iter.has_next", it).is_some())?;
+    // Each of them gives one element for each turn, and nothing jumps over that.
+    let mut jumps = false;
+    walk(more, &mut |_| {}, &mut |s| {
+        jumps |= matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Loop { .. })
+            || matches!(s.kind, StmtKind::Return(_) | StmtKind::Each { .. });
+    });
+    let once = |it: &str| {
+        uses(first, it) == 1
+            && uses(between, it) == 0
+            && uses(again, it) == 1
+            && uses(&body[at + 2..], it) == 0
+    };
+    if jumps
+        || on(cond, "iter.has_next", it).is_none()
+        || uses(&body[from..=at], it) > 0
+        || !its.iter().all(|(it, _)| once(it) && given_first(first, it))
+        || shape(first) != shape(again)
+    {
+        return None;
+    }
+    let line = body[at + 1].line;
+    let make = |ty: Type, kind: ExprKind| Expr { id: 0, ty, line, kind };
+    let i = || make(Type::I32, ExprKind::Local(format!("i#{}", it.replace('#', "_"))));
+    let ExprKind::Local(counter) = i().kind else { return None };
+    let mut rest = first.to_vec();
+    let mut lets = Vec::new();
+    for (it, list) in &its {
+        let Type::List(of) = &list.ty else { return None };
+        let name = format!("{}#{}", one_of(list), it.replace('#', "_"));
+        let get = make((**of).clone(), ExprKind::Op("list.get".into(), vec![list.clone(), i()]));
+        rewrite_stmts(&mut rest, &mut |e| {
+            if on(e, "iter.next", it).is_some() && matches!(e.kind, ExprKind::Op(..)) {
+                e.kind = ExprKind::Local(name.clone());
+            }
+        });
+        // `T x = it.next();` has the name for it.
+        let own = rest.iter().position(|s| {
+            matches!(&s.kind, StmtKind::Let { init: Some(e), ty, .. } if is_local(e, &name) && *ty == **of)
+        });
+        let name = match own.map(|n| rest.remove(n).kind) {
+            Some(StmtKind::Let { name, .. }) => name,
+            _ => name,
+        };
+        lets.push(Stmt { line, kind: StmtKind::Let { name, ty: (**of).clone(), init: Some(get) } });
+    }
+    let zero = || make(Type::I32, ExprKind::Int(0));
+    let later = make(Type::Bool, ExprKind::Binary { op: BinOp::Gt, l: Box::new(i()), r: Box::new(zero()) });
+    lets.push(Stmt { line, kind: StmtKind::If { c: later, t: between.to_vec(), e: Vec::new() } });
+    lets.append(&mut rest);
+    let length = make(Type::I32, ExprKind::Op("len".into(), vec![list.clone()]));
+    let more = make(Type::Bool, ExprKind::Binary { op: BinOp::Lt, l: Box::new(i()), r: Box::new(length) });
+    let one = Box::new(make(Type::I32, ExprKind::Int(1)));
+    let next =
+        ExprKind::Update { target: Box::new(i()), op: BinOp::Add, value: one, at: Type::I32, post: true };
+    let next = Stmt { line, kind: StmtKind::Expr(make(Type::I32, next)) };
+    let start = StmtKind::Let { name: counter, ty: Type::I32, init: Some(zero()) };
+    let turns =
+        StmtKind::Loop { label: None, cond: Some(more), update: vec![next], body: lets, after: false };
+    let whole = StmtKind::Block(vec![Stmt { line, kind: start }, Stmt { line, kind: turns }]);
+    Some((Stmt { line, kind: whole }, from))
+}
+
+/// What to call an element of the list: `name` for `names`.
+fn one_of(list: &Expr) -> &str {
+    let name = match &list.kind {
+        ExprKind::Local(n) | ExprKind::Field { name: n, .. } | ExprKind::Static { name: n, .. } => n,
+        _ => return "item",
+    };
+    let one = name.split('#').next().and_then(|n| n.strip_suffix('s'));
+    one.filter(|n| n.len() > 1 && !n.ends_with(['s', 'e'])).unwrap_or(match name.strip_suffix("es") {
+        Some(_) if name.len() > 3 => &name[..name.len() - 1],
+        _ => "item",
+    })
+}
+
+/// Whether the next element is asked for in a statement that runs in any case.
+fn given_first(body: &[Stmt], it: &str) -> bool {
+    body.iter().any(|s| {
+        let of = match &s.kind {
+            StmtKind::Let { init: Some(e), .. } | StmtKind::Expr(e) => e,
+            _ => return false,
+        };
+        let mut unsure = false;
+        walk_expr(
+            of,
+            &mut |e| {
+                let inner = match &e.kind {
+                    ExprKind::Cond { .. } | ExprKind::Logic { .. } => e,
+                    ExprKind::Lambda { .. } | ExprKind::Match { .. } => e,
+                    _ => return,
+                };
+                unsure |= !matches!(inner.kind, ExprKind::Local(_)) && direct_in(inner, it);
+            },
+            &mut |_| {},
+        );
+        uses(std::slice::from_ref(s), it) == 1 && !unsure
+    })
+}
+
+fn direct_in(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| found |= is_local(x, name), &mut |_| {});
+    found
+}
+
+/// The statements without what tells one copy of them from another.
+fn shape(body: &[Stmt]) -> String {
+    let mut body = body.to_vec();
+    let names = crate::specialize::declared(&body);
+    let new = |(i, n): (usize, String)| (n, ExprKind::Local(format!("local {i}")));
+    crate::specialize::rename(&mut body, &names.into_iter().enumerate().map(new).collect());
+    rewrite_stmts(&mut body, &mut |e| (e.id, e.line) = (0, 0));
+    crate::unrelated::every(&mut body, &mut |s| s.line = 0);
+    format!("{body:?}")
+}
+
+/// `while (it.hasNext()) use(it.next());` with a name for what the iterator gives.
+fn named_first(body: &[Stmt], it: &str, one: &str) -> Option<Vec<Stmt>> {
+    /// The one place in the expression that is always worked out, and gives the next one.
+    fn next<'e>(e: &'e mut Expr, it: &str) -> Option<&'e mut Expr> {
+        if matches!(&e.kind, ExprKind::Op(op, args) if op == "iter.next" && is_local(&args[0], it)) {
+            return Some(e);
+        }
+        // What follows a test may not be.
+        let sure = match &e.kind {
+            ExprKind::Lambda { .. } | ExprKind::Match { .. } => 0,
+            ExprKind::Cond { .. } | ExprKind::Logic { .. } => 1,
+            _ => usize::MAX,
+        };
+        let mut parts: Vec<*mut Expr> = Vec::new();
+        children_mut(e, &mut |e| parts.push(e), &mut |_| {});
+        // SAFETY: the parts are apart from one another, and `e` is not used any more.
+        parts.into_iter().take(sure).find_map(|part| next(unsafe { &mut *part }, it))
+    }
+    if uses(body, it) != 1 {
+        return None;
+    }
+    let at = body.iter().position(|s| uses(std::slice::from_ref(s), it) > 0)?;
+    let mut leaves = false;
+    walk(&body[..at], &mut |_| {}, &mut |s| {
+        leaves |= matches!(
+            s.kind,
+            StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Throw(_)
+        );
+    });
+    let mut out = body.to_vec();
+    let first = match &mut out[at].kind {
+        StmtKind::Let { init: Some(e), .. }
+            if !matches!(&e.kind, ExprKind::Op(op, _) if op == "iter.next") || at > 0 =>
+        {
+            e
+        }
+        StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) | StmtKind::If { c: e, .. } => e,
+        StmtKind::Each { over: e, .. } => e,
+        _ => return None,
+    };
+    let found = next(first, it).filter(|_| !leaves)?;
+    let name = format!("{one}#{}", it.replace('#', "_"));
+    let line = found.line;
+    let local = Expr { kind: ExprKind::Local(name.clone()), ..found.clone() };
+    let init = std::mem::replace(found, local);
+    out.insert(0, Stmt { line, kind: StmtKind::Let { name, ty: init.ty.clone(), init: Some(init) } });
+    Some(out)
 }
 
 /// `if (c) { ..; it.remove(); }` as the whole body: what `c` is true for goes.

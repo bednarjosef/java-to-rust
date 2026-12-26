@@ -94,6 +94,7 @@ impl Links {
         objects.extend(moved(&old.placed, &new.placed));
         let functions = new.fn_world.iter().filter(|(k, n)| old.fn_world.get(*k) != Some(n));
         let mut kinds: Vec<u32> = functions.map(|(k, _)| *k).collect();
+        kinds.extend(moved(&old.mutable_given, &new.mutable_given).map(|(k, _)| *k));
         // What only matters where it is, and what those who call it have to know, too.
         let mut here: HashSet<&MethodKey> = HashSet::new();
         let mut around: HashSet<&MethodKey> = HashSet::new();
@@ -118,6 +119,7 @@ impl Links {
                 Repair::Return(k) | Repair::Place(k, _) => {
                     around.insert(k);
                 }
+                Repair::Several(_) => return None,
                 Repair::Here(_) => {}
             }
         }

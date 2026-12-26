@@ -59,7 +59,7 @@ pub fn matched(subject: &str, arms: Vec<(String, String)>, nothing: bool) -> Str
         let side = |of: &str| {
             let of: Vec<&str> =
                 arms.iter().filter(|a| a.code == of && a.pattern != "_").flat_map(Arm::kinds).collect();
-            of.join(" | ")
+            one_of(&of)
         };
         let (yes, no) = (side("true"), side("false"));
         let count = |s: &str| s.split(" | ").count();
@@ -140,4 +140,69 @@ fn common(arms: &[Arm]) -> Option<String> {
         .filter(|a| a.code != NEVER)
         .all(|a| without_marks(&first(a)) == plain && !a.names().iter().any(|n| mentions(&plain, n)));
     (simple && same && arms.len() > 1).then(|| format!("{one};"))
+}
+
+/// Two tests for the kind of the same thing, one after the other, are one that names both kinds:
+/// `matches!(x, Shape::Round | Shape::Square)`. Whether that is all there is to the test, too.
+pub fn either(l: &str, r: &str, and: bool) -> Option<(String, bool)> {
+    let sign = if and { " && " } else { " || " };
+    let (before, l) = l.rsplit_once(sign).map_or(("", l), |(b, last)| (b, last));
+    let (not, l, r) = match and {
+        true => ("!", l.strip_prefix('!')?, r.strip_prefix('!')?),
+        false => ("", l, r),
+    };
+    let ((head, one), (other, two)) = (kinds(l)?, kinds(r)?);
+    if head != other {
+        return None;
+    }
+    let tail = if head.contains('|') { "))" } else { ")" };
+    let test = format!("{not}{head}{one} | {two}{tail}");
+    if before.is_empty() { Some((test, true)) } else { Some((format!("{before}{sign}{test}"), false)) }
+}
+
+/// A test for the kind of something that has a name or is in a list: what comes before the kinds, and
+/// those.
+fn kinds(test: &str) -> Option<(&str, &str)> {
+    let name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_.&*[]".contains(c));
+    let at = match test.strip_prefix("matches!(") {
+        Some(rest) => {
+            let (of, _) = rest.split_once(", ")?;
+            name(of).then_some("matches!(".len() + of.len() + 2)?
+        }
+        None => {
+            let (of, rest) = test.split_once(".is_some_and(|it| matches!(")?;
+            let (inner, rest) = rest.split_once(", ")?;
+            (name(of) && name(inner)).then_some(test.len() - rest.len())?
+        }
+    };
+    let (head, rest) = test.split_at(at);
+    let kinds = rest.strip_suffix(if head.contains('|') { "))" } else { ")" })?;
+    let plain = |k: &str| {
+        let k = k.strip_suffix("(..)").or(k.strip_suffix(" { .. }")).unwrap_or(k);
+        !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || "_:".contains(c))
+    };
+    kinds.split(" | ").all(plain).then_some((head, kinds))
+}
+
+/// The patterns with `|` between them: `'0'..='9'` for three letters or more that follow each other.
+pub fn one_of<T: AsRef<str>>(patterns: &[T]) -> String {
+    let letter = |p: &T| {
+        let mut inside = p.as_ref().strip_prefix('\'')?.strip_suffix('\'')?.chars();
+        inside.next().filter(|c| *c != '\\' && inside.next().is_none())
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < patterns.len() {
+        let first = letter(&patterns[i]).map(u32::from);
+        let follows = |(k, p): &(usize, &T)| letter(p).map(u32::from) == first.map(|c| c + *k as u32);
+        let run = first.map_or(1, |_| patterns[i..].iter().enumerate().take_while(follows).count());
+        if run > 2 {
+            out.push(format!("{}..={}", patterns[i].as_ref(), patterns[i + run - 1].as_ref()));
+            i += run;
+        } else {
+            out.push(patterns[i].as_ref().to_string());
+            i += 1;
+        }
+    }
+    out.join(" | ")
 }

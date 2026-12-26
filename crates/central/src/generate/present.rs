@@ -26,9 +26,11 @@ pub fn found(test: &str) -> Option<(&str, String)> {
     (place.chars().all(plain) && !place.starts_with('&')).then(|| (name, place.to_string()))
 }
 
-fn reads(e: &Expr, place: &Expr) -> bool {
+pub fn reads(e: &Expr, place: &Expr) -> bool {
     let mut found = false;
-    walk_expr(e, &mut |x| found |= same_place(x, place), &mut |_| {});
+    let part = super::body::is_part(place);
+    let same = |x: &Expr| if part { moves::same_spot(x, place) } else { same_place(x, place) };
+    walk_expr(e, &mut |x| found |= same(x), &mut |_| {});
     found
 }
 
@@ -124,6 +126,21 @@ impl Gen<'_> {
     pub fn named_at_once(&mut self, s: &Stmt, rest: &[Stmt], tail: &Tail) -> Option<(String, usize)> {
         let StmtKind::Let { name, init: Some(init), .. } = &s.kind else { return None };
         let (next, after) = rest.split_first()?;
+        // `T y; if (x != null) { y = x.a; } else { y = b; }`
+        if let (StmtKind::Let { name: given, init: None, .. }, Some(value)) = (&next.kind, after.first())
+            && self.begins(given, value)
+            && !crate::still::mentions(&after[1..], name)
+        {
+            let kept = (self.locals.clone(), self.pre.clone(), self.errors.clone());
+            let whole = self.begun(given, |g, tail| {
+                let (code, _) = g.named_at_once(s, &after[..1], tail)?;
+                Some(code)
+            });
+            if whole.is_none() {
+                (self.locals, self.pre, self.errors) = kept;
+            }
+            return whole.map(|code| (code, 2));
+        }
         let ty = self.f.locals[&(self.method.clone(), name.clone())];
         if self.assigned(name) || !self.f.null(ty) || matches!(init.kind, ExprKind::Null) {
             return None;
@@ -212,7 +229,9 @@ impl Gen<'_> {
         };
         let known = Known { narrow: self.narrow.clone(), aliases: self.aliases.clone() };
         if v.null && !(v.mode == Mode::Mut && !write) && !marked(&v.code).1.starts_with(['{', '*']) {
-            let l = Local { null: true, boxed: v.boxed, declared: true, ..Local::new("", Mode::Own, ty) };
+            // What is only lent stays that: who wants it for good copies it.
+            let mode = if v.mode == Mode::Ref { Mode::Ref } else { Mode::Own };
+            let l = Local { null: true, boxed: v.boxed, declared: true, ..Local::new("", mode, ty) };
             self.declare(name, l);
             self.offered = Some((name.clone(), v));
             let (code, more) = self.stmt(next, after, if after.is_empty() { tail } else { &Tail::None });
@@ -230,11 +249,18 @@ impl Gen<'_> {
     }
 
     /// `if (x == null || f(x)) { return; }` is `let Some(x) = x.filter(|x| !f(x)) else { return };`
-    /// where the code after it uses `x`.
+    /// where the code after it uses `x`. `!(x instanceof T)` is such a test of its own.
     pub fn there_or_leaves(&mut self, c: &Expr, t: &[Stmt], rest: &[Stmt]) -> Option<String> {
         let mut tests = Vec::new();
         flatten(c, false, &mut tests);
-        let place = tested(tests[0], false)?;
+        let (place, first) = match (tested(tests[0], false), &tests[0].kind) {
+            (Some(place), _) => (place, 1),
+            (None, ExprKind::Unary { op: UnOp::Not, e }) => match &e.kind {
+                ExprKind::Is { e, .. } => (&**e, 0),
+                _ => return None,
+            },
+            _ => return None,
+        };
         let ExprKind::Local(n) = &place.kind else { return None };
         let l = self.locals.get(n).filter(|l| l.null)?.clone();
         let mut used = false;
@@ -242,9 +268,9 @@ impl Gen<'_> {
             used |= matches!(&x.kind, ExprKind::Local(m) if m == n) && self.f.narrowed.contains(&x.id);
         };
         walk(rest, &mut look, &mut |_| {});
-        if tests.len() < 2
+        if tests.len() <= first
             || !used
-            || !names(tests[1], n)
+            || !names(tests[first], n)
             || self.narrow.contains_key(n)
             || crate::specialize::assigns(rest, n)
         {
@@ -265,7 +291,7 @@ impl Gen<'_> {
         // It looks at the value through one more loan, which only a copy or a comparison notices.
         let seen = Local { mode: if copy { Mode::Own } else { Mode::Ref }, null: false, ..l.clone() };
         self.narrow.insert(n.clone(), seen);
-        let tests: Vec<String> = tests[1..]
+        let tests: Vec<String> = tests[first..]
             .iter()
             .map(|t| {
                 let (code, prec) = self.negated(t);

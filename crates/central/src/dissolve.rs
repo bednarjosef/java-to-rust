@@ -11,23 +11,51 @@ use crate::touches::UNSAID;
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Takes away what the program can do without, once, and says whether there was anything.
-pub fn dissolve(p: &mut Closed) -> bool {
-    let steps = [
-        crate::nobody::without,
-        applied,
-        inline,
-        in_place,
-        literals,
-        parameters,
-        constants,
-        fields,
-        results,
-        receivers,
-        unread,
-        stores,
+/// Takes away what the program can do without, once, and says whether there was anything. The steps in
+/// `idle` have found nothing lately: they rest until the others find nothing either. `None` if one of
+/// them fails.
+pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
+    type Step = (&'static str, fn(&mut Closed) -> bool);
+    let steps: [Step; 21] = [
+        ("nobody", crate::nobody::without),
+        ("aliases", crate::aliases::without),
+        ("iterators", crate::iterators::alone),
+        ("wrappers", crate::wrappers::without),
+        ("thrown", crate::thrown::thrown),
+        ("applied", applied),
+        ("inline", inline),
+        ("in place", in_place),
+        ("loose", crate::loose::loose),
+        ("keepers", crate::keepers::keepers),
+        ("literals", literals),
+        ("whole", crate::whole::objects),
+        ("parameters", parameters),
+        ("constants", constants),
+        ("fields", fields),
+        ("same", crate::same::same),
+        ("results", results),
+        ("receivers", receivers),
+        ("unread", unread),
+        ("quiet", quiet),
+        ("stores", stores),
     ];
-    steps.iter().fold(false, |any, step| step(p) | any)
+    let mut any = false;
+    let rested = !idle.is_empty();
+    for (name, step) in steps {
+        if idle.contains(name) {
+            continue;
+        }
+        let changed = crate::left::step(name, p, step)?;
+        if !changed {
+            idle.insert(name);
+        }
+        any |= changed;
+    }
+    if !any && rested {
+        idle.clear();
+        return dissolve(p, idle);
+    }
+    Some(any)
 }
 
 /// What can be told of a value that nothing takes.
@@ -39,6 +67,8 @@ pub struct Wanted {
     makers: HashSet<MethodKey>,
     /// Whether the program catches the failure to make an array of a negative size.
     sizes: bool,
+    /// Whether it catches the failure to find an element.
+    places: bool,
 }
 
 impl Wanted {
@@ -50,7 +80,8 @@ impl Wanted {
 fn wanted(p: &Closed) -> Wanted {
     let caught = crate::tidy::caught(p);
     let needed = if caught.contains("Null") { p.needed.clone() } else { HashSet::new() };
-    let mut out = Wanted { needed, makers: HashSet::new(), sizes: caught.contains("Size") };
+    let places = ["ArrayIndex", "Index", "TextIndex"].iter().any(|k| caught.contains(k));
+    let mut out = Wanted { needed, makers: HashSet::new(), sizes: caught.contains("Size"), places };
     let mut left: Vec<&MethodKey> =
         p.methods.keys().filter(|k| p.methods[*k].kind == MethodKind::Ctor).collect();
     loop {
@@ -99,6 +130,12 @@ fn idle(e: &Expr, wanted: &Wanted) -> bool {
             ExprKind::Op(name, args) if made_empty(name) || only_gives(name) => {
                 args.iter().all(|a| idle(a, wanted))
             }
+            ExprKind::Op(name, args)
+                if matches!(name.as_str(), "text" | "sb.text")
+                    && args.iter().all(|a| shows_itself(&a.ty)) =>
+            {
+                args.iter().all(|a| idle(a, wanted))
+            }
             ExprKind::Concat(parts) => parts.iter().all(|x| shows_itself(&x.ty) && idle(x, wanted)),
             _ => {
                 let mut all = pure(e);
@@ -127,6 +164,24 @@ pub fn made_empty(name: &str) -> bool {
             | "set.new_linked"
             | "set.new_tree"
     )
+}
+
+/// Whether the operation makes a container of what is in another, and asks nothing of the values but
+/// their hash codes.
+fn copies(name: &str) -> bool {
+    let ordered = name.ends_with("_tree") || name.starts_with("heap.") || name.starts_with("array.");
+    let (_, what) = name.split_once('.').unwrap_or(("", name));
+    what.starts_with("copy") && !ordered || what == "frozen_copy" || name == "array.clone"
+}
+
+/// Whether working the value out does nothing but look at what there is and make a container of it.
+fn only_made(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Op(op, args) if made_empty(op) => args.iter().all(only_made),
+        ExprKind::Op(op, args) if copies(op) => args.iter().all(pure),
+        ExprKind::Cond { c, t, e } => pure(c) && only_made(t) && only_made(e),
+        _ => pure(e),
+    }
 }
 
 /// Whether the operation gives a new value and can neither fail nor change anything.
@@ -159,7 +214,7 @@ fn only_gives(name: &str) -> bool {
 /// Whether the text of such a value is made without running anything of the program.
 fn shows_itself(ty: &Type) -> bool {
     match ty {
-        Type::Str | Type::Boxed(_) => true,
+        Type::Str | Type::Builder | Type::Boxed(_) => true,
         Type::Array(of) | Type::List(of) | Type::Set(of) | Type::Deque(of) => shows_itself(of),
         Type::Map(k, v) => shows_itself(k) && shows_itself(v),
         ty => ty.is_prim(),
@@ -203,7 +258,7 @@ impl Targets {
 }
 
 /// Every expression of the program.
-fn each_expr<'a>(p: &'a Closed, f: &mut dyn FnMut(&'a Expr)) {
+pub fn each_expr<'a>(p: &'a Closed, f: &mut dyn FnMut(&'a Expr)) {
     for m in p.methods.values() {
         walk(m.body.as_deref().unwrap_or_default(), f, &mut |_| {});
     }
@@ -216,7 +271,7 @@ fn each_expr<'a>(p: &'a Closed, f: &mut dyn FnMut(&'a Expr)) {
 }
 
 /// The class and constructor that a statement in a constructor runs on the same object.
-fn constructs(s: &Stmt) -> Option<MethodKey> {
+pub fn constructs(s: &Stmt) -> Option<MethodKey> {
     match &s.kind {
         StmtKind::Construct { on: Type::Class(c, _), ctor, .. } => Some((c.clone(), ctor.clone())),
         _ => None,
@@ -328,6 +383,8 @@ fn inline(p: &mut Closed) -> bool {
             || times == 0
             || is_fixed(p, k) && p.classes[&k.0].kind != ClassKind::Exception
             || void && prints(value)
+            // What an iterator is asked is known as long as it is a call.
+            || crate::nexts::asks(p, k)
             // rustc refuses a division by a zero that it sees.
             || matches!(value.kind, ExprKind::Int(0))
             || !(is_access(m, value) && (times < 3 || is_short(m, value))
@@ -401,15 +458,22 @@ fn put_in(
     if s.void && !alone || !s.void && !fits(&s.value.ty, &e.ty) {
         return false;
     }
-    if let Some(r) = recv
-        && !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0))
-    {
+    let known = recv.as_ref().is_none_or(|r| matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0)));
+    if !known && !walks(&s.value) {
         return false;
     }
     if !args.iter().zip(&s.params).all(|(a, to)| fits(&a.ty, &to.ty)) {
         return false;
     }
-    let mut given: Vec<(String, Expr)> = recv.iter().map(|r| ("this".to_string(), (**r).clone())).collect();
+    let mut on = recv.as_deref().cloned();
+    if let Some(r) = on.as_mut().filter(|_| !known) {
+        // Only objects of that class have the method, so the object is one.
+        let id = numbers.id();
+        numbers.untested.insert(id);
+        let kind = ExprKind::Cast(Box::new(r.clone()));
+        *r = Expr { id, ty: Type::Class(k.0.clone(), Vec::new()), line: r.line, kind };
+    }
+    let mut given: Vec<(String, Expr)> = on.into_iter().map(|r| ("this".to_string(), r)).collect();
     given.extend(s.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()));
     let Some(value) = filled(s, given, numbers, again) else { return false };
     numbers.copy(value.id, e.id);
@@ -454,6 +518,27 @@ fn filled(
         }
     });
     Some(value)
+}
+
+/// The values with the arguments of a call where the parameters are.
+pub fn all_filled(
+    values: Vec<Expr>,
+    params: &[Param],
+    args: &[Expr],
+    numbers: &mut Numbers,
+    again: &HashSet<String>,
+) -> Option<Vec<Expr>> {
+    if !args.iter().zip(params).all(|(a, to)| fits(&a.ty, &to.ty)) {
+        return None;
+    }
+    let given = params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
+    // All of them together are one value while the arguments are put in.
+    let value = Expr { id: 0, ty: Type::Void, line: 0, kind: ExprKind::Items(values) };
+    let s = Short { params: params.to_vec(), value, void: false };
+    match filled(&s, given, numbers, again)?.kind {
+        ExprKind::Items(values) => Some(values),
+        _ => None,
+    }
 }
 
 /// Whether a value of the type `from` can stand where one of the type `to` is expected.
@@ -532,6 +617,10 @@ fn is_access(m: &Method, value: &Expr) -> bool {
 fn walks(value: &Expr) -> bool {
     matches!(value.ty, Type::Iter(_))
         && matches!(&value.kind, ExprKind::Op(name, args) if name == "iter" && args.iter().all(pure))
+        || crate::iterators::walked(value).is_some_and(|list| match &list.kind {
+            ExprKind::Op(op, args) => op == "list.copy" && pure(&args[0]),
+            kind => matches!(kind, ExprKind::Field { .. } | ExprKind::Local(_)) && pure(list),
+        })
 }
 
 /// Whether the value goes on only if there is something in the local.
@@ -567,6 +656,7 @@ fn is_short(m: &Method, value: &Expr) -> bool {
         {
             false
         }
+        ExprKind::Call { recv: Some(of), .. } if matches!(of.kind, ExprKind::Local(_)) => true,
         // The same thing made of the same constants has a name for a reason.
         ExprKind::New { args, .. } | ExprKind::Call { args, .. } => args
             .iter()
@@ -689,7 +779,7 @@ fn divides(value: &Expr) -> bool {
     found
 }
 
-fn is_const(a: &Expr) -> bool {
+pub fn is_const(a: &Expr) -> bool {
     matches!(
         a.kind,
         ExprKind::Bool(_)
@@ -706,7 +796,7 @@ fn is_const(a: &Expr) -> bool {
 fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, wanted: &Wanted) -> bool {
     let mut all = Vec::new();
     steps(value, true, &mut all);
-    let quiet = given.iter().all(|(_, a)| pure(a));
+    let quiet = given.iter().all(|(_, a)| only_made(a));
     let steady = |a: &Expr| match &a.kind {
         ExprKind::This => true,
         ExprKind::Local(n) => quiet || !again.contains(n),
@@ -748,7 +838,7 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, 
         }
         let [(at, sure)] = takes[..] else { return false };
         let before = &all[..at];
-        let ok = if pure(a) {
+        let ok = if only_made(a) {
             !before.iter().any(|s| matches!(s, Step::Acts))
         } else {
             sure && !before.iter().any(|s| matches!(s, Step::Acts | Step::Reads))
@@ -769,14 +859,9 @@ fn applied(p: &mut Closed) -> bool {
         let body = m.body.get_or_insert_default();
         let again = given_again(body);
         rewrite_stmts(body, &mut |e| {
-            let ExprKind::Op(name, args) = &e.kind else { return };
-            let Some((Expr { kind: ExprKind::Lambda { params, body, .. }, .. }, args)) =
-                args.split_first().filter(|_| name == "call")
-            else {
-                return;
-            };
-            let [Stmt { kind: StmtKind::Return(Some(value)), .. }] = &body[..] else { return };
-            let s = Short { params: params.clone(), value: value.clone(), void: false };
+            let Some((params, body, args)) = calls_function(e) else { return };
+            let [Stmt { kind: StmtKind::Return(Some(value)), .. }] = body else { return };
+            let s = Short { params: params.to_vec(), value: value.clone(), void: false };
             let given: Vec<(String, Expr)> =
                 s.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
             let ok =
@@ -792,8 +877,25 @@ fn applied(p: &mut Closed) -> bool {
     changed
 }
 
+/// The function that is called right where it is written, and what it is given.
+fn calls_function(e: &Expr) -> Option<(&[Param], &[Stmt], &[Expr])> {
+    match &e.kind {
+        ExprKind::Op(name, args) if name == "call" => {
+            let (f, args) = args.split_first()?;
+            let ExprKind::Lambda { params, body, .. } = &f.kind else { return None };
+            Some((params, body, args))
+        }
+        // One that stands for an object of an interface.
+        ExprKind::Call { recv: Some(f), method, args, .. } => {
+            let ExprKind::Lambda { params, body, method: Some(own) } = &f.kind else { return None };
+            (own == method).then_some((params, body, args))
+        }
+        _ => None,
+    }
+}
+
 /// The names that get another value after their first.
-fn given_again(body: &[Stmt]) -> HashSet<String> {
+pub fn given_again(body: &[Stmt]) -> HashSet<String> {
     let mut out = HashSet::new();
     walk(
         body,
@@ -815,7 +917,9 @@ fn in_place(p: &mut Closed) -> bool {
     let targets = Targets::new(p);
     let sites = sites(p, &targets);
     let filling = filling(p, &targets);
-    let mut few: BTreeMap<MethodKey, (Vec<Param>, Vec<Stmt>)> = BTreeMap::new();
+    let mut given = crate::drained::goes_on(p);
+    given.retain(|k| !changes_others(p, &targets, k));
+    let mut few: BTreeMap<MethodKey, Few> = BTreeMap::new();
     for (k, m) in &p.methods {
         let Some(body) = &m.body else { continue };
         let zero =
@@ -824,18 +928,31 @@ fn in_place(p: &mut Closed) -> bool {
             continue;
         }
         let empty = body.iter().all(|s| matches!(s.kind, StmtKind::Return(None)));
+        // Nor has a stream that goes on as it is asked a place to be kept, unless the method can give it.
+        let stream = matches!((m.ret.clone(), body.last()), (Type::Stream(_), Some(Stmt { kind: StmtKind::Return(Some(e)), .. }))
+            if crate::drained::stays(e));
         // What it does with a function that it is given is the caller's own business.
         let runs = m.params.iter().any(|q| matches!(q.ty, Type::Fn(..)) && uses_local(body, &q.name) == 1);
+        let object = m.params.iter().position(|q| runs_object(q, body));
         let once = sites.get(k) == Some(&1);
-        if empty || (once || runs && body.len() == 1) && is_brief(body) || once && filling.contains(k) {
-            few.insert(k.clone(), (m.params.clone(), body.clone()));
+        let straight = |s: &Stmt| matches!(s.kind, StmtKind::Let { .. } | StmtKind::Return(_));
+        if empty
+            || stream && body.iter().all(straight) && !given.contains(k)
+            || (once || runs && body.len() == 1) && is_brief(body)
+            || once && filling.contains(k)
+        {
+            few.insert(k.clone(), Few { params: m.params.clone(), body: body.clone(), function: None });
+        } else if object.is_some() && body.len() <= 2 && is_brief(body) {
+            few.insert(k.clone(), Few { params: m.params.clone(), body: body.clone(), function: object });
         }
     }
     let waiting: Vec<MethodKey> = few
         .iter()
-        .filter(|(_, (_, body))| {
+        .filter(|(_, one)| {
             let mut found = false;
-            walk(body, &mut |e| found |= targets.of(e).iter().any(|k| few.contains_key(k)), &mut |_| {});
+            walk(&one.body, &mut |_| {}, &mut |s| {
+                found |= call_in(s).is_some_and(|(e, _)| targets.of(e).iter().any(|k| few.contains_key(k)));
+            });
             found
         })
         .map(|(k, _)| k.clone())
@@ -866,6 +983,29 @@ fn in_place(p: &mut Closed) -> bool {
     }
     numbers.give_back(p);
     changed
+}
+
+/// A method that is written out where it is called.
+struct Few {
+    params: Vec<Param>,
+    body: Vec<Stmt>,
+    /// The parameter that has to be a function, so that it runs where it is written.
+    function: Option<usize>,
+}
+
+/// Whether the method runs the one method of the object that it is given, as a statement of its
+/// own, and does nothing else with it.
+fn runs_object(q: &Param, body: &[Stmt]) -> bool {
+    let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == q.name);
+    let mut found = false;
+    walk(body, &mut |_| {}, &mut |s| {
+        if let StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Let { init: Some(e), .. } = &s.kind
+            && let ExprKind::Call { recv: Some(r), .. } = &e.kind
+        {
+            found |= is(r);
+        }
+    });
+    found && matches!(q.ty, Type::Class(..)) && uses_local(body, &q.name) == 1
 }
 
 /// The methods that a constructor calls to give fields of the object their first values, where the
@@ -960,44 +1100,128 @@ fn is_named(e: &Expr, name: &str) -> bool {
     found
 }
 
-/// What `s` does with the statements of the method that it calls in the place of the call.
-fn run_here(
-    p: &Closed,
-    targets: &Targets,
-    few: &BTreeMap<MethodKey, (Vec<Param>, Vec<Stmt>)>,
-    numbers: &mut Numbers,
-    again: &HashSet<String>,
-    s: &Stmt,
-) -> Option<Vec<Stmt>> {
-    let call = match &s.kind {
+/// What is worked out first of what the expression needs.
+fn first_part(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Op(_, parts) | ExprKind::Concat(parts) => parts.first(),
+        ExprKind::Call { recv: Some(e), .. } | ExprKind::Cast(e) | ExprKind::Binary { l: e, .. } => Some(e),
+        _ => None,
+    }
+}
+
+pub fn first_part_mut(e: &mut Expr) -> Option<&mut Expr> {
+    match &mut e.kind {
+        ExprKind::Op(_, parts) | ExprKind::Concat(parts) => parts.first_mut(),
+        ExprKind::Call { recv: Some(e), .. } | ExprKind::Cast(e) | ExprKind::Binary { l: e, .. } => Some(e),
+        _ => None,
+    }
+}
+
+/// How far in is the call that gives a stream, where the expression begins with one.
+fn streamed(e: &Expr) -> usize {
+    let (mut at, mut depth) = (e, 0);
+    loop {
+        if matches!((&at.kind, &at.ty), (ExprKind::Call { .. }, Type::Stream(_))) {
+            return depth;
+        }
+        let Some(part) = first_part(at) else { return 0 };
+        (at, depth) = (part, depth + 1);
+    }
+}
+
+/// Whether the method, or what it calls, changes objects that it neither is given nor makes. As long as
+/// a stream of it is there, nobody else could look at them.
+fn changes_others(p: &Closed, targets: &Targets, k: &MethodKey) -> bool {
+    let own = |t: &Type| if let Type::Class(c, _) = t { Some(c.clone()) } else { None };
+    let mut known: HashSet<String> = p.methods[k].params.iter().filter_map(|q| own(&q.ty)).collect();
+    let mut open = vec![k.clone()];
+    let mut seen = HashSet::new();
+    let mut changed = HashSet::new();
+    while let Some(k) = open.pop() {
+        let Some(body) = p.methods.get(&k).and_then(|m| m.body.as_ref()) else { continue };
+        if !seen.insert(k) {
+            continue;
+        }
+        walk(
+            body,
+            &mut |e| {
+                open.extend(targets.of(e));
+                match &e.kind {
+                    ExprKind::New { .. } => known.extend(own(&e.ty)),
+                    ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => {
+                        if let ExprKind::Field { class, .. } = &target.kind {
+                            changed.insert(class.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    changed.iter().any(|c| !known.iter().any(|o| p.extends(o, c) || p.extends(c, o)))
+}
+
+/// The call that a statement begins with, if other statements can take its place, and how far in it is.
+fn call_in(s: &Stmt) -> Option<(&Expr, usize)> {
+    let mut call = match &s.kind {
         StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
             if matches!(target.kind, ExprKind::Local(_)) =>
         {
             value
         }
         StmtKind::Expr(e) | StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => e,
+        StmtKind::Each { over, .. } if streamed(over) > 0 => over,
         _ => return None,
     };
+    // A stream is worked out before what the statement does with it.
+    let depth = streamed(call);
+    (0..depth).for_each(|_| call = first_part(call).expect("a part"));
+    Some((call, depth))
+}
+
+/// What `s` does with the statements of the method that it calls in the place of the call.
+fn run_here(
+    p: &Closed,
+    targets: &Targets,
+    few: &BTreeMap<MethodKey, Few>,
+    numbers: &mut Numbers,
+    again: &HashSet<String>,
+    s: &Stmt,
+) -> Option<Vec<Stmt>> {
+    let (call, depth) = call_in(s)?;
     let to = targets.of(call);
     let (params, body, recv, args) = match (&call.kind, &to[..]) {
-        (ExprKind::Call { recv, args, .. }, [k]) => {
-            let (params, body) = few.get(k)?;
-            (params, body, recv.as_ref().map(|r| (r, k)), &args[..])
-        }
         // A function that runs where it is written.
-        (ExprKind::Op(name, args), _) if name == "call" => {
-            let ExprKind::Lambda { params, body, method: None } = &args[0].kind else { return None };
+        _ if let Some((params, body, args)) = calls_function(call) => {
             let mut returns = 0;
             walk(body, &mut |_| {}, &mut |s| returns += usize::from(matches!(s.kind, StmtKind::Return(_))));
             let last = matches!(body.last(), Some(Stmt { kind: StmtKind::Return(_), .. }));
             if returns != usize::from(last) {
                 return None;
             }
-            (params, body, None, &args[1..])
+            (params, body, None, args)
+        }
+        (ExprKind::Call { recv, args, .. }, [k]) => {
+            let Few { params, body, function } = few.get(k)?;
+            if function.is_some_and(|i| !matches!(args[i].kind, ExprKind::Lambda { .. })) {
+                return None;
+            }
+            (&params[..], &body[..], recv.as_ref().map(|r| (r, k)), &args[..])
         }
         _ => return None,
     };
-    let mut body = body.clone();
+    // What a function needs, and is given nothing for, is only there to fail.
+    let needs = |name: &str| {
+        let mut found = false;
+        let mut look = |e: &Expr| found |= numbers.wanted.contains(&e.id) && is_named(e, name);
+        walk(body, &mut look, &mut |_| {});
+        found
+    };
+    if args.iter().zip(params).any(|(a, to)| matches!(a.kind, ExprKind::Null) && needs(&to.name)) {
+        return None;
+    }
+    let mut body = body.to_vec();
     let result = match body.last() {
         Some(Stmt { kind: StmtKind::Return(_), .. }) => match body.pop()?.kind {
             StmtKind::Return(e) => e,
@@ -1057,15 +1281,23 @@ fn run_here(
             || matches!(&r.kind, ExprKind::Local(n) if !again.contains(n))
             || matches!(&r.kind, ExprKind::Static { .. });
         let empty = body.is_empty() && result.is_none();
-        if numbers.wanted.contains(&r.id) {
+        let stream = matches!(call.ty, Type::Stream(_));
+        if numbers.wanted.contains(&r.id) && !(stream && there) {
             return None;
         }
-        if !(there || empty && idle(r, &numbers.wanted))
-            || !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0))
-        {
+        if !matches!(&r.ty, Type::Class(c, _) if p.extends(c, &k.0)) {
             return None;
         }
-        receiver = Some((**r).clone());
+        let mut own = (**r).clone();
+        if stream && !there {
+            let name = numbers.name(&crate::generate::snake(&p.classes[&k.0].short));
+            own.kind = ExprKind::Local(name.clone());
+            let init = Some((**r).clone());
+            out.push(Stmt { line: s.line, kind: StmtKind::Let { name, ty: r.ty.clone(), init } });
+        } else if !(there || empty && idle(r, &numbers.wanted)) {
+            return None;
+        }
+        receiver = Some(own);
     }
     let mut made = Vec::new();
     for (a, q) in args.iter().zip(params) {
@@ -1076,7 +1308,9 @@ fn run_here(
         let once = is_const(a) || matches!(a.kind, ExprKind::Lambda { .. }) || first;
         if (steady(a) || once && uses < 2) && !assigns(&body, &q.name) {
             names.insert(q.name.clone(), a.kind.clone());
-            if matches!(a.kind, ExprKind::New { .. }) {
+            if matches!(a.kind, ExprKind::New { .. })
+                || matches!(a.kind, ExprKind::Local(_)) && !a.ty.is_prim() && !matches!(a.ty, Type::Null)
+            {
                 made.push((&q.name, &a.ty));
             }
             continue;
@@ -1092,14 +1326,19 @@ fn run_here(
     // An argument can be the caller's own object, which is another one than the method's.
     if let Some(r) = receiver {
         let own = "this's";
+        let mut first = numbers.wanted.contains(&r.id);
         rewrite_stmts(&mut body, &mut |x| {
             if matches!(x.kind, ExprKind::This) {
                 (x.kind, x.ty) = (ExprKind::Local(own.into()), r.ty.clone());
+                // It has to be there, as it had for the call.
+                if std::mem::take(&mut first) {
+                    x.id = r.id;
+                }
             }
         });
         names.insert(own.into(), r.kind);
     }
-    // A new object is of its own class, whatever the parameter is of.
+    // An object is of its own class, whatever the parameter is of.
     rewrite_stmts(&mut body, &mut |x| {
         if let ExprKind::Local(n) = &x.kind
             && let Some((_, ty)) = made.iter().find(|m| m.0 == n)
@@ -1123,9 +1362,16 @@ fn run_here(
         let mut s = s.clone();
         let place = match &mut s.kind {
             StmtKind::Expr(Expr { kind: ExprKind::Assign { value, .. }, .. }) if !alone => &mut **value,
-            StmtKind::Expr(e) | StmtKind::Let { init: Some(e), .. } | StmtKind::Return(Some(e)) => e,
+            StmtKind::Expr(e)
+            | StmtKind::Let { init: Some(e), .. }
+            | StmtKind::Return(Some(e))
+            | StmtKind::Each { over: e, .. } => e,
             _ => return None,
         };
+        let mut place = place;
+        for _ in 0..depth {
+            place = first_part_mut(place).expect("a part");
+        }
         numbers.copy(place.id, value.id);
         let gone = alone && idle(&value, &numbers.wanted);
         *place = value;
@@ -1140,6 +1386,9 @@ fn run_here(
 /// The constructor that takes the values of all fields and does nothing else.
 pub const FIELDS: &str = "fields/all";
 
+/// How many fields there are at the most that get their values where the object is made.
+const NAMED: usize = 128;
+
 /// A constructor that works out the fields and does nothing else.
 struct Literal {
     params: Vec<Param>,
@@ -1147,6 +1396,68 @@ struct Literal {
     fields: Vec<Param>,
     /// The fields in the order in which the constructor is given their values.
     order: Vec<usize>,
+    /// The constructor that takes the values as they are: another one of the class can have the
+    /// name already, for an order of its own.
+    name: String,
+}
+
+/// The fields of the class and what the constructor gives them, in the order in which it does, if that
+/// is all that it does and there are no more than `most` fields.
+pub fn worked_out(class: &Class, m: &Method, most: usize) -> Option<(Vec<Param>, Vec<Expr>)> {
+    let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
+    let instance: Vec<&Field> = class.fields.iter().filter(|f| !f.is_static).collect();
+    if !plan.rest.is_empty() || instance.is_empty() || instance.len() > most {
+        return None;
+    }
+    let mut fields: Vec<(&Field, Expr)> = Vec::new();
+    for q in &plan.parts {
+        let crate::construct::Part::Field(name, value) = q else { return None };
+        let f = instance.iter().find(|f| f.name == **name)?;
+        let mut value = (*value).clone();
+        rewrite(&mut value, &mut |x| {
+            if let ExprKind::Field { obj, name, .. } = &x.kind
+                && matches!(obj.kind, ExprKind::This)
+                && let Some((_, given)) = fields.iter().find(|(f, _)| f.name == *name)
+                && (matches!(given.kind, ExprKind::Local(_)) || is_const(given))
+            {
+                *x = Expr { id: x.id, ..given.clone() };
+            }
+        });
+        let mut whole = true;
+        walk_expr(&value, &mut |x| whole &= !matches!(x.kind, ExprKind::This), &mut |_| {});
+        if !whole {
+            return None;
+        }
+        fields.push((f, value));
+    }
+    // Then those that it gives nothing.
+    for f in instance {
+        if !fields.iter().any(|(g, _)| g.name == f.name) {
+            fields.push((f, first_value(&f.ty)));
+        }
+    }
+    let param = |f: &Field| Param { name: f.name.clone(), ty: f.ty.clone() };
+    Some(fields.into_iter().map(|(f, value)| (param(f), value)).unzip())
+}
+
+/// Adds the constructor of `class` that is called `name` and gives each of the fields a parameter.
+pub fn add_maker(p: &mut Closed, numbers: &mut Numbers, like: &MethodKey, name: String, fields: Vec<Param>) {
+    let class = &like.0;
+    let mut make = |ty: &Type, kind| Expr { id: numbers.id(), ty: ty.clone(), line: 0, kind };
+    let body = fields
+        .iter()
+        .map(|Param { name: n, ty }| {
+            let obj = make(&Type::Class(class.clone(), Vec::new()), ExprKind::This);
+            let field = ExprKind::Field { obj: Box::new(obj), class: class.clone(), name: n.clone() };
+            let target = Box::new(make(ty, field));
+            let value = Box::new(make(ty, ExprKind::Local(n.clone())));
+            Stmt { line: 0, kind: StmtKind::Expr(make(ty, ExprKind::Assign { target, value })) }
+        })
+        .collect();
+    let mut m = p.methods[like].clone();
+    m.params = fields;
+    m.body = Some(body);
+    p.methods.insert((class.clone(), name), m);
 }
 
 /// Makes the objects of a constructor that only works out its fields, and that is called once or
@@ -1167,42 +1478,7 @@ fn literals(p: &mut Closed) -> bool {
         {
             continue;
         }
-        let plan = crate::construct::plan(m.body.as_deref().unwrap_or_default());
-        let instance: Vec<&Field> = class.fields.iter().filter(|f| !f.is_static).collect();
-        if !plan.rest.is_empty() || instance.is_empty() || instance.len() > if of_builder(k) { 8 } else { 4 }
-        {
-            continue;
-        }
-        // The fields in the order in which they get their values, then those that get none.
-        let mut fields: Vec<(&Field, Expr)> = Vec::new();
-        let plain = plan.parts.iter().all(|q| {
-            let crate::construct::Part::Field(name, value) = q else { return false };
-            let Some(f) = instance.iter().find(|f| f.name == **name) else { return false };
-            let mut value = (*value).clone();
-            rewrite(&mut value, &mut |x| {
-                if let ExprKind::Field { obj, name, .. } = &x.kind
-                    && matches!(obj.kind, ExprKind::This)
-                    && let Some((_, given)) = fields.iter().find(|(f, _)| f.name == *name)
-                    && (matches!(given.kind, ExprKind::Local(_)) || is_const(given))
-                {
-                    *x = Expr { id: x.id, ..given.clone() };
-                }
-            });
-            let mut whole = true;
-            walk_expr(&value, &mut |x| whole &= !matches!(x.kind, ExprKind::This), &mut |_| {});
-            fields.push((f, value));
-            whole
-        });
-        if !plain {
-            continue;
-        }
-        for f in instance {
-            if !fields.iter().any(|(g, _)| g.name == f.name) {
-                fields.push((f, first_value(&f.ty)));
-            }
-        }
-        let (fields, values): (Vec<&Field>, Vec<Expr>) = fields.into_iter().unzip();
-        let fields = fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone() }).collect();
+        let Some((fields, values)) = worked_out(class, m, NAMED) else { continue };
         // The order in which the class names its fields, where that is not when they are worked out.
         let mut order: Vec<usize> = (0..values.len()).collect();
         if of_builder(k) {
@@ -1211,11 +1487,26 @@ fn literals(p: &mut Closed) -> bool {
             };
             order.sort_by_key(|i| at(i).unwrap_or(usize::MAX));
         }
-        made.insert(k.clone(), Literal { params: m.params.clone(), values, fields, order });
+        let names = |fields: &[Param]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let own = names(&fields);
+        let there = p.methods.get(&(k.0.clone(), FIELDS.to_string())).map(|m| names(&m.params));
+        let other = made.iter().any(|(q, l)| q.0 == k.0 && names(&l.fields) != own);
+        let name = match other || there.is_some_and(|there| there != own) {
+            true => format!("{FIELDS}/{}", own.join(",")),
+            false => FIELDS.to_string(),
+        };
+        made.insert(k.clone(), Literal { params: m.params.clone(), values, fields, order, name });
     }
     if made.is_empty() {
         return false;
     }
+    // The names of what the constructors take that take all fields.
+    let whole: HashMap<MethodKey, Vec<Param>> = p
+        .methods
+        .iter()
+        .filter(|(k, _)| takes_fields(&k.1))
+        .map(|(k, m)| (k.clone(), m.params.clone()))
+        .collect();
     let mut numbers = Numbers::take(p);
     let mut changed = false;
     let mut wanted: BTreeSet<(MethodKey, String)> = BTreeSet::new();
@@ -1223,22 +1514,13 @@ fn literals(p: &mut Closed) -> bool {
         let to = targets.of(e);
         let Some(l) = to.first().and_then(|k| made.get(k)) else { return };
         let ExprKind::New { ctor, args } = &mut e.kind else { return };
-        let given: Vec<(String, Expr)> =
-            l.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
-        if !args.iter().zip(&l.params).all(|(a, to)| fits(&a.ty, &to.ty)) {
-            return;
-        }
-        // All fields together stand for the object while the arguments are put in.
         let mut whole = |values: Vec<Expr>| {
-            let whole = Expr { id: 0, ty: Type::Void, line: e.line, kind: ExprKind::Items(values) };
-            let s = Short { params: l.params.clone(), value: whole, void: false };
-            match filled(&s, given.clone(), &mut numbers, again)?.kind {
-                ExprKind::Items(values) => Some(values),
-                _ => None,
-            }
+            let mut values = values;
+            let (params, args) = parted(&mut values, &l.params, args, &whole);
+            all_filled(values, &params, &args, &mut numbers, again)
         };
         let (name, values) = match whole(l.values.clone()) {
-            Some(values) => (FIELDS.to_string(), values),
+            Some(values) => (l.name.clone(), values),
             None => {
                 let Some(values) = whole(l.order.iter().map(|i| l.values[*i].clone()).collect()) else {
                     return;
@@ -1260,32 +1542,78 @@ fn literals(p: &mut Closed) -> bool {
         rewrite(init, &mut |e| name(e, &HashSet::new()));
     }
     for (k, name) in wanted {
-        let Literal { fields, order, .. } = &made[&k];
-        let fields: Vec<Param> = match name == FIELDS {
+        let Literal { fields, order, name: plain, .. } = &made[&k];
+        let fields: Vec<Param> = match name == *plain {
             true => fields.clone(),
             false => order.iter().map(|i| fields[*i].clone()).collect(),
         };
-        let mut make = |ty: &Type, kind| {
-            numbers.next += 1;
-            Expr { id: numbers.next, ty: ty.clone(), line: 0, kind }
-        };
-        let body = fields
-            .iter()
-            .map(|Param { name: n, ty }| {
-                let obj = make(&Type::Class(k.0.clone(), Vec::new()), ExprKind::This);
-                let field = ExprKind::Field { obj: Box::new(obj), class: k.0.clone(), name: n.clone() };
-                let target = Box::new(make(ty, field));
-                let value = Box::new(make(ty, ExprKind::Local(n.clone())));
-                Stmt { line: 0, kind: StmtKind::Expr(make(ty, ExprKind::Assign { target, value })) }
-            })
-            .collect();
-        let mut m = p.methods[&k].clone();
-        m.params = fields;
-        m.body = Some(body);
-        p.methods.insert((k.0, name), m);
+        add_maker(p, &mut numbers, &k, name, fields);
     }
     numbers.give_back(p);
     changed
+}
+
+/// The parameters and what they are given, with the fields of an object in its place that is made for the
+/// call and that nothing but those are read of: `new Config(new Config(range, 7), name)`, where the one
+/// takes over what the other has.
+fn parted(
+    values: &mut [Expr],
+    params: &[Param],
+    args: &[Expr],
+    whole: &HashMap<MethodKey, Vec<Param>>,
+) -> (Vec<Param>, Vec<Expr>) {
+    let (mut own, mut given) = (Vec::new(), Vec::new());
+    for (q, a) in params.iter().zip(args) {
+        let parts = match (&a.kind, &a.ty) {
+            (ExprKind::New { ctor, args }, Type::Class(c, _)) => {
+                whole.get(&(c.clone(), ctor.clone())).map(|fields| (fields, args))
+            }
+            _ => None,
+        };
+        let is_it = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == q.name);
+        let mut read: HashSet<String> = HashSet::new();
+        let mut alone = 0_i32;
+        for v in values.iter() {
+            walk_expr(
+                v,
+                &mut |e| match &e.kind {
+                    ExprKind::Field { obj, name, .. } if is_it(obj) => {
+                        read.insert(name.clone());
+                        alone -= 1;
+                    }
+                    _ => alone += i32::from(is_it(e)),
+                },
+                &mut |_| {},
+            );
+        }
+        let fine = |(fields, args): &(&Vec<Param>, &Vec<Expr>)| {
+            let lost = |(f, a): (&Param, &Expr)| read.contains(&f.name) || only_made(a);
+            alone == 0
+                && !read.is_empty()
+                && read.iter().all(|n| fields.iter().any(|f| f.name == *n))
+                && fields.iter().zip(*args).all(lost)
+        };
+        let Some((fields, args)) = parts.filter(fine) else {
+            own.push(q.clone());
+            given.push(a.clone());
+            continue;
+        };
+        let name = |field: &str| format!("{}.{field}", q.name);
+        for (f, a) in fields.iter().zip(args).filter(|(f, _)| read.contains(&f.name)) {
+            own.push(Param { name: name(&f.name), ty: f.ty.clone() });
+            given.push(a.clone());
+        }
+        for v in values.iter_mut() {
+            rewrite(v, &mut |e| {
+                if let ExprKind::Field { obj, name: field, .. } = &e.kind
+                    && is_it(obj)
+                {
+                    e.kind = ExprKind::Local(name(field));
+                }
+            });
+        }
+    }
+    (own, given)
 }
 
 /// The name of a constructor that takes all fields in another order.
@@ -1306,7 +1634,7 @@ fn of_builder(k: &MethodKey) -> bool {
 }
 
 /// Whether the objects of a class have nothing to do with those of another one.
-fn stands_alone(p: &Closed, class: &str) -> bool {
+pub fn stands_alone(p: &Closed, class: &str) -> bool {
     p.classes.iter().filter(|(c, _)| p.extends(class, c)).all(|(above, a)| {
         p.created.iter().all(|c| c == class || !p.extends(c, above))
             && (above == class || a.fields.iter().all(|f| f.is_static))
@@ -1314,7 +1642,7 @@ fn stands_alone(p: &Closed, class: &str) -> bool {
 }
 
 /// What a field of the type holds until it is given something.
-fn first_value(ty: &Type) -> Expr {
+pub fn first_value(ty: &Type) -> Expr {
     let kind = match ty {
         Type::Bool => ExprKind::Bool(false),
         Type::Char => ExprKind::Char(0),
@@ -1328,15 +1656,23 @@ fn first_value(ty: &Type) -> Expr {
 
 // ---- parameters
 
-/// The methods that some call can run in each other's place.
-fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
+/// The methods that some call can run in each other's place, or could: what overrides a method takes
+/// and gives the same, also where nothing calls it by the name of the class above.
+pub fn groups(p: &Closed, targets: &Targets) -> Vec<BTreeSet<MethodKey>> {
     let mut of: BTreeMap<MethodKey, usize> = BTreeMap::new();
     let mut all: Vec<BTreeSet<MethodKey>> = Vec::new();
     for k in p.methods.keys() {
         of.insert(k.clone(), all.len());
         all.push(BTreeSet::from([k.clone()]));
     }
-    for to in targets.0.values() {
+    let overriding = |k: &MethodKey| -> Vec<MethodKey> {
+        if p.methods[k].kind != MethodKind::Instance || k.1.starts_with('<') {
+            return Vec::new();
+        }
+        p.targets(&k.0, &k.1).into_iter().map(|(_, owner)| (owner, k.1.clone())).chain([k.clone()]).collect()
+    };
+    let related: Vec<Vec<MethodKey>> = p.methods.keys().map(overriding).collect();
+    for to in targets.0.values().chain(&related) {
         let mut to = to.iter().filter_map(|k| of.get(k).copied()).collect::<Vec<_>>().into_iter();
         let Some(first) = to.next() else { continue };
         for other in to.filter(|o| *o != first).collect::<BTreeSet<_>>() {
@@ -1356,7 +1692,7 @@ fn uses_local(body: &[Stmt], name: &str) -> usize {
     n
 }
 
-fn same_const(a: &Expr, b: &Expr) -> bool {
+pub fn same_const(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Null, ExprKind::Null) => true,
         (ExprKind::Bool(a), ExprKind::Bool(b)) => a == b,
@@ -1373,11 +1709,12 @@ fn parameters(p: &mut Closed) -> bool {
     let wanted = wanted(p);
     let targets = Targets::new(p);
     // What each parameter is given, everywhere.
-    let mut given: HashMap<MethodKey, Vec<Vec<Expr>>> = HashMap::new();
-    let mut add = |k: MethodKey, args: &[Expr]| {
+    let mut given: HashMap<MethodKey, Vec<Vec<&Expr>>> = HashMap::new();
+    let mut add = |k: MethodKey, args| {
+        let args: &[Expr] = args;
         let list = given.entry(k).or_default();
         list.resize_with(args.len().max(list.len()), Vec::new);
-        list.iter_mut().zip(args).for_each(|(to, a)| to.push(a.clone()));
+        list.iter_mut().zip(args).for_each(|(to, a)| to.push(a));
     };
     let mut fixed: HashSet<MethodKey> = HashSet::new();
     each_expr(p, &mut |e| {
@@ -1400,6 +1737,24 @@ fn parameters(p: &mut Closed) -> bool {
         |k: &MethodKey| p.classes[&k.0].kind == ClassKind::Record && p.methods[k].kind == MethodKind::Ctor;
     let mut gone: HashMap<MethodKey, BTreeSet<usize>> = HashMap::new();
     let mut constants: Vec<(MethodKey, String, Expr)> = Vec::new();
+    let several = |k: &MethodKey| {
+        let own = p.methods.range((k.0.clone(), String::new())..).take_while(|(q, _)| q.0 == k.0);
+        p.methods[k].kind == MethodKind::Ctor && own.filter(|(_, m)| m.kind == MethodKind::Ctor).count() > 1
+    };
+    // How often each method names each of its locals.
+    let mut named: HashMap<&MethodKey, HashMap<&str, usize>> = HashMap::new();
+    for (k, m) in p.methods.iter().filter(|(_, m)| !m.params.is_empty()) {
+        let times = named.entry(k).or_default();
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                if let ExprKind::Local(n) = &e.kind {
+                    *times.entry(n).or_default() += 1;
+                }
+            },
+            &mut |_| {},
+        );
+    }
     for g in groups(p, &targets) {
         if g.iter().any(|k| {
             is_fixed(p, k) || fixed.contains(k) || p.methods[k].body.is_none() || !given.contains_key(k)
@@ -1408,56 +1763,67 @@ fn parameters(p: &mut Closed) -> bool {
         }
         let first = g.first().expect("a group has a method");
         for i in 0..p.methods[first].params.len() {
-            let args: Vec<&Expr> = g.iter().flat_map(|k| &given[k][i]).collect();
-            let uses: usize = g
-                .iter()
-                .map(|k| {
-                    uses_local(p.methods[k].body.as_deref().unwrap_or_default(), &p.methods[k].params[i].name)
-                })
-                .sum();
-            let moved = g.iter().any(|k| {
-                let m = &p.methods[k];
-                assigns(m.body.as_deref().unwrap_or_default(), &m.params[i].name)
-            });
-            let zero = args.iter().any(|a| matches!(a.kind, ExprKind::Int(0)))
-                && g.iter().any(|k| {
-                    let mut found = false;
-                    walk(
-                        p.methods[k].body.as_deref().unwrap_or_default(),
-                        &mut |e| found |= divides(e),
-                        &mut |_| {},
-                    );
-                    found
-                });
-            // Nor does a function go on with what is never there.
-            let never = args.iter().any(|a| matches!(a.kind, ExprKind::Null))
-                && g.iter().any(|k| {
+            let args: Vec<&Expr> = g.iter().flat_map(|k| given[k][i].iter().copied()).collect();
+            let times = |k| named[k].get(p.methods[k].params[i].name.as_str());
+            let uses: usize = g.iter().filter_map(times).sum();
+            let moved = || {
+                g.iter().any(|k| {
                     let m = &p.methods[k];
-                    let mut found = false;
-                    walk(
-                        m.body.as_deref().unwrap_or_default(),
-                        &mut |e| found |= needs(e, &m.params[i].name, &wanted),
-                        &mut |_| {},
-                    );
-                    found
+                    assigns(m.body.as_deref().unwrap_or_default(), &m.params[i].name)
+                })
+            };
+            let zero = || {
+                args.iter().any(|a| matches!(a.kind, ExprKind::Int(0)))
+                    && g.iter().any(|k| {
+                        let mut found = false;
+                        walk(
+                            p.methods[k].body.as_deref().unwrap_or_default(),
+                            &mut |e| found |= divides(e),
+                            &mut |_| {},
+                        );
+                        found
+                    })
+            };
+            // Nor does a function go on with what is never there.
+            let never = || {
+                args.iter().any(|a| matches!(a.kind, ExprKind::Null))
+                    && g.iter().any(|k| {
+                        let m = &p.methods[k];
+                        let mut found = false;
+                        walk(
+                            m.body.as_deref().unwrap_or_default(),
+                            &mut |e| found |= needs(e, &m.params[i].name, &wanted),
+                            &mut |_| {},
+                        );
+                        found
+                    })
+            };
+            // A function that does nothing need not be run.
+            let nothing = |a: &&Expr| matches!(&a.kind, ExprKind::Lambda { body, .. } if body.is_empty());
+            let idle_function = args.iter().all(nothing)
+                && g.iter().all(|k| {
+                    let m = &p.methods[k];
+                    runs_object(&m.params[i], m.body.as_deref().unwrap_or_default())
                 });
-            let same = args.windows(2).all(|w| same_const(w[0], w[1]))
-                && args.first().is_some_and(|a| same_const(a, a));
+            let same = idle_function
+                || args.windows(2).all(|w| same_const(w[0], w[1]))
+                    && args.first().is_some_and(|a| same_const(a, a));
             // What a function is called with once is what it is to work on, and no setting of it.
             let setting = args.first().is_some_and(|a| match a.kind {
-                ExprKind::Bool(_) | ExprKind::Null => true,
+                ExprKind::Bool(_) | ExprKind::Null | ExprKind::Lambda { .. } => true,
                 ExprKind::Str(_) => args.len() > 2,
-                _ => args.len() > 1,
+                // Others of the class, which are made in another way, have some other number.
+                _ => args.len() > if several(first) { 3 } else { 1 },
             });
             // One that takes all fields names them where the object is made.
             let constant = same
-                && !g.iter().any(record)
-                && !moved
-                && !takes_fields(&first.1)
-                && !zero
-                && !never
                 && setting
-                && (matches!(args[0].kind, ExprKind::Null)
+                && !g.iter().any(record)
+                && !moved()
+                && !takes_fields(&first.1)
+                && !zero()
+                && !never()
+                && (matches!(args[0].kind, ExprKind::Null | ExprKind::Lambda { .. })
                     || g.iter().all(|k| args[0].ty == p.methods[k].params[i].ty));
             if constant || uses == 0 && args.iter().all(|a| idle(a, &wanted)) {
                 for k in &g {
@@ -1469,6 +1835,7 @@ fn parameters(p: &mut Closed) -> bool {
             }
         }
     }
+    drop((given, named));
     if gone.is_empty() {
         return false;
     }
@@ -1477,19 +1844,25 @@ fn parameters(p: &mut Closed) -> bool {
         let m = p.methods.get_mut(&k).expect("a key");
         rewrite_stmts(m.body.get_or_insert_default(), &mut |e| {
             if matches!(&e.kind, ExprKind::Local(n) if *n == name) {
-                let line = e.line;
+                let (from, line) = (e.id, e.line);
                 *e = value.clone();
                 e.line = line;
                 numbers.renew(e);
+                numbers.copy(from, e.id);
             }
         });
         let missing = p.failures.get("Null").filter(|_| matches!(value.kind, ExprKind::Null));
         each_stmt(m.body.get_or_insert_default(), &mut |s| {
-            // A method of an object that is never there.
+            // A method or a field of an object that is never there.
+            let of_nothing = |e: &Expr| match &e.kind {
+                ExprKind::Call { recv: Some(on), args, .. } => {
+                    matches!(on.kind, ExprKind::Null) && args.iter().all(pure)
+                }
+                ExprKind::Field { obj, .. } => matches!(obj.kind, ExprKind::Null),
+                _ => false,
+            };
             if let (StmtKind::Expr(e), Some(class)) = (&s.kind, missing)
-                && let ExprKind::Call { recv: Some(on), args, .. } = &e.kind
-                && matches!(on.kind, ExprKind::Null)
-                && args.iter().all(pure)
+                && of_nothing(e)
             {
                 let mut error = |ty, kind| {
                     let mut e = Expr { id: 0, line: s.line, ty, kind };
@@ -1652,6 +2025,7 @@ fn constants(p: &mut Closed) -> bool {
     }
     let mut changed = false;
     let mut named: BTreeSet<(String, String)> = BTreeSet::new();
+    let wanted = wanted(p);
     for m in p.methods.values_mut() {
         let mut written = HashSet::new();
         let body = m.body.get_or_insert_default();
@@ -1664,10 +2038,27 @@ fn constants(p: &mut Closed) -> bool {
             },
             &mut |_| {},
         );
-        rewrite_stmts(body, &mut |e| {
-            let ExprKind::Field { class, name, .. } = &e.kind else { return };
+        let constant = |e: &Expr| -> Option<((String, String), &Expr)> {
+            let ExprKind::Field { class, name, obj } = &e.kind else { return None };
             let key = (class.clone(), name.clone());
-            let Some(value) = same.get(&key).filter(|_| !written.contains(&e.id)) else { return };
+            // Where nothing asks for the object any more, nothing finds out that it is missing.
+            let free = !written.contains(&e.id) && idle(obj, &wanted);
+            let value = same.get(&key).filter(|_| free)?;
+            Some((key, value))
+        };
+        // `limit > 0`, where it is always 0.
+        rewrite_stmts(body, &mut |e| {
+            if let ExprKind::Binary { op, l, r } = &e.kind
+                && let (Some((_, Expr { kind: ExprKind::Int(a), .. })), ExprKind::Int(b)) =
+                    (constant(l), &r.kind)
+                && let Some(is) = op.of(*a, *b)
+            {
+                changed = true;
+                e.kind = ExprKind::Bool(is);
+            }
+        });
+        rewrite_stmts(body, &mut |e| {
+            let Some((key, value)) = constant(e) else { return };
             changed = true;
             if matches!(value.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Enum { .. }) {
                 (e.ty, e.kind) = (value.ty.clone(), value.kind.clone());
@@ -1677,16 +2068,25 @@ fn constants(p: &mut Closed) -> bool {
             }
         });
     }
-    for (class, name) in named {
-        if !p.statics.iter().any(|s| s.class == class && s.name == name) {
-            let mut value = same[&(class.clone(), name.clone())].clone();
+    name_constants(p, named, &|key| same[key].clone());
+    changed
+}
+
+/// Gives the classes the constants that something asks for by these names.
+pub fn name_constants(
+    p: &mut Closed,
+    named: BTreeSet<(String, String)>,
+    value: &dyn Fn(&(String, String)) -> Expr,
+) {
+    for key in named {
+        if !p.statics.iter().any(|s| (&s.class, &s.name) == (&key.0, &key.1)) {
+            let mut value = value(&key);
             p.exprs += 1;
             value.id = p.exprs;
-            let ty = value.ty.clone();
+            let (ty, (class, name)) = (value.ty.clone(), key);
             p.statics.push(crate::specialize::Static { class, name, ty, init: Some(value), is_final: true });
         }
     }
-    changed
 }
 
 /// Takes away the fields that are only ever given values.
@@ -1703,30 +2103,105 @@ fn fields(p: &mut Closed) -> bool {
 /// The program without the fields that rustc says nothing reads.
 pub fn without(p: &Closed, unread: &[(String, String)]) -> Option<Closed> {
     let mut out = p.clone();
-    // Methods that the library would call are kept for it: those that read such a field are not
-    // called, or rustc would know.
-    let targets = Targets::new(p);
-    let called: HashSet<&MethodKey> = targets.0.values().flatten().collect();
-    out.methods.retain(|k, m| {
-        let mut reads = false;
-        walk(
-            m.body.as_deref().unwrap_or_default(),
-            &mut |e| {
-                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
-                    if unread.iter().any(|(c, f)| c == class && f == name));
-            },
-            &mut |_| {},
-        );
-        !reads || !UNSAID.contains(&k.1.as_str()) || called.contains(k)
-    });
-    without_fields(&mut out, unread.iter().cloned().collect()).then(|| {
+    let unread: HashSet<(String, String)> = unread.iter().cloned().collect();
+    let methods = out.methods.iter_mut().filter(|(_, m)| m.kind == MethodKind::Ctor);
+    methods.for_each(|(_, m)| from_arguments(m, &unread));
+    // Those that read such a field are not called, or rustc would know.
+    without_unsaid(&mut out, &unread, &HashSet::new());
+    without_fields(&mut out, unread).then(|| {
         crate::simplify::simplify(&mut out);
         crate::specialize::dissolved(&mut out);
         out
     })
 }
 
-/// Takes away those of the fields that the code only gives values.
+/// Reads the arguments of a constructor where it reads those of the fields that it gives them to.
+fn from_arguments(m: &mut Method, fields: &HashSet<(String, String)>) {
+    let own = |e: &Expr| match &e.kind {
+        ExprKind::Field { obj, class, name } if matches!(obj.kind, ExprKind::This) => {
+            Some((class.clone(), name.clone())).filter(|f| fields.contains(f))
+        }
+        _ => None,
+    };
+    let body = m.body.get_or_insert_default();
+    let mut given: HashMap<(String, String), Option<Expr>> = HashMap::new();
+    for s in &*body {
+        if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
+            && let Some(field) = own(target)
+        {
+            let argument = matches!(&value.kind, ExprKind::Local(n)
+                if m.params.iter().any(|q| q.name == *n) && !crate::specialize::assigns(body, n));
+            let first = !given.contains_key(&field) && argument;
+            given.insert(field, first.then(|| (**value).clone()));
+        }
+    }
+    if given.values().flatten().next().is_none() {
+        return;
+    }
+    let read = |s: Stmt| {
+        let gives = matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, .. }, .. })
+            if own(target).is_some());
+        let mut one = vec![s];
+        if !gives {
+            rewrite_stmts(&mut one, &mut |e| {
+                if let Some(Some(argument)) = own(e).and_then(|field| given.get(&field)) {
+                    e.kind = argument.kind.clone();
+                }
+            });
+        }
+        one
+    };
+    *body = std::mem::take(body).into_iter().flat_map(read).collect();
+}
+
+/// The program without the fields that nothing reads, given the classes whose objects are looked at as
+/// a whole and the methods that something asks for.
+pub fn unasked(p: &Closed, looked_at: &HashSet<String>, asked: &HashSet<MethodKey>) -> Option<Closed> {
+    let fields = |p: &Closed| -> HashSet<(String, String)> {
+        let all = p.classes.iter().filter(|(name, c)| {
+            matches!(c.kind, ClassKind::Class | ClassKind::Record) && !looked_at.contains(*name)
+        });
+        let own = |(name, c): (&String, &Class)| -> Vec<(String, String)> {
+            c.fields.iter().filter(|f| !f.is_static).map(|f| (name.clone(), f.name.clone())).collect()
+        };
+        all.flat_map(own).collect()
+    };
+    let mut out = p.clone();
+    without_unsaid(&mut out, &fields(p), asked);
+    let mut any = false;
+    loop {
+        let all = fields(&out);
+        if !without_fields(&mut out, all) {
+            return any.then_some(out);
+        }
+        any = true;
+        crate::simplify::simplify(&mut out);
+        crate::specialize::dissolved(&mut out);
+    }
+}
+
+/// Takes away the methods that are kept because the library would call them, but that nothing asks for,
+/// if they read one of the fields.
+fn without_unsaid(p: &mut Closed, fields: &HashSet<(String, String)>, asked: &HashSet<MethodKey>) {
+    let targets = Targets::new(p);
+    let called: HashSet<MethodKey> = targets.0.values().flatten().cloned().collect();
+    p.methods.retain(|k, m| {
+        if !UNSAID.contains(&k.1.as_str()) || called.contains(k) || asked.contains(k) {
+            return true;
+        }
+        let mut reads = false;
+        walk(
+            m.body.as_deref().unwrap_or_default(),
+            &mut |e| {
+                reads |= matches!(&e.kind, ExprKind::Field { class, name, .. }
+                    if fields.contains(&(class.clone(), name.clone())));
+            },
+            &mut |_| {},
+        );
+        !reads
+    });
+}
+
 fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
     let wanted = wanted(p);
     // The places that are given something: by where they are, since a copy can have the same number.
@@ -1737,14 +2212,26 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
                 kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
                 ..
             }) = &s.kind
-                && let ExprKind::Field { obj, .. } = &target.kind
+                && let ExprKind::Field { obj, class, name } = &target.kind
                 && idle(obj, &wanted)
                 && (pure(value) || matches!(obj.kind, ExprKind::This))
             {
                 given.insert(&raw const **target);
+                if hands_on(value, class, name) {
+                    given.insert(&raw const **value);
+                }
             }
         });
     }
+    each_expr(p, &mut |e| {
+        if let (ExprKind::New { ctor, args }, Type::Class(c, _)) = (&e.kind, &e.ty)
+            && takes_fields(ctor)
+            && let Some(m) = p.methods.get(&(c.clone(), ctor.clone()))
+        {
+            let same = m.params.iter().zip(args).filter(|(q, a)| hands_on(a, c, &q.name));
+            given.extend(same.map(|(_, a)| std::ptr::from_ref(a)));
+        }
+    });
     each_expr(p, &mut |e| {
         if let ExprKind::Field { class, name, .. } = &e.kind
             && !given.contains(&std::ptr::from_ref(e))
@@ -1774,7 +2261,17 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
                 ..
             }) => match &target.kind {
                 ExprKind::Field { class, name, .. } if gone.contains(&(class.clone(), name.clone())) => {
-                    Some((!idle(value, &wanted)).then(|| (**value).clone()))
+                    // An element that was only kept there is not looked for any more.
+                    let found = match &value.kind {
+                        ExprKind::Index { array, index } if !wanted.places => {
+                            idle(array, &wanted) && idle(index, &wanted)
+                        }
+                        ExprKind::Op(name, args) if name == "list.get" && !wanted.places => {
+                            args.iter().all(|a| idle(a, &wanted))
+                        }
+                        _ => idle(value, &wanted),
+                    };
+                    Some((!found).then(|| (**value).clone()))
                 }
                 _ => None,
             },
@@ -1782,6 +2279,11 @@ fn without_fields(p: &mut Closed, mut gone: HashSet<(String, String)>) -> bool {
         });
     }
     true
+}
+
+/// Whether the value is what the field of another object of the class has.
+fn hands_on(value: &Expr, class: &str, name: &str) -> bool {
+    matches!(&value.kind, ExprKind::Field { obj, class: c, name: n } if c == class && n == name && pure(obj))
 }
 
 fn in_pattern(p: &Pat, gone: &mut HashSet<(String, String)>) {
@@ -1794,7 +2296,7 @@ fn in_pattern(p: &Pat, gone: &mut HashSet<(String, String)>) {
 }
 
 /// Takes the statements away for which `f` gives something, but for the value that it gives.
-fn drop_stmts(body: &mut Vec<Stmt>, f: &dyn Fn(&Stmt) -> Option<Option<Expr>>) {
+pub fn drop_stmts(body: &mut Vec<Stmt>, f: &dyn Fn(&Stmt) -> Option<Option<Expr>>) {
     body.retain_mut(|s| match f(s) {
         Some(None) => false,
         Some(Some(e)) => {
@@ -1836,6 +2338,7 @@ pub fn what_acts<'e>(e: &'e Expr, wanted: &Wanted) -> Option<&'e Expr> {
         ExprKind::Cast(of) | ExprKind::Unary { e: of, .. } if of.ty.is_prim() && !wanted.contains(&e.id) => {
             what_acts(of, wanted)
         }
+        ExprKind::Field { obj, .. } if !wanted.contains(&e.id) => what_acts(obj, wanted),
         ExprKind::Binary { op, l, r } if !matches!(op, BinOp::Div | BinOp::Rem) => {
             match (what_acts(l, wanted), what_acts(r, wanted)) {
                 (one, None) | (None, one) => one,
@@ -1846,8 +2349,37 @@ pub fn what_acts<'e>(e: &'e Expr, wanted: &Wanted) -> Option<&'e Expr> {
     }
 }
 
+/// The container that a statement only puts something into, and what it puts there.
+fn put_into(e: &Expr) -> Option<(&Expr, &[Expr])> {
+    const PUTS: [&str; 19] = [
+        "array.push",
+        "deque.clear",
+        "deque.offer",
+        "deque.offer_front",
+        "deque.push",
+        "deque.push_back",
+        "deque.push_front",
+        "heap.push",
+        "list.clear",
+        "list.push",
+        "list.push_all",
+        "list.push_first",
+        "map.clear",
+        "map.put",
+        "map.put_all",
+        "map.put_if_absent",
+        "sb.push",
+        "set.add",
+        "set.clear",
+    ];
+    let ExprKind::Op(op, args) = &e.kind else { return None };
+    let (on, what) = args.split_first()?;
+    (PUTS.contains(&op.as_str()) && matches!(on.kind, ExprKind::Local(_))).then_some((on, what))
+}
+
 /// Takes away the locals that are only given values, or read for nothing but the next one, as a sum
-/// that nobody asks for is, and the loops that then do nothing.
+/// that nobody asks for is, the containers of their own that things are only put into, and the loops
+/// that then do nothing.
 fn unread(p: &mut Closed) -> bool {
     let wanted = wanted(p);
     let mut any = false;
@@ -1860,9 +2392,23 @@ fn unread(p: &mut Closed) -> bool {
         // A cast that can fail says so by the local.
         let tests = |e: &Expr| matches!(&e.kind, ExprKind::Cast(_) if !e.ty.is_prim() && !idle(e, &wanted));
         let mut tested: HashSet<String> = HashSet::new();
+        // The containers that others can have too, and those that something is put into.
+        let made = |e: &Expr| idle(e, &wanted) && matches!(&e.kind, ExprKind::Op(op, _) if made_empty(op));
+        let (mut others, mut filled) = (HashSet::new(), HashSet::new());
         walk(&body, &mut |_| {}, &mut |s| match &s.kind {
+            StmtKind::Expr(e) if put_into(e).is_some() => {
+                let Some((Expr { kind: ExprKind::Local(n), .. }, what)) = put_into(e) else { return };
+                if what.iter().filter(|a| what_acts(a, &wanted).is_some()).count() < 2 {
+                    let ExprKind::Op(_, args) = &e.kind else { return };
+                    given.insert(&raw const args[0]);
+                    filled.insert(n.clone());
+                }
+            }
             StmtKind::Let { name, init, .. } => {
                 names.insert(name.clone());
+                if !init.as_ref().is_some_and(made) {
+                    others.insert(name.clone());
+                }
                 if init.as_ref().is_some_and(tests) {
                     tested.insert(name.clone());
                 }
@@ -1873,6 +2419,9 @@ fn unread(p: &mut Closed) -> bool {
             }) => {
                 if let ExprKind::Local(n) = &target.kind {
                     given.insert(&raw const **target);
+                    if !made(value) {
+                        others.insert(n.clone());
+                    }
                     if tests(value) {
                         tested.insert(n.clone());
                     }
@@ -1898,7 +2447,16 @@ fn unread(p: &mut Closed) -> bool {
             },
             &mut |_| {},
         );
-        names.retain(|n| !tested.contains(n));
+        names.retain(|n| !tested.contains(n) && !(filled.contains(n) && others.contains(n)));
+        // What is only named, and asked for nothing.
+        drop_stmts(&mut body, &|s| match &s.kind {
+            StmtKind::Expr(e) if matches!(e.kind, ExprKind::Binary { .. } | ExprKind::Field { .. }) => {
+                Some(what_acts(e, &wanted).cloned())
+            }
+            StmtKind::Expr(e) => idle(e, &wanted).then_some(None),
+            StmtKind::If { c, t, e } if t.is_empty() && e.is_empty() => Some(what_acts(c, &wanted).cloned()),
+            _ => None,
+        });
         if !names.is_empty() {
             let left = |e: &Expr| what_acts(e, &wanted).cloned();
             drop_stmts(&mut body, &|s| match &s.kind {
@@ -1909,10 +2467,18 @@ fn unread(p: &mut Closed) -> bool {
                     kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
                     ..
                 }) if matches!(&target.kind, ExprKind::Local(n) if names.contains(n)) => Some(left(value)),
+                StmtKind::Expr(e) => {
+                    let (on, what) = put_into(e)?;
+                    let gone = matches!(&on.kind, ExprKind::Local(n) if names.contains(n));
+                    gone.then(|| what.iter().find_map(left))
+                }
                 _ => None,
             });
             drop_stmts(&mut body, &|s| match &s.kind {
                 StmtKind::Each { over, body, .. } if body.is_empty() => idle(over, &wanted).then_some(None),
+                StmtKind::If { c, t, e } if t.is_empty() && e.is_empty() => {
+                    Some(what_acts(c, &wanted).cloned())
+                }
                 _ => None,
             });
             any = true;
@@ -1920,6 +2486,55 @@ fn unread(p: &mut Closed) -> bool {
         p.methods.get_mut(&k).expect("a key").body = Some(body);
     }
     any
+}
+
+/// Takes away the calls of methods that do nothing.
+fn quiet(p: &mut Closed) -> bool {
+    let nothing = |m: &Method| {
+        let body = m.body.as_deref();
+        m.kind != MethodKind::Ctor
+            && body.is_some_and(|b| b.iter().all(|s| matches!(s.kind, StmtKind::Return(None))))
+    };
+    let quiet: HashSet<MethodKey> =
+        p.methods.iter().filter(|(_, m)| nothing(m)).map(|(k, _)| k.clone()).collect();
+    if quiet.is_empty() {
+        return false;
+    }
+    let (targets, wanted) = (Targets::new(p), wanted(p));
+    let any = std::cell::Cell::new(false);
+    let is_quiet = |e: &Expr| {
+        let ExprKind::Call { recv, args, .. } = &e.kind else { return false };
+        let to = targets.of(e);
+        let is = !to.is_empty()
+            && to.iter().all(|k| quiet.contains(k))
+            && recv.iter().all(|r| idle(r, &wanted))
+            && args.iter().all(|a| idle(a, &wanted));
+        any.set(any.get() || is);
+        is
+    };
+    for m in p.methods.values_mut() {
+        let body = m.body.get_or_insert_default();
+        drop_stmts(body, &|s| match &s.kind {
+            StmtKind::Expr(e) => is_quiet(e).then_some(None),
+            _ => None,
+        });
+        // What does nothing when it is closed is a local.
+        each_stmt(body, &mut |s| {
+            let StmtKind::Try { resources, body, catches, last } = &mut s.kind else { return };
+            if resources.is_empty() || !resources.iter().all(|r| is_quiet(&r.close)) {
+                return;
+            }
+            let made = std::mem::take(resources).into_iter().map(|r| Stmt {
+                line: r.init.line,
+                kind: StmtKind::Let { name: r.name, ty: r.ty, init: Some(r.init) },
+            });
+            body.splice(..0, made);
+            if catches.is_empty() && last.is_empty() {
+                s.kind = StmtKind::Block(std::mem::take(body));
+            }
+        });
+    }
+    any.get()
 }
 
 fn stores(p: &mut Closed) -> bool {
@@ -1988,10 +2603,10 @@ fn no_result(body: &mut Vec<Stmt>, wanted: &Wanted) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
         if let StmtKind::Return(value) = &mut s.kind
-            && let Some(e) = value.take()
-            && !idle(&e, wanted)
+            && let Some(value) = value.take()
+            && let Some(e) = what_acts(&value, wanted)
         {
-            out.push(Stmt { line: s.line, kind: StmtKind::Expr(e) });
+            out.push(Stmt { line: s.line, kind: StmtKind::Expr(e.clone()) });
         }
         match &mut s.kind {
             StmtKind::If { t, e, .. } => {
@@ -2071,7 +2686,13 @@ fn receivers(p: &mut Closed) -> bool {
         return false;
     }
     for k in &free {
-        p.methods.get_mut(k).expect("a key").kind = MethodKind::Static;
+        let m = p.methods.get_mut(k).expect("a key");
+        m.kind = MethodKind::Static;
+        // An order that was a class is called what the class was.
+        if k.1 == "compare/2" {
+            let class = &p.classes[&k.0].short;
+            m.short = class.strip_suffix("Comparator").map_or(class.clone(), |of| format!("compare{of}"));
+        }
     }
     let without = |e: &mut Expr| {
         let to = targets.of(e);

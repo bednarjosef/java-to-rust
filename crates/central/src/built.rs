@@ -18,15 +18,12 @@ use std::collections::BTreeMap;
 /// Writes the chains as what they build, and says whether there was one.
 pub fn build(p: &mut Closed) -> bool {
     let builders: HashSet<String> = p.classes.keys().filter(|c| is_builder(p, c)).cloned().collect();
-    if builders.is_empty() {
-        return false;
-    }
     let mut numbers = Numbers::take(p);
     let mut ctors: BTreeMap<MethodKey, Ctor> = BTreeMap::new();
     let keys: Vec<MethodKey> = p.methods.keys().cloned().collect();
     let mut changed = false;
     for k in keys {
-        if builders.contains(&k.0) {
+        if builders.is_empty() || builders.contains(&k.0) {
             continue;
         }
         let Some(mut body) = p.methods.get_mut(&k).and_then(|m| m.body.take()) else { continue };
@@ -68,22 +65,49 @@ pub fn build(p: &mut Closed) -> bool {
     changed
 }
 
-/// The methods that give back the object they are asked of, whatever they do.
+/// The methods that give back the object they are asked of, whatever they do; also by asking it
+/// for another such method.
 fn fluent(p: &Closed) -> HashSet<MethodKey> {
-    p.methods
+    let mut out: HashSet<MethodKey> = p
+        .methods
         .iter()
         .filter(|(k, m)| {
-            let body = m.body.as_deref().unwrap_or_default();
-            let mut always = matches!(body.last(), Some(Stmt { kind: StmtKind::Return(Some(_)), .. }));
-            walk(body, &mut |_| {}, &mut |s| {
-                if let StmtKind::Return(e) = &s.kind {
-                    always &= matches!(e, Some(Expr { kind: ExprKind::This, .. }));
-                }
-            });
-            m.kind == MethodKind::Instance && always && p.targets(&k.0, &k.1).iter().all(|t| t.1 == k.0)
+            let last = m.body.as_deref().unwrap_or_default().last();
+            m.kind == MethodKind::Instance
+                && matches!(last, Some(Stmt { kind: StmtKind::Return(Some(_)), .. }))
+                && p.targets(&k.0, &k.1).iter().all(|t| t.1 == k.0)
         })
         .map(|(k, _)| k.clone())
-        .collect()
+        .collect();
+    loop {
+        let itself = |k: &MethodKey| {
+            let mut always = true;
+            walk(p.methods[k].body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
+                if let StmtKind::Return(e) = &s.kind {
+                    always &= e.as_ref().is_some_and(|e| gives_this(p, &out, e));
+                }
+            });
+            always
+        };
+        let still: HashSet<MethodKey> = out.iter().filter(|k| itself(k)).cloned().collect();
+        if still.len() == out.len() {
+            return out;
+        }
+        out = still;
+    }
+}
+
+/// Whether the expression is the object itself, with methods that give it back asked of it.
+fn gives_this(p: &Closed, fluent: &HashSet<MethodKey>, e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::This => true,
+        ExprKind::Cast(e) => gives_this(p, fluent, e),
+        ExprKind::Call { class, method, recv: Some(recv), .. } => {
+            gives_this(p, fluent, recv)
+                && p.implementation(class, method).is_some_and(|c| fluent.contains(&(c, method.clone())))
+        }
+        _ => false,
+    }
 }
 
 /// Puts the statement into `out`, with the calls of a chain in it before it: `b.name(n).cost(c)` as
@@ -96,7 +120,7 @@ fn stepwise(
     out: &mut Vec<Stmt>,
 ) -> bool {
     let line = s.line;
-    let alone = matches!(s.kind, StmtKind::Expr(_));
+    let alone = matches!(&s.kind, StmtKind::Expr(e) if !matches!(e.kind, ExprKind::Assign { .. }));
     let named = match &s.kind {
         StmtKind::Let { name, ty: Type::Class(..), .. } => Some(name.clone()),
         _ => None,
@@ -168,7 +192,12 @@ fn stepwise(
         }
         out.push(Stmt { line: call.line, kind: StmtKind::Expr(call) });
     }
-    if !(alone && whole) && !(new && named.is_some()) {
+    // `b = b.name(n)`
+    let same = |s: &Stmt| {
+        matches!(&s.kind, StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. })
+            if matches!((&target.kind, &value.kind), (ExprKind::Local(a), ExprKind::Local(b)) if a == b))
+    };
+    if !(alone && whole) && !(new && named.is_some()) && !same(&s) {
         out.push(s);
     }
     true

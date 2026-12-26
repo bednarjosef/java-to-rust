@@ -295,6 +295,16 @@ pub fn copied(loans: &str) -> String {
     }
 }
 
+/// A list of its own from the loan of one.
+pub fn to_vec(lent: &str) -> String {
+    // One that a map may not have.
+    let whole = lent.strip_prefix('(').and_then(|l| l.strip_suffix(')')).unwrap_or(lent);
+    match whole.strip_suffix(".map(Vec::as_slice).unwrap_or(&Vec::new())") {
+        Some(found) => format!("{found}.cloned().unwrap_or_default()"),
+        None => format!("{lent}.to_vec()"),
+    }
+}
+
 /// What the option holds, where the program is sure that it holds something.
 pub fn unwrapped(option: &str) -> String {
     if let Some(place) = option.strip_suffix(".copied()").and_then(looked_up) {
@@ -309,7 +319,12 @@ pub fn unwrapped(option: &str) -> String {
 /// `map[k]` for `map.get(k)`, which has to find something.
 pub fn looked_up(option: &str) -> Option<String> {
     let (base, key) = option.strip_suffix(')')?.split_once(".get(")?;
-    let plain = !key.contains(['(', ')']) && base.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
+    let mut open = 0;
+    let closed = key.chars().all(|c| {
+        open += i32::from(c == '(') - i32::from(c == ')');
+        open >= 0
+    });
+    let plain = closed && open == 0 && base.chars().all(|c| c.is_alphanumeric() || "_.[]".contains(c));
     plain.then(|| format!("{base}[{key}]"))
 }
 

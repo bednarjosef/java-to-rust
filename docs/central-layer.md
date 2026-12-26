@@ -27,7 +27,9 @@ target/release/central Program.java --run              # builds it and runs it
 ```
 
 `--survey` counts what stands in the way of a large program without translating it, `--explain` says
-how the result came about, and `--help` lists the rest.
+how the result came about, and `--help` lists the rest. Where something is an `Option` in the Rust and
+should not be, `CENTRAL_WHY=why.txt` in the environment writes down for each such value which places hand
+it on, back to the one where nothing is there.
 
 ## What a front end gives
 
@@ -43,6 +45,7 @@ interface; its types are the reference. Python's:
 | `failures` | the program's exception for each failure of an operation | `"Index": "IndexError"`, `"Key": "KeyError"` |
 | `messages` | what those say; `{}` is the value they are about | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
+| `containers` | interfaces that containers have as well as classes, and the operations that their methods are then | none; Java's `Iterable` |
 | `classes` | the classes, with fields and methods | one for the module, one for each `class` |
 
 **Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a
@@ -63,6 +66,8 @@ Those whose names do not say enough are explained at `Op` in `ir.rs`.
 A class of the library that is more than a few operations can be written in the language itself: Java's
 `StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
 [`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
+Single methods that few programs call are there as well: `IntegerMethods.java` has `Integer.decode` and
+its like as static methods, and a call of the library's becomes a call of ours.
 So is an iterator that is kept or handed on where the program has iterators of its own besides the
 library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:
@@ -92,70 +97,164 @@ given out.
 
 **The program is seen as a whole and made concrete** ([`specialize.rs`](../crates/central/src/specialize.rs)).
 From the entry on, only what can run is kept, with a copy of each generic class for the types it is
-used with.
+used with. What stands behind a condition that only constants decide, such as `if DEBUG`, never does or
+always does ([`flags.rs`](../crates/central/src/flags.rs)).
 
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
-that nothing reads, classes that hold one thing, and what is only done for objects that the program
+that nothing reads, lists that things are only put into, classes that hold one thing, and what is only done for objects that the program
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
-"none" is an `Option`. A variable that gets another value for good is another variable
-([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A constructor that copies the
+"none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
+ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
+cannot be followed everywhere, asking becomes a `todo!`. One that nobody asks about is a new list in
+each place. A variable that gets another value for good is another variable
+([`again.rs`](../crates/central/src/again.rs)): `let text = text.trim();`. A name that a test gives in the
+middle of a condition is given before it, or in a condition of its own after what is asked first
+([`subjects.rs`](../crates/central/src/subjects.rs)). A constructor that copies the
 list it is given takes it instead, and only a caller that goes on with its list copies it
-([`given.rs`](../crates/central/src/given.rs)). A visitor is a `match` on what it visits
+([`given.rs`](../crates/central/src/given.rs)). A constructor does what it does with the object as a
+whole, such as to hand it on, only once the object has all of its fields, if nothing can tell
+([`made.rs`](../crates/central/src/made.rs)): in Java they are missing until then. Where one of its parts
+keeps the object, it is given the place that the object is about to get: `let this = self.cranes.len();`.
+What an object is given right after it was made, by one call after the other, it has from the outset
+([`outset.rs`](../crates/central/src/outset.rs)): `View::new(name, side)`.
+A visitor is a `match` on what it visits
 ([`opened.rs`](../crates/central/src/opened.rs)), and a chain of builder calls is the struct that it
 builds, written out, `Self { radius, ..base }` where the builder starts with another object
-([`built.rs`](../crates/central/src/built.rs)). An object that looks through a text for a pattern, match
+([`built.rs`](../crates/central/src/built.rs)). A builder that gets its values over several statements,
+and then only hands on what it has, is the object from the start
+([`builders.rs`](../crates/central/src/builders.rs)): `card.cost = 3;`. An object that looks through a text for a pattern, match
 after match, is what the crate `regex` finds: `if let Some(m) = DATE.captures(text)`,
 `for m in WORD.find_iter(text)` ([`matchers.rs`](../crates/central/src/matchers.rs)). Its `$` is only the
 very end of a text, also where the last line has an end of its own, and its `.` everything but `\n`.
+
+**What is written out is known before the program runs**
+([`constants.rs`](../crates/central/src/constants.rs)). A number, a text or a table that never changes is a
+`const`, also where it names others. So is a set that is only asked what it has: `KEYWORDS.contains(&word)`,
+and a function that gets nothing but such sets takes `&[&str]`. A map that is only looked into is a
+function: `match name { "small" => Some(1), .. }`. Lists of such values are lent, as `&'static [&str]`,
+and never made anew. Records of such values count, too: `const ALL: [Entry; 4]`, also where their
+constructor checks what it is given, if it finds nothing wrong. What a block of code puts into a table before anything
+asks for it counts as written out. A number or a text that the program works out at the start, from
+nothing but itself, is worked out by the porter
+([`evaluated.rs`](../crates/central/src/constants/evaluated.rs)): `const KING_TOWER: i32 = 31;`. What
+is made at the start and never changes after that is a `static`, in a `LazyLock` where code has to
+make it ([`unchanged.rs`](../crates/central/src/unchanged.rs)); only what changes belongs to what the
+program shares.
 
 **Facts are found, not annotated**: which values can be missing ([`infer.rs`](../crates/central/src/infer.rs),
 [`there.rs`](../crates/central/src/there.rs)), which numbers are positions and so `usize`
 ([`positions.rs`](../crates/central/src/positions.rs)), which failures something can tell and so are a
 `Result` ([`failures.rs`](../crates/central/src/failures.rs)), and which arrays can live without the
 heap ([`layout.rs`](../crates/central/src/layout.rs)): `[i32; 2]` for a pair that nothing writes to.
+An array that a method only looks at says nothing about the others that go there: a constant and a
+buffer can both be lent to it ([`lent.rs`](../crates/central/src/lent.rs)).
+A method that would fail without what it is given, sooner or later and with nothing done that anyone can
+tell, takes a value that is there, and so does one that looks something up by it that it cannot do
+without. What was looked up to be kept in a list has to be found, unless the program ever asks whether
+something in the list is missing: `found.push(self.units[&id])`. A text that an object is given only
+later is empty until then, if nothing asks ([`later.rs`](../crates/central/src/later.rs)).
+The value that a round of a loop leaves for the next one in a variable has a name of its own until then
+([`latest.rs`](../crates/central/src/latest.rs)): `let row = read(line, last); .. last = Some(row);`.
 Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src/asked.rs)), and a part
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
 
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
-subclasses is an `enum`. An object with one owner is a plain value in it. One that is found in a list
+subclasses is an `enum`, and what all kinds of a thing have stands beside the kind
+([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. An object with one owner is a plain value in it. One that is found in a list
 or a map is named by its position ([`elements.rs`](../crates/central/src/elements.rs)) or its key
 ([`keyed.rs`](../crates/central/src/keyed.rs)). Objects that several places hold and that never change
-are behind an `Rc`. Only those that several places hold and change go to a list of their own, and are
+are behind an `Rc`; that the method that makes one fills it in first, before anyone else has it, is no
+change ([`young.rs`](../crates/central/src/young.rs)): `let row = Rc::new(row);`. Only those that several places hold and change go to a list of their own, and are
 known by an index into it; where they are of several kinds, what each kind has is a struct of its own.
 One that is given to another object and then used again is found there instead
 ([`handed.rs`](../crates/central/src/handed.rs)): `chain.queries` for `queries`, and a method that is
 given both takes the chain alone ([`passed.rs`](../crates/central/src/passed.rs)). What an object
 would know twice, such as the action that an inner class is made in and that its superclass keeps
-too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)).
+too, it knows once ([`twice.rs`](../crates/central/src/twice.rs)). A part that keeps its owner only to
+ask it for what never changes keeps that instead ([`keepers.rs`](../crates/central/src/keepers.rs)):
+`Unit { id, weapon: Weapon { unit_id: id } }`.
 
 **An object that the program makes only once is not kept anywhere** ([`only.rs`](../crates/central/src/only.rs)),
-if it would have to go to such a list, or if the program is large. The world, the registry and the
+if it would have to go to such a list, or if the program is large; nor is what holds it, if there is
+only one of that. The world, the registry and the
 scorer of a game, which all know each other, become one struct with the fields of all of them: what
-they did are its methods, and nobody holds or hands on any of them. The same goes for a list or a map
+they did are its methods, and nobody holds or hands on any of them. If that struct would have more than
+16 fields, each object that had more than two of them stays a part of it, with the methods that have to
+do with nothing else ([`parted.rs`](../crates/central/src/generate/parted.rs)): `self.clock.minute` and
+`self.clock.text()`. The same goes for a list or a map
 of theirs that every holder can only have got from the one field: it is read there. A place that asks
-whether one of them is there yet keeps the answer. The struct is called after the object that `main` works with, and
-is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
+whether one of them is there yet keeps the answer, `loaded: bool`, if nothing else is left of the object
+([`tokens.rs`](../crates/central/src/tokens.rs)). What is made when it is asked for first is tested for
+once, however often the original did so for its threads
+([`cached.rs`](../crates/central/src/cached.rs)). The struct is called after the object that `main` works with,
+or else after the one that the most places held, and is made by its `new` ([`maker.rs`](../crates/central/src/generate/maker.rs)).
 
 **rustc settles the rest** ([`oracle.rs`](../crates/central/src/oracle.rs)). The first draft borrows
 everywhere and copies nothing. Marks in it tie each complaint of the borrow checker to the decisions
 near it, and the cheapest of them moves on: lend for a shorter time, copy, take, name by index, move
 the class to a pool. Every form means the same, so that whichever compiles is right. Repairs that turn
-out not to be needed are taken back. In a large program, a decision has only those functions written
+out not to be needed are taken back. In a large program, the first draft also says which fields nothing
+reads, before rustc is asked at all, and a decision has only those functions written
 again that it can matter to ([`afresh.rs`](../crates/central/src/afresh.rs)), on all cores
 ([`together.rs`](../crates/central/src/generate/together.rs)): decisions are only ever added, so that
-what each core found out can be joined. The ones that rustc still refuses after a few rounds without
-progress become `todo!`s.
+what each core found out can be joined. rustc sees such a program in pieces that begin where the text
+says so, and looks again only at those that changed ([`pieces.rs`](../crates/central/src/pieces.rs)). The
+complaints that are left after a few rounds without
+progress become `todo!`s ([`left.rs`](../crates/central/src/left.rs)). What such a function would do
+is still known, so that the rest of the program is written as if it were there.
 
 **The accepted text is made to read well** (`generate/`): tests of what an object is become patterns
-([`arms.rs`](../crates/central/src/generate/arms.rs)), a function that takes everything and uses one
+([`arms.rs`](../crates/central/src/generate/arms.rs)), an object of a known kind that a function asks
+for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
+{ unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
 field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), a queue that is
 used at one end is a `Vec` ([`stacks.rs`](../crates/central/src/generate/stacks.rs)), names follow what
-things are ([`named.rs`](../crates/central/src/generate/named.rs)). Each step is kept only where rustc
-takes it. rustfmt and clippy's own suggestions come last, if they are installed.
+things are ([`named.rs`](../crates/central/src/generate/named.rs)). What may not be there is taken out
+once, by `if let Some(engine) = &mut self.engine` or with a name for the rest of the function
+([`outright.rs`](../crates/central/src/generate/outright.rs)), or by a method if many functions take it
+as given ([`certain.rs`](../crates/central/src/generate/certain.rs)). A struct whose fields nearly all
+begin the same everywhere gets a `new` for them ([`usual.rs`](../crates/central/src/generate/usual.rs)),
+and what an object is given right after that goes into it at once: `Self { side: -1, ..Self::new(name) }`
+([`whole.rs`](../crates/central/src/generate/whole.rs)). What is found by way of several lists, as in
+`bodies[units[order.owner].body]`, gets a name for as long as nothing in between can change it, the
+functions that are called there included ([`steady.rs`](../crates/central/src/generate/steady.rs)); and
+statements in a row that are about one element of a list have it as `let unit = &mut self.units[id];`
+until something else needs the list
+([`elements.rs`](../crates/central/src/generate/steady/elements.rs)). What is looked up after a test of
+whether it is there is looked up once, `let Some(name) = all.get(key) else { return };`
+([`looked.rs`](../crates/central/src/generate/looked.rs)); the parts of a text come with the question
+that is asked about it, `if let Some(rest) = line.strip_prefix("#")` and `line.split_once(':')`
+([`stripped.rs`](../crates/central/src/generate/stripped.rs)); and what is made of a value that may be missing
+is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/generate/maybe.rs)). The
+objects that live in such a list are made like any others, and one function puts them there:
+`self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
+many values has each with its name where it is made, and those that are empty at first in
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); one that has most of
+what another one has takes over that, `Ability { charges, ..ability }`. Constructors that fill
+in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
+and functions that have become the same are one ([`twins.rs`](../crates/central/src/generate/twins.rs)). A
+choice within a test is one more test, and a turn or a block that ends by itself does not say so
+([`tails.rs`](../crates/central/src/generate/tails.rs)). What still takes more words than it needs is said
+plainly ([`plainly.rs`](../crates/central/src/generate/plainly.rs)): `assert!(x > 0, "..")`,
+`level.clamp(1, 9)`, `matches!(kind, "a" | "b")`. Rustc is asked about what comes of all steps
+at once. For the functions that it does not take like that, all of them together, a search finds the step
+that each fails after, and they go through the others without it
+([`stepped.rs`](../crates/central/src/oracle/stepped.rs)). rustfmt and clippy's own suggestions come last, if they are installed. A
+suggestion that the program does not build with is found by the function that the error is in, all such
+functions at once.
+
+A program of more than about 1,200 lines that is written to a project is in several files, each about
+one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,
+and not from the classes and packages of the program: a function goes to what uses it or to the type
+that it is about, and the methods of a type that is larger than a file go to the subjects that they
+belong to. A file has up to about 500 lines, and is called after its main type, or after the word that
+its types or functions have in common. Where there are more than 24, those that have the most to do with
+one another share a directory, which is called after the one that the others name the most: `battle.rs`,
+`battle/launch.rs`, `battle/impact.rs`. `--one-file` keeps all in `main.rs`, as does printing.
 
 A helper is written only for what Rust's library has no equal of, into `support.rs`, and only those
 that the program uses. Most programs have none.
@@ -163,15 +262,32 @@ that the program uses. Most programs have none.
 ## What has no counterpart
 
 A construct that Core cannot say, or that the central layer cannot write, stands in the output as
-`todo!("java.lang.Thread.start")`, and the end of the run lists each with its file and line. The rest
+`todo!("java.lang.Runtime.exec")`, and the end of the run lists each with its file and line. The rest
 of the program is ported, so that what is left is a list of things to do by hand. `--strict` refuses
 such a program instead.
 
-Threads, reflection, and programs that need the inside of large libraries are left open that way. How
-far a program comes depends on how its objects are tied together: programs of a few hundred lines
+Reflection and programs that need the inside of large libraries are left open that way. How
+far a program comes depends on how its objects are tied together: programs of a few thousand lines
 mostly come out whole; in one of tens of thousands, where most objects know each other, the
-borrow checker can have more complaints than the repairs above settle, and then the result does not
-build yet.
+borrow checker can have more complaints than the repairs above settle, and a few functions stay open.
+
+### Threads
+
+Threads, the tasks of an executor and `CompletableFuture`s become one `thread::scope` where the method
+that starts them also waits for them: it reaches from the first start to the first wait. What a task
+gives is the value of the scope. Such a thread borrows what is around it, so that nothing needs an
+`Arc` for its sake; what several objects hold is in one. The atomic numbers of a program with threads
+are Rust's, and each change of one is one operation.
+
+What several threads have and one of them changes is behind a `Mutex`, whichever locks the program
+takes for it: a local, an object, a static, or a single field where the threads share the object that
+starts them. Everything takes the lock for a statement, and a `synchronized` block, a `synchronized`
+method or what stands between `lock()` and `unlock()` takes all the locks that it needs for the whole of
+it, always in the same order. Before the threads start and after they have ended there are no locks, and
+where each thread of a loop writes to a place of its own in an array, there is none at all.
+
+Threads that run on where their method ends, those that wait for one another, and those that could come
+to because of the order in which they take their locks, stay open.
 
 ## An example
 
@@ -241,8 +357,8 @@ and as Rust. A program passes if both print the same, or if what differs means t
 a hash map, the last digit of a number. `cargo test -p central` runs it on the programs of `corpus/`
 and `targets/`: all of some sets have to pass but those in
 [`not-yet.txt`](../crates/central/tests/programs/not-yet.txt), which says what stands in their way, and
-of `corpus/features` and `corpus/whole-program`, which test the exact translator's whole reach, those in
-[`passing.txt`](../crates/central/tests/programs/passing.txt). `CENTRAL_LISTS=write` runs every program
+of `corpus/features`, `corpus/whole-program` and `corpus/threads`, which test the exact translator's
+whole reach, those in [`passing.txt`](../crates/central/tests/programs/passing.txt). `CENTRAL_LISTS=write` runs every program
 and writes both lists anew.
 
 [`scripts/central-benchmark.py`](../scripts/central-benchmark.py) measures time, memory and size of the

@@ -2,10 +2,10 @@
 //! boxes count as what they lead to.
 
 use super::edits::at;
-use super::syntax::{all_functions, type_name};
+use super::syntax::{all_functions, arguments, type_name};
 use hashbrown::HashMap;
 use syn::visit::{self, Visit};
-use syn::{Expr, Pat, Type};
+use syn::{BinOp, Expr, Pat, Type};
 
 pub struct Types {
     fields: HashMap<String, HashMap<String, Type>>,
@@ -21,12 +21,23 @@ enum Source<'a> {
     Element(&'a Expr),
     /// It is what is in it, if something is.
     Inside(&'a Expr),
+    /// It is a field of such a struct.
+    Field(String, String),
+    Unknown,
+}
+
+struct Local<'a> {
+    name: String,
+    /// Where the name stands for it.
+    from: usize,
+    to: usize,
+    source: Source<'a>,
 }
 
 /// The locals of a function, in the order in which they are declared.
 pub struct Locals<'a> {
     of: String,
-    all: Vec<(String, usize, Source<'a>)>,
+    all: Vec<Local<'a>>,
 }
 
 impl Types {
@@ -52,6 +63,11 @@ impl Types {
         self.fields.get(of)?.get(name)
     }
 
+    /// The structs that have such a field.
+    pub fn with(&self, field: &str) -> Vec<String> {
+        self.fields.iter().filter(|(_, f)| f.contains_key(field)).map(|(of, _)| of.clone()).collect()
+    }
+
     /// The type of an expression in the function that has the locals.
     pub fn of(&self, e: &Expr, locals: &Locals) -> Option<Type> {
         self.look(e, locals, 12)
@@ -70,12 +86,14 @@ impl Types {
                     return named(&locals.of);
                 }
                 let here = at(e).start;
-                let known = locals.all.iter().rfind(|l| l.0 == name && l.1 <= here)?;
-                match &known.2 {
+                let known = locals.all.iter().rfind(|l| l.name == name && l.from <= here && here < l.to)?;
+                match &known.source {
                     Source::Typed(ty) => (*ty).clone(),
                     Source::Value(e) => self.look(e, locals, deep)?,
                     Source::Element(e) => element(&self.look(e, locals, deep)?)?,
                     Source::Inside(e) => part(&self.look(e, locals, deep)?, 0)?,
+                    Source::Field(of, name) => self.field(of, name)?.clone(),
+                    Source::Unknown => return None,
                 }
             }
             Expr::Field(f) => {
@@ -84,6 +102,15 @@ impl Types {
                 self.field(&of, &name.to_string())?.clone()
             }
             Expr::Index(i) => element(&self.look(&i.expr, locals, deep)?)?,
+            Expr::Cast(c) => (*c.ty).clone(),
+            Expr::Unary(u) => self.look(&u.expr, locals, deep)?,
+            Expr::Binary(b) => match b.op {
+                BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => {
+                    // A number that is written out has the type of the other one.
+                    self.look(&b.left, locals, deep).or_else(|| self.look(&b.right, locals, deep))?
+                }
+                _ => return None,
+            },
             Expr::Struct(s) => named(&s.path.segments.last()?.ident.to_string())?,
             Expr::Call(c) => {
                 let Expr::Path(p) = &*c.func else { return None };
@@ -102,9 +129,19 @@ impl Types {
                     return Some(plain(own(ty, &of)));
                 }
                 match m.method.to_string().as_str() {
+                    "max" | "min" | "abs" | "clamp" | "pow" | "signum" | "rem_euclid" | "div_euclid"
+                    | "sqrt" | "floor" | "ceil" | "round"
+                        if is_number(&on) =>
+                    {
+                        on
+                    }
+                    "as_deref" if part(&on, 0).and_then(|t| type_name(&t)).is_some_and(|n| n == "String") => {
+                        syn::parse_quote!(Option<&str>)
+                    }
                     "iter" | "iter_mut" | "into_iter" | "drain" | "rev" | "skip" | "take" | "clone"
                     | "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "borrow" | "borrow_mut"
-                    | "copied" | "cloned" => on,
+                    | "copied" | "cloned" | "filter" | "skip_while" | "take_while" | "inspect"
+                    | "peekable" | "step_by" => on,
                     "unwrap" | "expect" | "unwrap_or_default" => part(&on, 0)?,
                     "get" | "get_mut" | "first" | "last" | "front" | "back" | "first_mut" | "last_mut"
                     | "front_mut" | "back_mut" | "pop" | "pop_front" | "pop_back" | "next" | "find"
@@ -137,6 +174,13 @@ fn plain(ty: Type) -> Type {
     }
 }
 
+/// Whether it is one of Rust's own types for numbers.
+pub fn is_number(ty: &Type) -> bool {
+    const ALL: [&str; 12] =
+        ["f32", "f64", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"];
+    type_name(ty).is_some_and(|n| ALL.contains(&n.as_str()))
+}
+
 fn named(name: &str) -> Option<Type> {
     syn::parse_str(name).ok()
 }
@@ -158,7 +202,7 @@ fn part(ty: &Type, n: usize) -> Option<Type> {
 }
 
 /// What a list has, and the values of a map.
-fn element(ty: &Type) -> Option<Type> {
+pub fn element(ty: &Type) -> Option<Type> {
     match ty {
         Type::Array(a) => Some((*a.elem).clone()),
         Type::Slice(s) => Some((*s.elem).clone()),
@@ -181,51 +225,174 @@ impl<'a> Locals<'a> {
             if let syn::FnArg::Typed(p) = input
                 && let Pat::Ident(name) = &*p.pat
             {
-                locals.all.push((name.ident.to_string(), 0, Source::Typed(&p.ty)));
+                locals.add(name.ident.to_string(), 0, Source::Typed(&p.ty));
             }
         }
         locals.visit_block(block);
         locals
     }
 
-    fn known(&mut self, pat: &'a Pat, source: Source<'a>) {
-        match pat {
-            Pat::Ident(name) => self.all.push((name.ident.to_string(), at(name).start, source)),
-            Pat::Reference(r) => self.known(&r.pat, source),
-            Pat::Type(t) => self.known(&t.pat, Source::Typed(&t.ty)),
-            Pat::TupleStruct(t) if t.path.is_ident("Some") && t.elems.len() == 1 => {
-                if let Source::Value(e) = source {
-                    self.known(&t.elems[0], Source::Inside(e));
-                }
+    fn add(&mut self, name: String, from: usize, source: Source<'a>) {
+        self.all.push(Local { name, from, to: usize::MAX, source });
+    }
+
+    /// What `look` finds is there only until the place.
+    fn within(&mut self, to: usize, look: impl FnOnce(&mut Self)) {
+        let known = self.all.len();
+        look(self);
+        for l in &mut self.all[known..] {
+            l.to = l.to.min(to);
+        }
+    }
+
+    /// The names in a pattern, which stand for something from a place on.
+    fn known(&mut self, pat: &'a Pat, from: usize, source: Source<'a>) {
+        match (pat, source) {
+            (Pat::Ident(name), source) => self.add(name.ident.to_string(), from, source),
+            (Pat::Reference(r), source) => self.known(&r.pat, from, source),
+            (Pat::Type(t), _) => self.known(&t.pat, from, Source::Typed(&t.ty)),
+            (Pat::TupleStruct(t), Source::Value(e)) if t.path.is_ident("Some") && t.elems.len() == 1 => {
+                self.known(&t.elems[0], from, Source::Inside(e));
             }
             // `for (name, value) in &map`
-            Pat::Tuple(t) if t.elems.len() == 2 => {
-                if let Source::Element(e) = source {
-                    self.known(&t.elems[1], Source::Element(e));
+            (Pat::Tuple(t), Source::Element(e)) if t.elems.len() == 2 => {
+                self.known(&t.elems[0], from, Source::Unknown);
+                self.known(&t.elems[1], from, Source::Element(e));
+            }
+            (Pat::Struct(s), _) => {
+                let of = s.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+                let of = if of == "Self" { self.of.clone() } else { of };
+                for f in &s.fields {
+                    let source = match &f.member {
+                        syn::Member::Named(name) => Source::Field(of.clone(), name.to_string()),
+                        syn::Member::Unnamed(_) => Source::Unknown,
+                    };
+                    self.known(&f.pat, from, source);
                 }
             }
-            _ => {}
+            (pat, _) => {
+                struct Names(Vec<String>);
+                impl<'e> Visit<'e> for Names {
+                    fn visit_pat_ident(&mut self, p: &'e syn::PatIdent) {
+                        self.0.push(p.ident.to_string());
+                        visit::visit_pat_ident(self, p);
+                    }
+                }
+                let mut names = Names(Vec::new());
+                names.visit_pat(pat);
+                names.0.into_iter().for_each(|n| self.add(n, from, Source::Unknown));
+            }
         }
+    }
+
+    /// The names of a closure's parameters.
+    fn given(&mut self, c: &'a syn::ExprClosure, on: Option<&'a Expr>) {
+        self.within(at(c).end, |l| {
+            let from = at(c).start;
+            for p in &c.inputs {
+                let source = on.filter(|_| c.inputs.len() == 1).map_or(Source::Unknown, Source::Element);
+                l.known(p, from, source);
+            }
+            l.visit_expr(&c.body);
+        });
     }
 }
 
+/// The methods that give a closure what a list or an option has.
+const EACH: [&str; 26] = [
+    "filter",
+    "map",
+    "any",
+    "all",
+    "for_each",
+    "position",
+    "find",
+    "filter_map",
+    "flat_map",
+    "take_while",
+    "skip_while",
+    "min_by_key",
+    "max_by_key",
+    "retain",
+    "retain_mut",
+    "sort_by_key",
+    "sort_unstable_by_key",
+    "inspect",
+    "partition",
+    "find_map",
+    "is_some_and",
+    "is_none_or",
+    "map_or",
+    "map_or_else",
+    "and_then",
+    "map_while",
+];
+
 impl<'a> Visit<'a> for Locals<'a> {
+    fn visit_block(&mut self, b: &'a syn::Block) {
+        self.within(at(b).end, |l| visit::visit_block(l, b));
+    }
+
     fn visit_local(&mut self, l: &'a syn::Local) {
         visit::visit_local(self, l);
-        match (&l.pat, &l.init) {
-            (Pat::Type(t), None) => self.known(&t.pat, Source::Typed(&t.ty)),
-            (_, Some(i)) => self.known(&l.pat, Source::Value(&i.expr)),
-            _ => {}
-        }
+        let source = l.init.as_ref().map_or(Source::Unknown, |i| Source::Value(&i.expr));
+        self.known(&l.pat, at(l).end, source);
     }
 
     fn visit_expr_for_loop(&mut self, f: &'a syn::ExprForLoop) {
-        self.known(&f.pat, Source::Element(&f.expr));
-        visit::visit_expr_for_loop(self, f);
+        self.visit_expr(&f.expr);
+        self.within(at(f).end, |l| {
+            l.known(&f.pat, at(&f.body).start, Source::Element(&f.expr));
+            l.visit_block(&f.body);
+        });
+    }
+
+    fn visit_expr_if(&mut self, i: &'a syn::ExprIf) {
+        self.within(at(&i.then_branch).end, |l| {
+            l.visit_expr(&i.cond);
+            l.visit_block(&i.then_branch);
+        });
+        if let Some((_, other)) = &i.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, w: &'a syn::ExprWhile) {
+        self.within(at(w).end, |l| visit::visit_expr_while(l, w));
     }
 
     fn visit_expr_let(&mut self, l: &'a syn::ExprLet) {
-        self.known(&l.pat, Source::Value(&l.expr));
-        visit::visit_expr_let(self, l);
+        self.visit_expr(&l.expr);
+        self.known(&l.pat, at(l).end, Source::Value(&l.expr));
+    }
+
+    fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
+        self.visit_expr(&m.expr);
+        for a in &m.arms {
+            self.within(at(a).end, |l| {
+                l.known(&a.pat, at(a).start, Source::Value(&m.expr));
+                a.guard.iter().for_each(|(_, g)| l.visit_expr(g));
+                l.visit_expr(&a.body);
+            });
+        }
+    }
+
+    fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+        self.given(c, None);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
+        self.visit_expr(&m.receiver);
+        let each = EACH.contains(&m.method.to_string().as_str());
+        for a in &m.args {
+            match a {
+                Expr::Closure(c) => self.given(c, each.then_some(&*m.receiver)),
+                _ => self.visit_expr(a),
+            }
+        }
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        arguments(m).into_iter().flatten().for_each(|e| self.visit_expr(e));
     }
 }

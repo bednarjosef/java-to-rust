@@ -1,0 +1,167 @@
+//! Places whose type says no more than that they hold a collection: `Iterable<String> names()`.
+//! Where all that goes into them are sets, they hold a set. Where one gets a list here and a set
+//! there, and all that the program does is go over what it got, each time gets a list.
+
+use crate::copies::{Of, copied};
+use crate::infer::{Facts, Ty};
+use crate::ir::*;
+use crate::specialize::{Closed, MethodKey};
+use hashbrown::HashSet;
+
+/// The program where such places hold one kind of collection, if there are any with several.
+pub fn improve(p: &Closed, f: &Facts) -> Option<Closed> {
+    let mut both = HashSet::new();
+    let mut lists = HashSet::new();
+    let mut see = |e: &Expr| {
+        let Some(t) = f.exprs.get(e.id as usize).copied().flatten() else { return };
+        if f.holds_both(t) {
+            both.insert(f.root(t.node));
+            if matches!(e.ty, Type::List(_) | Type::Deque(_)) && !hands_on(e) {
+                lists.insert(f.root(t.node));
+            }
+        }
+    };
+    crate::dissolve::each_expr(p, &mut see);
+    if both.is_empty() {
+        return None;
+    }
+    let sets: HashSet<u32> = both.difference(&lists).copied().collect();
+    let mut out = p.clone();
+    if !sets.is_empty() {
+        Sets { f, sets }.program(&mut out)?;
+    }
+    if !lists.is_empty() {
+        let missing =
+            |e: &Expr| hands_on(e) && f.exprs.get(e.id as usize).copied().flatten().is_none_or(|t| f.null(t));
+        let of = Of {
+            place: |t| matches!(t, Type::List(_)),
+            other: |t| matches!(t, Type::Set(_)),
+            reads: goes_over,
+            copied: |t| (Type::List(Box::new(t.parts()[0].clone())), "list.copy"),
+            changes: true,
+            missing: &missing,
+        };
+        copied(p, &of, &mut out);
+    }
+    crate::simplify::simplify(&mut out);
+    Some(out)
+}
+
+/// Whether the value is one that something else had before, and not one that is made here.
+pub fn hands_on(e: &Expr) -> bool {
+    match &e.kind {
+        // `text.append(more)` is the text itself.
+        ExprKind::Op(_, args) if e.ty == Type::Builder => {
+            args.first().is_some_and(|a| a.ty == Type::Builder && hands_on(a))
+        }
+        ExprKind::Op(op, args) => {
+            let inside = |a: &Expr| a.ty.parts().iter().any(|t| *t == e.ty || t.parts().contains(&e.ty));
+            op == "non_null" || args.first().is_some_and(inside)
+        }
+        ExprKind::NewArray(_) | ExprKind::Items(_) | ExprKind::New { .. } => false,
+        _ => true,
+    }
+}
+
+/// Gives the places of some groups the type of a set.
+struct Sets<'a> {
+    f: &'a Facts,
+    sets: HashSet<u32>,
+}
+
+impl Sets<'_> {
+    fn ty(&self, t: &Type, ty: Ty) -> Type {
+        let mut args = self.f.args_as(ty, t).into_iter();
+        let mut of = |t: &Type| args.next().map_or(t.clone(), |a| self.ty(t, a));
+        match t {
+            Type::List(of_what) if self.sets.contains(&self.f.root(ty.node)) => {
+                Type::Set(Box::new(of(of_what)))
+            }
+            Type::Fn(params, gives) => {
+                let params = params.iter().map(&mut of).collect();
+                Type::Fn(params, Box::new(of(gives)))
+            }
+            Type::Class(..) | Type::Boxed(_) => t.clone(),
+            t => t.map(&mut of),
+        }
+    }
+
+    fn program(&self, out: &mut Closed) -> Option<()> {
+        for (class, c) in &mut out.classes {
+            for field in &mut c.fields {
+                if let Some(t) = self.f.fields.get(&(class.clone(), field.name.clone())) {
+                    field.ty = self.ty(&field.ty, *t);
+                }
+            }
+        }
+        let mut known = true;
+        let nowhere = MethodKey::default();
+        for s in &mut out.statics {
+            s.ty = self.ty(&s.ty, self.f.statics[&(s.class.clone(), s.name.clone())]);
+            s.init.iter_mut().for_each(|e| known &= self.expr(&nowhere, e));
+        }
+        for constant in out.classes.values_mut().flat_map(|c| &mut c.constants) {
+            constant.args.iter_mut().for_each(|e| known &= self.expr(&nowhere, e));
+        }
+        for (k, m) in &mut out.methods {
+            m.params.iter_mut().for_each(|x| self.local(k, &x.name, &mut x.ty));
+            m.ret = self.ty(&m.ret, self.f.returns[k]);
+            for s in m.body.iter_mut().flatten() {
+                self.stmt(k, s);
+                rewrite_stmt(s, &mut |e| known &= self.expr(k, e));
+            }
+        }
+        known.then_some(())
+    }
+
+    fn local(&self, k: &MethodKey, name: &str, ty: &mut Type) {
+        if let Some(t) = self.f.locals.get(&(k.clone(), name.to_string())) {
+            *ty = self.ty(ty, *t);
+        }
+    }
+
+    /// The locals that the statement and those in it declare.
+    fn stmt(&self, k: &MethodKey, s: &mut Stmt) {
+        if let StmtKind::Let { name, ty, .. } | StmtKind::Each { name, ty, .. } = &mut s.kind {
+            self.local(k, name, ty);
+        }
+        inner_bodies(s, &mut |body| body.iter_mut().for_each(|s| self.stmt(k, s)));
+        own_bodies(s, &mut |body| body.iter_mut().for_each(|s| self.stmt(k, s)));
+    }
+
+    /// Whether what is done with the value can be done with a set.
+    fn expr(&self, k: &MethodKey, e: &mut Expr) -> bool {
+        if let Some(t) = self.f.exprs.get(e.id as usize).copied().flatten() {
+            e.ty = self.ty(&e.ty, t);
+        }
+        match &mut e.kind {
+            ExprKind::Lambda { params, .. } => {
+                params.iter_mut().for_each(|x| self.local(k, &x.name, &mut x.ty));
+            }
+            ExprKind::Op(op, args) if matches!(args.first(), Some(Expr { ty: Type::Set(_), .. })) => {
+                *op = match op.as_str() {
+                    "list.push" => "set.add".into(),
+                    "list.remove" => "set.remove".into(),
+                    "list.first" => "set.first".into(),
+                    "list.last" => "set.last".into(),
+                    // What makes a list of a collection takes any.
+                    "list.copy" | "list.frozen_copy" | "list.max" | "list.min" => return true,
+                    op => return !op.starts_with("list.") && !op.starts_with("deque."),
+                };
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+/// Whether the operation goes over its operand at the place, and has done so when it is over.
+fn goes_over(op: &str, i: usize) -> bool {
+    match op {
+        "stream" | "len" | "is_empty" | "has" | "for_each" | "text" | "list.copy" | "list.frozen_copy"
+        | "set.copy_hash" | "set.copy_linked" | "set.copy_tree" | "set.frozen_copy" | "deque.copy"
+        | "list.first" | "list.last" | "list.max" | "list.min" | "to_array" => i == 0,
+        "add_all" | "remove_all" | "has_all" | "str.join" => i == 1,
+        op => op.starts_with("out.print") || op.starts_with("err.print"),
+    }
+}

@@ -567,7 +567,7 @@ impl<'a> Find<'a> {
         }
         let node = self.facts.root(ty.node);
         match self.facts.shape(self.facts.arg(ty, 0)) {
-            Shape::Prim(t) if whole(t) => Some((Place::Elements(node), t.clone())),
+            Shape::Prim(t) if whole(t) => Some((Place::Elements(self.facts.first_alike(node)), t.clone())),
             _ => None,
         }
     }
@@ -914,12 +914,14 @@ impl<'a> Find<'a> {
                 },
                 _ => out.elements = true,
             },
-            ExprKind::Call { class, method, direct, .. } => {
+            ExprKind::Call { class, method, direct, args, .. } => {
                 for to in self.targets(class, method, *direct) {
                     out.calls.extend(self.touches.of(&to));
                 }
+                out.calls.extend(self.touches.handed(args));
             }
-            ExprKind::New { ctor, .. } => {
+            ExprKind::New { ctor, args } => {
+                out.calls.extend(self.touches.handed(args));
                 if let Type::Class(c, _) = &e.ty {
                     out.calls.extend(self.touches.of(&(c.clone(), ctor.clone())));
                 }
@@ -1279,7 +1281,8 @@ impl<'a> Find<'a> {
     fn fix(&mut self, e: &Expr) {
         if let Some(ty) = self.type_of(e) {
             let nodes = self.within(ty);
-            self.fixed.extend(nodes.into_iter().map(|(node, _)| Place::Elements(node)));
+            let first = |node| Place::Elements(self.facts.first_alike(node));
+            self.fixed.extend(nodes.into_iter().map(|(node, _)| first(node)));
         }
     }
 

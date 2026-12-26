@@ -1,11 +1,13 @@
 //! What a program shares is called after what it is: after the class whose variables they were, or
 //! after the structure that its one list of nodes is.
 
+use super::edits::at;
 use super::ids::Pool;
 use super::snake;
-use super::syntax::names_in;
+use super::syntax::{all_functions, names_in, parsed};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::visit::{self, Visit};
 
 const ABOUT: &str = "/// Everything that the functions of the program share.\n";
@@ -15,16 +17,16 @@ const EMPTY: [&str; 9] =
     ["Main", "App", "Application", "Program", "Demo", "Test", "Example", "Solution", "Runner"];
 
 /// The program with a name of its own for what it shares. `statics` are the program's variables, by
-/// their classes, `whole` is the class of what holds all, if there is one, and `entry` is the class of
-/// its main function.
+/// their classes, `whole` are the classes of what can hold all, the best one first, and `entry` is the class
+/// of its main function.
 pub fn named(
     text: &str,
     pools: &[Pool],
     statics: &[(String, String)],
-    whole: Option<&str>,
+    whole: &[&str],
     entry: &str,
 ) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let world = file.items.iter().find_map(|i| match i {
         syn::Item::Struct(s) if s.ident == "World" => Some(s),
         _ => None,
@@ -41,7 +43,7 @@ pub fn named(
     {
         ways.push(of.to_string());
     }
-    ways.extend(whole.map(short).map(str::to_string));
+    ways.extend(whole.iter().map(|c| short(c).to_string()));
     // The class with most of the variables.
     let mut classes: HashMap<&str, usize> = HashMap::new();
     for (class, name) in statics {
@@ -57,7 +59,10 @@ pub fn named(
     } else if lists.is_empty() {
         ways.push("State".to_string());
     }
-    let free = |name: &str| !words.contains(name);
+    // It has the name already if that is what the program calls it.
+    let free = |name: &str| {
+        !words.contains(name) || name == "World" && whole.first().is_some_and(|c| short(c) == name)
+    };
     let of = ways.into_iter().find(|of| free(of) && of.starts_with(char::is_uppercase))?;
     // `battle` for a `Standard1v1Battle`: what it is, without what kind of one.
     let whole = snake(&of);
@@ -100,25 +105,49 @@ pub fn named(
     Some(out.replacen(ABOUT, "", 1))
 }
 
-/// The program with `world` for `world_`, once nothing of ours has that name.
+/// The program with `world` for `world_`, where nothing of ours has that name any more.
 pub fn plain(text: &str) -> Option<String> {
-    let tokens: TokenStream = text.parse().ok()?;
-    let mut words = HashSet::new();
-    names_in(tokens.clone(), &mut words);
-    if words.contains("world") || !words.contains("world_") || text.contains("{world_") {
+    if !text.contains("world_") {
+        return None;
+    }
+    let file = parsed(text)?;
+    // A field or a function of the name is known in other places, too.
+    let known = |words: TokenStream| {
+        let mut found = HashSet::new();
+        names_in(words, &mut found);
+        found.contains("world_")
+    };
+    let inside = |i: &syn::Item| matches!(i, syn::Item::Fn(_) | syn::Item::Impl(_));
+    let mut functions = all_functions(&file);
+    if file.items.iter().filter(|i| !inside(i)).any(|i| known(i.to_token_stream()))
+        || functions.any(|(_, _, sig, _)| sig.ident == "world_")
+    {
         return None;
     }
     let mut out = String::new();
     let mut from = 0;
-    replaced(tokens, &mut |at, word| {
-        if word == "world_" {
-            out.push_str(&text[from..at.start]);
-            out.push_str("world");
-            from = at.end;
+    for (_, _, sig, block) in all_functions(&file) {
+        let of = at(sig).start..at(block).end;
+        let tokens: TokenStream = text[of.clone()].parse().ok()?;
+        let mut words = HashSet::new();
+        names_in(tokens.clone(), &mut words);
+        if of.start < from
+            || !words.contains("world_")
+            || words.contains("world")
+            || text[of.clone()].contains("{world")
+        {
+            continue;
         }
-    });
+        replaced(tokens, &mut |at, word| {
+            if word == "world_" {
+                out.push_str(&text[from..of.start + at.start]);
+                out.push_str("world");
+                from = of.start + at.end;
+            }
+        });
+    }
     out.push_str(&text[from..]);
-    Some(out)
+    (from > 0).then_some(out)
 }
 
 /// The names that locals and functions have.
@@ -158,7 +187,7 @@ impl Locals {
                     self.0.extend(named.map(str::to_string));
                 }
                 TokenTree::Punct(p) => {
-                    *field = p.as_char() == '.';
+                    *field = p.as_char() == '.' && !*field;
                     continue;
                 }
                 _ => {}
@@ -171,7 +200,7 @@ impl Locals {
 /// The program with the name `World` for its own class of that name, which had to have another for as
 /// long as what is shared could need it.
 pub fn returned(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let ours = file.items.iter().find_map(|i| {
         match i {
             syn::Item::Struct(s) => Some(&s.ident),
@@ -200,7 +229,7 @@ pub fn returned(text: &str) -> Option<String> {
 }
 
 fn short(class: &str) -> &str {
-    class.rsplit(['.', '$']).next().unwrap_or(class)
+    class.split('<').next().unwrap_or(class).rsplit(['.', '$']).next().unwrap_or(class)
 }
 
 /// Whether Rust keeps the word for itself; `gen` is one that syn does not know of.
@@ -229,7 +258,7 @@ mod tests {
     #[test]
     fn after_the_class() {
         let statics = [("app.Tickets".to_string(), "count".to_string())];
-        let out = named(TEXT, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(TEXT, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.starts_with("struct Tickets {\ncount: i32,\n}\n\nimpl Tickets {"), "{out}");
         assert!(out.contains("let mut tickets = Tickets { count: 0 };"), "{out}");
         assert!(out.contains("println!(\"{} world\", tickets.next());"), "{out}");
@@ -239,18 +268,18 @@ mod tests {
     fn a_short_name_that_only_fields_have() {
         let text = TEXT.replace("count", "tickets").replace("{} world", "{} tickets");
         let statics = [("app.AllMyTickets".to_string(), "tickets".to_string())];
-        let out = named(&text, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(&text, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.contains("let mut tickets = AllMyTickets { tickets: 0 };"), "{out}");
         assert!(out.contains("println!(\"{} tickets\", tickets.next());"), "{out}");
         let taken = text.replace("fn main() {", "fn main() {\nlet tickets = 1;");
-        let out = named(&taken, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(&taken, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.contains("let mut all_my_tickets = AllMyTickets"), "{out}");
     }
 
     #[test]
     fn after_nothing_in_particular() {
         let statics = [("app.Main".to_string(), "count".to_string())];
-        let out = named(TEXT, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(TEXT, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.contains("let mut state = State { count: 0 };"), "{out}");
     }
 }

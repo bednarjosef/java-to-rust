@@ -724,7 +724,10 @@ impl LookUps<'_> {
         let mut at = 0;
         while at < body.len() {
             let full = |map: &Expr, _: &Expr| self.full(map);
-            let done = or_return(body, at, &full) || self.known(body, at) || self.taken(body, at);
+            let done = or_return(body, at, &full)
+                || self.known(body, at)
+                || self.taken(body, at)
+                || self.taken_out(body, at);
             *self.changed |= done;
             at += 1;
         }
@@ -759,6 +762,50 @@ impl LookUps<'_> {
         let kind = ExprKind::Binary { op: BinOp::Ne, l: Box::new(removed), r: Box::new(null) };
         *c = Expr { id: 0, ty: Type::Bool, line: c.line, kind };
         t.remove(0);
+        true
+    }
+
+    /// `if (map.containsKey(k)) { map.put(other, map.remove(k)); .. }`
+    fn taken_out(&mut self, body: &mut Vec<Stmt>, at: usize) -> bool {
+        let StmtKind::If { c, t, .. } = &body[at].kind else { return false };
+        let Some((found, true)) = asked(c) else { return false };
+        let takes = |e: &Expr| entry("map.remove", e).is_some_and(|x| same(x, found));
+        // Nothing comes before that could tell.
+        let still =
+            |e: &Expr| matches!(e.kind, ExprKind::Local(_) | ExprKind::Str(_)) || same_value(e, found.0);
+        let named = match t.first().map(|s| &s.kind) {
+            Some(StmtKind::Let { name, init: Some(e), .. }) if takes(e) => Some(name.clone()),
+            Some(StmtKind::Expr(Expr { kind: ExprKind::Op(_, args), .. }))
+                if args.iter().position(takes).is_some_and(|i| args[..i].iter().all(still)) =>
+            {
+                None
+            }
+            _ => return false,
+        };
+        let Type::Map(_, held) = &found.0.ty else { return false };
+        if !self.full(found.0) || named.as_ref().is_some_and(|n| assigns(t, n)) {
+            return false;
+        }
+        let (map, held) = (found.0.clone(), (**held).clone());
+        let key = found.1.clone();
+        let line = c.line;
+        let name = named.clone().unwrap_or_else(|| self.new_name());
+        let StmtKind::If { c, t, .. } = &mut body[at].kind else { unreachable!("an if") };
+        let new = |ty: Type, kind: ExprKind| Expr { id: 0, ty, line, kind };
+        let one = new(held.clone(), ExprKind::Local(name.clone()));
+        if named.is_some() {
+            t.remove(0);
+        } else {
+            rewrite_stmt(&mut t[0], &mut |e| {
+                if entry("map.remove", e).is_some_and(|x| same(x, (&map, &key))) {
+                    *e = one.clone();
+                }
+            });
+        }
+        let null = new(Type::Null, ExprKind::Null);
+        *c = new(Type::Bool, ExprKind::Binary { op: BinOp::Ne, l: Box::new(one), r: Box::new(null) });
+        let taken = new(held.clone(), ExprKind::Op("map.remove".into(), vec![anew(&map), anew(&key)]));
+        body.insert(at, Stmt { line, kind: StmtKind::Let { name, ty: held, init: Some(taken) } });
         true
     }
 
@@ -883,12 +930,16 @@ impl LookUps<'_> {
                 return found;
             }
         }
+        (self.new_name(), None)
+    }
+
+    fn new_name(&mut self) -> String {
         let name = std::iter::once("found".to_string())
             .chain((2..).map(|n| format!("found#{n}")))
             .find(|n| !self.names.contains(n))
             .expect("there is one");
         self.names.insert(name.clone());
-        (name, None)
+        name
     }
 }
 

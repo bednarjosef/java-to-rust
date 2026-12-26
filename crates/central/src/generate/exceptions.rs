@@ -44,6 +44,19 @@ pub fn told(p: &Closed) -> BTreeSet<String> {
 impl Gen<'_> {
     // ---- where failures go
 
+    /// What the code here fails as a part of: the method, or the functions of one kind.
+    pub fn failing(&self) -> MethodKey {
+        match self.function.filter(|node| self.f.called.contains(node)) {
+            Some(node) => crate::failures::functions_of(node),
+            None => self.group.clone(),
+        }
+    }
+
+    /// Whether functions of the kind give a `Result`.
+    pub fn function_fails(&self, node: u32) -> bool {
+        self.f.called.contains(&node) && self.failures.fails.contains(&crate::failures::functions_of(node))
+    }
+
     pub fn failure_class(&self, kind: &str) -> String {
         self.p.failures.get(kind).cloned().unwrap_or_else(|| kind.to_string())
     }
@@ -70,7 +83,7 @@ impl Gen<'_> {
                 _ => {}
             }
         }
-        all.extend(self.failures.observed.get(&self.group).into_iter().flatten().cloned());
+        all.extend(self.failures.observed.get(&self.failing()).into_iter().flatten().cloned());
         if function {
             let any = self.failures.observed.get(&crate::failures::functions());
             all.extend(any.into_iter().flatten().cloned());
@@ -82,8 +95,8 @@ impl Gen<'_> {
     pub fn caught_here(&self, kind: &str) -> bool {
         let all = self.catches().1;
         self.p.failures.get(kind).is_none_or(|class| {
-            self.failures.tested.contains(&self.group) && crate::failures::observes(self.p, class, &all)
-                || self.failures.sees(self.p, &self.group, class, &all)
+            self.failures.tested.contains(&self.failing()) && crate::failures::observes(self.p, class, &all)
+                || self.failures.sees(self.p, &self.failing(), class, &all)
         })
     }
 
@@ -95,8 +108,8 @@ impl Gen<'_> {
         let (near, all, function, handler) = self.catches();
         if !crate::failures::observes(self.p, class, &all) {
             Fate::End
-        } else if machine && !self.failures.tested.contains(&self.group) {
-            if self.failures.sees(self.p, &self.group, class, &all) { Fate::Bare } else { Fate::End }
+        } else if machine && !self.failures.tested.contains(&self.failing()) {
+            if self.failures.sees(self.p, &self.failing(), class, &all) { Fate::Bare } else { Fate::End }
         } else if function {
             if crate::failures::observes(self.p, class, &near) { Fate::Value } else { Fate::Carried }
         } else if handler || self.fails_here() {
@@ -127,7 +140,7 @@ impl Gen<'_> {
                 let class = s.class.rsplit('.').next().unwrap_or(&s.class);
                 let what =
                     format!("a failure that is caught ({class}), of an operation that has no form for it");
-                let text = format!("{}: {what}", self.p.place(&s.method.0, s.line));
+                let text = format!("{}: {what}", self.p.place_in(&s.method, s.line));
                 Place { text, what, methods: vec![s.method.clone()], line: s.line }
             })
             .collect();
@@ -212,6 +225,11 @@ impl Gen<'_> {
             .cloned()
     }
 
+    /// The fate of an index into an array.
+    pub fn element_fate(&mut self, index: &Expr) -> Fate {
+        if self.f.within.contains(&index.id) { Fate::End } else { self.index_fate("ArrayIndex", true).0 }
+    }
+
     /// The fate of an index into a list, an array or a text. `like_rust`: what Rust does with one
     /// that is out of bounds is a panic with the index and the length.
     pub fn index_fate(&mut self, kind: &str, like_rust: bool) -> (Fate, String) {
@@ -228,6 +246,19 @@ impl Gen<'_> {
     }
 
     // ---- the errors
+
+    /// The kinds of failures that the value can be: those that get to its `catch`, or all.
+    pub fn failures_in(&self, e: &Expr) -> Vec<String> {
+        if let ExprKind::Local(n) = &e.kind
+            && let Some(mine) = self.caught.get(n)
+        {
+            return mine.clone();
+        }
+        let mut all: BTreeSet<String> =
+            self.p.created.iter().filter(|c| self.is_exception(c)).cloned().collect();
+        all.extend(self.d.errors.keys().chain(&self.kinds).cloned());
+        all.into_iter().collect()
+    }
 
     pub fn kind_variant(&mut self, class: &str) -> String {
         self.kinds.insert(class.to_string());
@@ -358,6 +389,9 @@ impl Gen<'_> {
                     cause = Some(self.own_as(a, false, true).0);
                 }
                 if args.len() == 1 {
+                    if self.d.kinds {
+                        self.show_errors();
+                    }
                     let v = self.val(a, false);
                     message = Some(format!("{}.to_string()", tight(&v.code, v.prec, ATOM)));
                 }
@@ -533,7 +567,8 @@ impl Gen<'_> {
         // The message can use what the fields then take.
         if let Some(m) = message.clone()
             && list.iter().any(|f| {
-                !f.ends_with(".clone()") && !f.contains('(') && m.contains(f.split(": ").last().unwrap_or(f))
+                let code = super::given::unmarked(f.split_once(": ").map_or(f, |x| x.1));
+                super::ops::is_name(code) && super::expr::mentions(&m, code)
             })
         {
             before.push_str(&format!("let message = {};\n", m.trim_start_matches('?')));
@@ -579,7 +614,8 @@ impl Gen<'_> {
             && let ExprKind::Local(of) = &args[0].kind
             && let Some((code, null)) = self.messages.get(of).cloned()
         {
-            return Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed: false };
+            let mode = if self.asked_once.contains(of) { Mode::Own } else { Mode::Place };
+            return Val { code, prec: ATOM, mode, ty, null, boxed: false };
         }
         let v = self.val(&args[0], name == "exc.add_suppressed");
         let v = self.solid(v, name == "exc.add_suppressed");
@@ -598,7 +634,10 @@ impl Gen<'_> {
                 let more = self.own_as(&args[1], false, true).0;
                 self.own_val(format!("{base}.suppressed_mut().push({more})"), ATOM, ty)
             }
-            "exc.message" if !self.d.kinds => Val { ty, ..v },
+            "exc.message" if !self.d.kinds => {
+                let once = matches!(&args[0].kind, ExprKind::Local(of) if self.asked_once.contains(of));
+                Val { ty, mode: if once { Mode::Own } else { v.mode }, ..v }
+            }
             "exc.message" => Val {
                 mode: Mode::Ref,
                 null: self.bare_messages(),
@@ -636,6 +675,22 @@ impl Gen<'_> {
         let v = self.val(e, false);
         let v = self.solid(v, false);
         let Shape::Class(c) = self.f.shape(v.ty).clone() else {
+            let library = match self.f.shape(v.ty) {
+                Shape::Str => Some("String"),
+                Shape::Prim(Type::Bool) => Some("Boolean"),
+                Shape::Prim(Type::Char) => Some("Character"),
+                Shape::Prim(Type::I8) => Some("Byte"),
+                Shape::Prim(Type::I16) => Some("Short"),
+                Shape::Prim(Type::I32) => Some("Integer"),
+                Shape::Prim(Type::I64) => Some("Long"),
+                Shape::Prim(Type::F32) => Some("Float"),
+                Shape::Prim(Type::F64) => Some("Double"),
+                _ => None,
+            };
+            if let Some(name) = library.filter(|_| crate::simplify::pure(e)) {
+                let name = if full { format!("java.lang.{name}") } else { name.to_string() };
+                return self.own_val(super::text::literal(&name), ATOM, ty);
+            }
             let code = self.error("the class of a value that is no object of the program's");
             return self.own_val(code, ATOM, ty);
         };
@@ -694,7 +749,8 @@ impl Gen<'_> {
         if !some.is_empty() && told(&some) == told(&classes) {
             classes = some;
         }
-        let mut out = "/// What can go wrong.\n#[derive(Clone, Debug)]\nenum Error {\n".to_string();
+        let compared = if self.kinds_compared { ", PartialEq" } else { "" };
+        let mut out = format!("/// What can go wrong.\n#[derive(Clone, Debug{compared})]\nenum Error {{\n");
         // The kinds, each with the pattern for its message, and with what that gives.
         let mut kinds: Vec<(String, String, Raised)> = Vec::new();
         for k in &classes {

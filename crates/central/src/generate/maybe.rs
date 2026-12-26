@@ -1,0 +1,443 @@
+//! What is made of a value that may be missing, or of nothing where a condition does not hold, said
+//! in one go: `name.map(|n| n.len())` for `if let Some(n) = name { Some(n.len()) } else { None }`,
+//! `seen.then(|| sum / count)` for `if seen { Some(sum / count) } else { None }`.
+
+use super::edits::{At, Edits, at};
+use super::shorter::{is_empty, only};
+use super::syntax::{bare, is_name, parsed};
+use syn::visit::{self, Visit};
+use syn::{Expr, Pat, Stmt};
+
+/// How long one line of such code is at most: what is longer has a better place in a block.
+const LINE: usize = 70;
+
+/// The program with less words for it.
+pub fn maybe(text: &str) -> Option<String> {
+    let file = parsed(text)?;
+    let mut found = Found::default();
+    found.visit_file(&file);
+    let mut edits = Edits::new(text);
+    let mut changed = false;
+    // The inner ones first: they are in what is made within the outer ones.
+    found.all.sort_by_cached_key(|(e, _)| at(*e).len());
+    for (e, after) in found.all {
+        let new = match e {
+            Expr::If(i) => chosen(i, &edits, after),
+            Expr::MethodCall(c) => owned(c, &edits),
+            Expr::Binary(b) => turned(b, &edits),
+            Expr::Unary(u) => straight(u, &edits, after),
+            _ => None,
+        };
+        if let Some(new) = new {
+            edits.instead(at(e), new);
+            changed = true;
+        }
+    }
+    for (guard, end) in found.tests {
+        if let Some(new) = both(guard, end, &edits) {
+            edits.instead(at(guard).start..at(end).end, new);
+            changed = true;
+        }
+    }
+    changed.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// `!seen && first.is_some()` for `!(seen || first.is_none())`: what is said without the brackets, if
+/// that takes fewer negations. `beside` tells that it is one side of something.
+fn straight(u: &syn::ExprUnary, edits: &Edits, beside: bool) -> Option<String> {
+    let (syn::UnOp::Not(_), Expr::Paren(inner)) = (&u.op, &*u.expr) else { return None };
+    let e = bare(&inner.expr);
+    let (new, either) = match e {
+        Expr::Macro(_) | Expr::Call(_) | Expr::MethodCall(_) | Expr::Path(_) | Expr::Field(_) => {
+            (format!("!{}", edits.rendered(&at(e))), false)
+        }
+        Expr::Binary(_) => opposite(e, edits)?,
+        _ => return None,
+    };
+    let nots = |text: &str| {
+        let bare =
+            text.replace("is_none()", "!").replace("!=", "!").replace("matches!", "").replace("!(", "!!");
+        bare.matches('!').count()
+    };
+    let old = format!("!({})", edits.rendered(&at(e)));
+    let is_test = matches!(e, Expr::Binary(b) if !matches!(b.op, syn::BinOp::Or(_) | syn::BinOp::And(_)));
+    let shorter = matches!(e, Expr::Binary(_)) && !is_test;
+    if new.starts_with("!(") || shorter && nots(&new) >= nots(&old) {
+        return None;
+    }
+    Some(if beside && either { format!("({new})") } else { new })
+}
+
+/// `seen || n > 1` for `if seen { return true; } n > 1`, at the end of a function that answers a
+/// question.
+fn both(guard: &syn::ExprIf, end: &Expr, edits: &Edits) -> Option<String> {
+    let [Stmt::Expr(Expr::Return(r), _)] = &guard.then_branch.stmts[..] else { return None };
+    let Some(Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(answer), .. })) = r.expr.as_deref() else {
+        return None;
+    };
+    let whole = matches!(
+        end,
+        Expr::MethodCall(_)
+            | Expr::Call(_)
+            | Expr::Binary(_)
+            | Expr::Path(_)
+            | Expr::Field(_)
+            | Expr::Unary(_)
+            | Expr::Macro(_)
+    );
+    if guard.else_branch.is_some() || has_let(&guard.cond) || !whole {
+        return None;
+    }
+    let either = |e: &Expr| matches!(e, Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)));
+    let said = edits.rendered(&at(end));
+    let new = match answer.value {
+        true => format!("{} || {said}", edits.rendered(&at(&guard.cond))),
+        false => {
+            let said = if either(end) { format!("({said})") } else { said };
+            let (test, one) = opposite(&guard.cond, edits)?;
+            if one { format!("({test}) && {said}") } else { format!("{test} && {said}") }
+        }
+    };
+    (new.len() <= LINE + LINE / 3 && !new.contains('\n')).then_some(new)
+}
+
+/// The opposite of a condition, and whether it is one or the other.
+pub fn opposite(e: &Expr, edits: &Edits) -> Option<(String, bool)> {
+    let of = |e: &Expr| edits.rendered(&at(e));
+    match e {
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => {
+            let said = bare(&u.expr);
+            Some((of(said), matches!(said, Expr::Binary(b) if matches!(b.op, syn::BinOp::Or(_)))))
+        }
+        Expr::Binary(b) => match b.op {
+            syn::BinOp::Eq(_) => Some((format!("{} != {}", of(&b.left), of(&b.right)), false)),
+            syn::BinOp::Ne(_) => Some((format!("{} == {}", of(&b.left), of(&b.right)), false)),
+            syn::BinOp::Lt(_) if is_whole(&b.right) => {
+                Some((format!("{} >= {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Le(_) if is_whole(&b.right) => {
+                Some((format!("{} > {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Gt(_) if is_whole(&b.right) => {
+                Some((format!("{} <= {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Ge(_) if is_whole(&b.right) => {
+                Some((format!("{} < {}", of(&b.left), of(&b.right)), false))
+            }
+            // Of a number that is none, both can be wrong; for all others there is a shorter word.
+            syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_) => {
+                let whole = |e: &Expr| matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_)));
+                if !whole(&b.left) && !whole(&b.right) {
+                    return Some((format!("!({})", of(e)), false));
+                }
+                let op = match b.op {
+                    syn::BinOp::Lt(_) => ">=",
+                    syn::BinOp::Le(_) => ">",
+                    syn::BinOp::Gt(_) => "<=",
+                    _ => "<",
+                };
+                Some((format!("{} {op} {}", of(&b.left), of(&b.right)), false))
+            }
+            syn::BinOp::Or(_) => {
+                let both = [opposite(&b.left, edits)?, opposite(&b.right, edits)?];
+                let [l, r] = both.map(|(said, either)| if either { format!("({said})") } else { said });
+                Some((format!("{l} && {r}"), false))
+            }
+            syn::BinOp::And(_) if !has_let(e) => {
+                let (l, r) = (opposite(&b.left, edits)?, opposite(&b.right, edits)?);
+                Some((format!("{} || {}", l.0, r.0), true))
+            }
+            _ => None,
+        },
+        Expr::MethodCall(c) if c.args.is_empty() && (c.method == "is_some" || c.method == "is_none") => {
+            let other = if c.method == "is_some" { "is_none" } else { "is_some" };
+            Some((format!("{}.{other}()", of(&c.receiver)), false))
+        }
+        e if alone(e) => Some((format!("!{}", of(e)), false)),
+        _ => None,
+    }
+}
+
+/// Whether it is a whole number, so that what it is compared with is one as well.
+fn is_whole(e: &Expr) -> bool {
+    matches!(e, Expr::Lit(l) if matches!(l.lit, syn::Lit::Int(_)))
+}
+
+/// What `Some` holds.
+fn there(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Call(c) if is_name(&c.func, "Some") && c.args.len() == 1 => c.args.first(),
+        _ => None,
+    }
+}
+
+/// A choice in one go. `after` tells that something is asked of it right away.
+fn chosen(i: &syn::ExprIf, edits: &Edits, after: bool) -> Option<String> {
+    let (_, other) = i.else_branch.as_ref()?;
+    let Expr::Block(other) = &**other else { return None };
+    let (then, other) = (only(&i.then_branch)?, only(&other.block)?);
+    // What leaves the function cannot be in a closure.
+    if leaves(then) || after {
+        return None;
+    }
+    let none = is_name(other, "None");
+    let Expr::Let(l) = &*i.cond else {
+        let some = there(then).filter(|_| none && !has_let(&i.cond))?;
+        let value = edits.rendered(&at(some));
+        let new = format!("{}.then(|| {value})", asked(&i.cond, edits));
+        return (value.len() <= LINE).then_some(new);
+    };
+    let Pat::TupleStruct(p) = &*l.pat else { return None };
+    let part = p.elems.first().filter(|_| p.path.is_ident("Some") && p.elems.len() == 1)?;
+    if !matches!(part, Pat::Ident(n) if n.by_ref.is_none() && n.mutability.is_none() && n.subpat.is_none())
+        && !matches!(part, Pat::Tuple(_))
+    {
+        return None;
+    }
+    let of = asked(&l.expr, edits);
+    let part = edits.text(&at(part));
+    let whole = edits.rendered(&at(then));
+    if whole.len() > LINE || whole.contains('\n') {
+        return None;
+    }
+    Some(match there(then) {
+        Some(some) if none => format!("{of}.map(|{part}| {})", edits.rendered(&at(some))),
+        _ if none => format!("{of}.and_then(|{part}| {whole})"),
+        Some(_) => return None,
+        None if is_empty(other) => format!("{of}.map(|{part}| {whole}).unwrap_or_default()"),
+        None if plain(other) => format!("{of}.map_or({}, |{part}| {whole})", edits.text(&at(other))),
+        None => return None,
+    })
+}
+
+/// `x.as_deref().map(|v| v.to_vec())` of what a call has just made: that is there to be had.
+fn owned(c: &syn::ExprMethodCall, edits: &Edits) -> Option<String> {
+    let [Expr::Closure(f)] = &c.args.iter().collect::<Vec<_>>()[..] else { return None };
+    let (Expr::MethodCall(own), [Pat::Ident(name)]) = (&*f.body, &f.inputs.iter().collect::<Vec<_>>()[..])
+    else {
+        return None;
+    };
+    let copies = ["to_vec", "to_string", "clone", "to_owned"].iter().any(|n| own.method == n);
+    if c.method != "map" || !copies || !is_name(&own.receiver, &name.ident.to_string()) {
+        return None;
+    }
+    let Expr::MethodCall(lent) = &*c.receiver else { return None };
+    let made = matches!(&*lent.receiver, Expr::Call(_))
+        || matches!(&*lent.receiver, Expr::MethodCall(m)
+            if !["get", "as_ref", "as_mut", "first", "last", "iter"].iter().any(|n| m.method == n));
+    ((lent.method == "as_deref" || lent.method == "as_ref") && made)
+        .then(|| edits.rendered(&at(&lent.receiver)))
+}
+
+/// `name == "x"` for `"x" == name`.
+fn turned(b: &syn::ExprBinary, edits: &Edits) -> Option<String> {
+    let word = |e: &Expr| matches!(there(e).unwrap_or(e), Expr::Lit(l) if matches!(l.lit, syn::Lit::Str(_)));
+    let op = match b.op {
+        syn::BinOp::Eq(_) => "==",
+        syn::BinOp::Ne(_) => "!=",
+        _ => return None,
+    };
+    (word(&b.left) && !word(&b.right) && (alone(&b.right) || matches!(&*b.right, Expr::Try(_))))
+        .then(|| format!("{} {op} {}", edits.rendered(&at(&b.right)), edits.text(&at(&b.left))))
+}
+
+/// The value as one that something can be asked of. One that is lent whole is lent inside.
+fn asked(e: &Expr, edits: &Edits) -> String {
+    match e {
+        Expr::Reference(r) if alone(&r.expr) => {
+            let lent = if r.mutability.is_some() { "as_mut" } else { "as_ref" };
+            format!("{}.{lent}()", edits.rendered(&at(&r.expr)))
+        }
+        e if alone(e) => edits.rendered(&at(e)),
+        e => format!("({})", edits.rendered(&at(e))),
+    }
+}
+
+fn alone(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Path(_)
+            | Expr::Field(_)
+            | Expr::MethodCall(_)
+            | Expr::Call(_)
+            | Expr::Index(_)
+            | Expr::Paren(_)
+            | Expr::Macro(_)
+            | Expr::Lit(_)
+    )
+}
+
+/// Whether the value costs nothing to have where it is not wanted.
+fn plain(e: &Expr) -> bool {
+    match e {
+        Expr::Lit(_) => true,
+        Expr::Path(p) => p.path.get_ident().is_some_and(|n| n.to_string().chars().all(|c| !c.is_lowercase())),
+        Expr::Unary(u) => matches!(&*u.expr, Expr::Lit(_)),
+        _ => false,
+    }
+}
+
+fn has_let(e: &Expr) -> bool {
+    match e {
+        Expr::Let(_) => true,
+        Expr::Binary(b) => has_let(&b.left) || has_let(&b.right),
+        Expr::Paren(p) => has_let(&p.expr),
+        _ => false,
+    }
+}
+
+/// Whether the expression can leave the function, or changes something in a way that has its place in
+/// a statement.
+fn leaves(e: &Expr) -> bool {
+    struct Leaves(bool);
+    impl<'a> Visit<'a> for Leaves {
+        fn visit_expr(&mut self, e: &'a Expr) {
+            self.0 |= match e {
+                Expr::Try(_) | Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) | Expr::Assign(_) => true,
+                Expr::Macro(m) => m.mac.path.is_ident("matches"),
+                _ => false,
+            };
+            visit::visit_expr(self, e);
+        }
+    }
+    let mut all = Leaves(false);
+    all.visit_expr(e);
+    all.0
+}
+
+#[derive(Default)]
+struct Found<'a> {
+    /// The places, and whether something is asked of one right away.
+    all: Vec<(&'a Expr, bool)>,
+    /// The last test of a function that answers a question, and what is its answer else.
+    tests: Vec<(&'a syn::ExprIf, &'a Expr)>,
+    before: Option<At>,
+    /// Whether the next negation is one side of `&&` or `||`.
+    beside: bool,
+}
+
+impl<'a> Found<'a> {
+    /// One side of an operation, which `joins` two conditions or needs its sides whole.
+    fn side(&mut self, e: &'a Expr, joins: bool) {
+        match e {
+            Expr::Unary(_) if !joins => visit::visit_expr(self, e),
+            Expr::Unary(_) => {
+                self.beside = true;
+                self.visit_expr(e);
+            }
+            e => self.visit_expr(e),
+        }
+    }
+
+    fn function(&mut self, sig: &syn::Signature, b: &'a syn::Block) {
+        let asks = matches!(&sig.output, syn::ReturnType::Type(_, ty)
+            if matches!(&**ty, syn::Type::Path(p) if p.path.is_ident("bool")));
+        if let [.., Stmt::Expr(Expr::If(guard), _), Stmt::Expr(end, None)] = &b.stmts[..]
+            && asks
+        {
+            self.tests.push((guard, end));
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Found<'a> {
+    fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
+        self.function(&f.sig, &f.block);
+        visit::visit_item_fn(self, f);
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) {
+        self.function(&f.sig, &f.block);
+        visit::visit_impl_item_fn(self, f);
+    }
+
+    fn visit_expr(&mut self, e: &'a Expr) {
+        match e {
+            Expr::If(i) => {
+                self.all.push((e, self.before.take() == Some(at(e))));
+                self.visit_expr(&i.cond);
+                self.visit_block(&i.then_branch);
+                // One that comes after `else` has no place of its own.
+                if let Some((_, e)) = &i.else_branch {
+                    match &**e {
+                        Expr::If(_) => visit::visit_expr(self, e),
+                        e => self.visit_expr(e),
+                    }
+                }
+            }
+            Expr::MethodCall(c) => {
+                self.all.push((e, false));
+                self.before = Some(at(&c.receiver));
+                visit::visit_expr(self, e);
+            }
+            Expr::Binary(b) => {
+                self.all.push((e, false));
+                let joins = matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_));
+                for side in [&b.left, &b.right] {
+                    self.side(side, joins);
+                }
+            }
+            Expr::Cast(c) => self.side(&c.expr, false),
+            Expr::Unary(_) => {
+                let beside = std::mem::take(&mut self.beside);
+                self.all.push((e, beside));
+                visit::visit_expr(self, e);
+            }
+            _ => visit::visit_expr(self, e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(value: &str) -> Option<String> {
+        let new = maybe(&format!("fn f() {{\nlet x = {value};\n}}\n"))?;
+        Some(new.strip_prefix("fn f() {\nlet x = ")?.strip_suffix(";\n}\n")?.to_string())
+    }
+
+    #[test]
+    fn what_may_be_missing_is_said_in_one_go() {
+        for (long, short) in [
+            ("if let Some(n) = name { Some(n.len()) } else { None }", "name.map(|n| n.len())"),
+            (
+                "if let Some(n) = &name { n.find('a') } else { None }",
+                "name.as_ref().and_then(|n| n.find('a'))",
+            ),
+            (
+                "if let Some(n) = &self.name { n.len() } else { 0 }",
+                "self.name.as_ref().map_or(0, |n| n.len())",
+            ),
+            ("Some(\"a\") == t.get(1)", "t.get(1) == Some(\"a\")"),
+            ("!(!a && b.is_none())", "a || b.is_some()"),
+            ("c && !(!a || n < 0)", "c && a && n >= 0"),
+            ("!(n == 3)", "n != 3"),
+            ("!(matches!(a, 1 | 2))", "!matches!(a, 1 | 2)"),
+            ("if a && b { Some(c / 2) } else { None }", "(a && b).then(|| c / 2)"),
+            (
+                "if let Some(v) = t.list(1).as_deref() { v.to_vec() } else { Vec::new() }",
+                "t.list(1).as_deref().map(|v| v.to_vec()).unwrap_or_default()",
+            ),
+            ("t.list(1).as_deref().map(|v| v.to_vec()).unwrap_or_default()", "t.list(1).unwrap_or_default()"),
+        ] {
+            assert_eq!(of(long).as_deref(), Some(short));
+        }
+    }
+
+    #[test]
+    fn a_question_has_one_answer() {
+        let of = |body: &str| maybe(&format!("fn f() -> bool {{\n{body}\n}}\n"));
+        let is = |body: &str| Some(format!("fn f() -> bool {{\n{body}\n}}\n"));
+        assert_eq!(of("if seen {\nreturn true;\n}\nn > 1"), is("seen || n > 1"));
+        assert_eq!(of("if n == 0 {\nreturn false;\n}\na || b"), is("n != 0 && (a || b)"));
+        assert_eq!(of("if let Some(n) = x {\nreturn true;\n}\nn > 1"), None);
+    }
+
+    #[test]
+    fn what_leaves_the_function_stays() {
+        assert_eq!(of("if let Some(n) = name { Some(read(n)?) } else { None }"), None);
+        assert_eq!(of("if a { Some(read(n)?) } else { None }"), None);
+        assert_eq!(of("if a { 1 } else if let Some(n) = name { n } else { 0 }"), None);
+    }
+}

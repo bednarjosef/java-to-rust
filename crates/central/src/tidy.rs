@@ -515,7 +515,25 @@ impl Steps<'_> {
         let mut read = Vec::new();
         // SAFETY: `whole` is part of `s`, which nothing else looks at.
         let Search::Found(at) = self.search(unsafe { &mut *whole }, statement, &mut read) else {
-            return Default::default();
+            // Nothing else in the statement can tell when a local gets its next value.
+            let returns = matches!(s.kind, StmtKind::Return(_));
+            let alone = statement || returns || matches!(s.kind, StmtKind::Let { .. });
+            if self.tries || !alone {
+                return Default::default();
+            }
+            // SAFETY: as above; the search is over.
+            let whole = unsafe { &mut *whole };
+            let times = |name: &str| {
+                let mut n = 0;
+                let mut count =
+                    |e: &Expr| n += usize::from(matches!(&e.kind, ExprKind::Local(x) if x == name));
+                walk_expr(whole, &mut count, &mut |_| {});
+                n
+            };
+            let Some(name) = counted(whole).filter(|n| times(n) == 1) else { return Default::default() };
+            let step = take_step(whole, &name).expect("it was found");
+            let after = if returns { StmtKind::Block(Vec::new()) } else { StmtKind::Expr(step) };
+            return (Vec::new(), vec![Stmt { line, kind: after }]);
         };
         // SAFETY: as above; the search is over.
         let found = unsafe { &mut *at };
@@ -545,6 +563,16 @@ impl Steps<'_> {
             && !again
             && sets.is_none()
             && self.quiet(rest, local)
+        {
+            return (Vec::new(), vec![step]);
+        }
+        // `if (a[i++] != b) return false;`: whoever comes past it sees the step.
+        if let StmtKind::If { t, e, .. } = &s.kind
+            && let Some(Stmt { kind: StmtKind::Return(_) | StmtKind::Throw(_), .. }) = t.last()
+            && let (ExprKind::Local(name), true) = (&target.kind, e.is_empty())
+            && !again
+            && !self.tries
+            && !shows(t, name)
         {
             return (Vec::new(), vec![step]);
         }
@@ -723,6 +751,15 @@ impl Steps<'_> {
         while let Some((at, swap)) = (0..body.len()).find_map(|i| Some((i, swapped(&body[i..])?))) {
             body.splice(at..at + 3, [swap]);
         }
+        let mut at = 0;
+        while at + 1 < body.len() {
+            let (before, after) = body.split_at_mut(at + 1);
+            if starts_with(&mut before[at], &after[0]) {
+                body.remove(at + 1);
+            } else {
+                at += 1;
+            }
+        }
         let n = body.len();
         let says = |s: &Stmt| match &s.kind {
             StmtKind::Return(Some(Expr { kind: ExprKind::Bool(b), .. })) => Some(*b),
@@ -749,6 +786,122 @@ impl Steps<'_> {
         body.push(Stmt { line, kind: StmtKind::Return(Some(answer)) });
         Self::together(body);
     }
+}
+
+/// The local that the first `i++` changes of those that run whenever the expression does.
+fn counted(e: &Expr) -> Option<String> {
+    if let ExprKind::Update { target, value, post: true, .. } = &e.kind {
+        return match &target.kind {
+            ExprKind::Local(name) if target.ty.is_prim() && crate::infer::pure(value) => Some(name.clone()),
+            _ => None,
+        };
+    }
+    let mut found = None;
+    let mut look = |e: &Expr| {
+        if found.is_none() {
+            found = counted(e);
+        }
+    };
+    match &e.kind {
+        ExprKind::Logic { l: first, .. }
+        | ExprKind::Cond { c: first, .. }
+        | ExprKind::Match { subject: first, .. } => look(first),
+        ExprKind::Lambda { .. } => {}
+        _ => children(e, &mut look, &mut |_| {}),
+    }
+    found
+}
+
+/// Leaves the value of the local in place of its step, and gives the step.
+fn take_step(e: &mut Expr, name: &str) -> Option<Expr> {
+    if let ExprKind::Update { target, .. } = &e.kind
+        && matches!(&target.kind, ExprKind::Local(n) if n == name)
+    {
+        let value = Expr { line: e.line, ..(**target).clone() };
+        return Some(Expr { id: 0, ..std::mem::replace(e, value) });
+    }
+    let mut step = None;
+    children_mut(
+        e,
+        &mut |e| {
+            if step.is_none() {
+                step = take_step(e, name);
+            }
+        },
+        &mut |_| {},
+    );
+    step
+}
+
+/// Makes a new text with what the next statement puts into it: `sb = new StringBuilder();
+/// sb.append("Hello ").append(name);`, as long as that is short.
+fn starts_with(made: &mut Stmt, next: &Stmt) -> bool {
+    let (of, init) = match &mut made.kind {
+        StmtKind::Let { name, init: Some(init), .. } => (ExprKind::Local(name.clone()), init),
+        StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) if matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This)) => {
+            (target.kind.clone(), &mut **value)
+        }
+        _ => return false,
+    };
+    let Expr { kind: ExprKind::Op(op, args), line, .. } = init else { return false };
+    let StmtKind::Expr(next) = &next.kind else { return false };
+    let mut parts: Vec<Expr> = match (op.as_str(), &args[..]) {
+        ("sb.new", _) => Vec::new(),
+        ("sb.from", [Expr { kind: ExprKind::Concat(parts), .. }]) => parts.clone(),
+        ("sb.from", [text]) if matches!(text.kind, ExprKind::Str(_)) => vec![text.clone()],
+        _ => return false,
+    };
+    let first = parts.len();
+    let mut at = next;
+    while let ExprKind::Op(op, args) = &at.kind
+        && op == "sb.push"
+        && let [to, part] = &args[..]
+    {
+        parts.insert(first, part.clone());
+        at = to;
+    }
+    let long: usize = parts.iter().map(|q| if let ExprKind::Str(s) = &q.kind { s.len() } else { 0 }).sum();
+    let mut plain = parts.len() > first && parts.len() <= 6 && long <= 50;
+    plain &= match (&at.kind, &of) {
+        (ExprKind::Local(n), ExprKind::Local(name)) => n == name,
+        (ExprKind::Field { obj, name: n, .. }, ExprKind::Field { name, .. }) => {
+            n == name && matches!(obj.kind, ExprKind::This)
+        }
+        _ => false,
+    };
+    for part in &parts {
+        plain &= !matches!(part.ty, Type::Array(_) | Type::Any | Type::Builder);
+        walk_expr(
+            part,
+            &mut |e| {
+                plain &= match (&e.kind, &of) {
+                    (ExprKind::Local(n), ExprKind::Local(name)) => n != name,
+                    (ExprKind::This, ExprKind::Field { .. }) => false,
+                    _ => true,
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    if !plain {
+        return false;
+    }
+    let line = *line;
+    let text = match &parts[..] {
+        [Expr { kind: ExprKind::Str(_), .. }] => parts.remove(0),
+        _ => Expr { id: 0, ty: Type::Str, line, kind: ExprKind::Concat(parts) },
+    };
+    (*op, *args) = ("sb.from".into(), vec![text]);
+    true
+}
+
+/// Whether the statements read the local, or can jump to what does.
+fn shows(body: &[Stmt], name: &str) -> bool {
+    let (mut read, mut jumps) = (false, false);
+    walk(body, &mut |e| read |= matches!(&e.kind, ExprKind::Local(n) if n == name), &mut |s| {
+        jumps |= matches!(s.kind, StmtKind::Break(_) | StmtKind::Continue(_));
+    });
+    read || jumps
 }
 
 fn same_place(a: &ExprKind, b: &ExprKind) -> bool {
@@ -794,16 +947,25 @@ fn swapped(body: &[Stmt]) -> Option<Stmt> {
 
 /// `x = c ? a[i++] : b[j++]` as an `if` with an assignment, and so a place for the step, in each branch.
 fn in_branches(s: &Stmt) -> Option<(Expr, Vec<Stmt>, Vec<Stmt>)> {
-    let StmtKind::Expr(Expr { ty, kind: ExprKind::Assign { target, value }, line, .. }) = &s.kind else {
-        return None;
-    };
-    let ExprKind::Cond { c, t, e } = &value.kind else { return None };
     let steps = |e: &Expr| {
         let mut n = 0;
         walk_expr(e, &mut |e| n += usize::from(matches!(e.kind, ExprKind::Update { .. })), &mut |_| {});
         n
     };
-    if steps(t) + steps(e) == 0 || steps(c) > 0 || !steady(c) || t.ty != value.ty || e.ty != value.ty {
+    let fits = |side: &Expr, whole: &Expr| side.ty == whole.ty || matches!(side.kind, ExprKind::Null);
+    if let StmtKind::Return(Some(value)) = &s.kind {
+        let ExprKind::Cond { c, t, e } = &value.kind else { return None };
+        if steps(t) + steps(e) == 0 || !fits(t, value) || !fits(e, value) {
+            return None;
+        }
+        let give = |e: &Expr| vec![Stmt { line: s.line, kind: StmtKind::Return(Some(e.clone())) }];
+        return Some(((**c).clone(), give(t), give(e)));
+    }
+    let StmtKind::Expr(Expr { ty, kind: ExprKind::Assign { target, value }, line, .. }) = &s.kind else {
+        return None;
+    };
+    let ExprKind::Cond { c, t, e } = &value.kind else { return None };
+    if steps(t) + steps(e) == 0 || steps(c) > 0 || !steady(c) || !fits(t, value) || !fits(e, value) {
         return None;
     }
     // What says where the value goes is read later now: nothing on the way may change it.

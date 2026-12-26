@@ -4,9 +4,7 @@ use std::ops::Range;
 
 pub type At = Range<usize>;
 
-pub fn at(node: &impl syn::spanned::Spanned) -> At {
-    node.span().byte_range()
-}
+pub use super::ends::at;
 
 struct Edit {
     at: At,
@@ -33,10 +31,20 @@ impl<'a> Edits<'a> {
         self.put(part, text);
     }
 
+    /// Makes the changes of the other as well.
+    pub fn append(&mut self, other: Edits<'a>) {
+        self.list.extend(other.list);
+    }
+
     /// Leaves out a statement, and its line.
     pub fn without(&mut self, part: At) {
         let line = usize::from(self.text[part.end..].starts_with('\n'));
         self.instead(part.start..part.end + line, "");
+    }
+
+    /// The part of the text as it was.
+    pub fn text(&self, part: &At) -> &'a str {
+        &self.text[part.clone()]
     }
 
     /// The part of the text with the changes in it.
@@ -60,9 +68,5 @@ impl<'a> Edits<'a> {
         }
         out.push_str(&self.text[from..part.end]);
         out
-    }
-
-    pub fn text(&self, part: &At) -> &'a str {
-        &self.text[part.clone()]
     }
 }

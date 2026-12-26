@@ -2,8 +2,10 @@
 
 use super::body::{Ret, Tail};
 use super::expr::*;
+use super::unchanged::Held;
 use super::*;
 use crate::construct::{self, Part};
+use crate::made;
 
 /// Where a function is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,9 +94,18 @@ fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(St
 /// How many lines a class's part of a dispatch can have without a mark of its own.
 const SHORT_ARM: usize = 4;
 
+/// More kinds than a pattern lists where what they have in common is asked for by its name.
+const MANY_KINDS: usize = 5;
+
+/// How many statements the short arms of a function have at most together.
+const MUCH: usize = 40;
+
+/// A field of what the program shares: its name, its type and its first value.
+type Shared = (String, String, String);
+
 impl Gen<'_> {
     pub fn put(&mut self, section: Section, key: &MethodKey, text: String) {
-        let class = self.p.classes.get(&key.0).map_or(0, |c| c.order());
+        let class = self.p.moved.get(key).or_else(|| self.p.classes.get(&key.0)).map_or(0, |c| c.order());
         let line = self.p.methods.get(key).map_or(u32::MAX, |m| m.line);
         let text = if self.p.methods.contains_key(key) {
             let name = text.split_once("fn ").map_or("", |(_, t)| t.split(['(', '<']).next().unwrap_or(""));
@@ -179,6 +190,10 @@ impl Gen<'_> {
             }
             Wanted::Hash(i) => {
                 let name = self.names[&i].clone();
+                if let Some(text) = self.hash_of_compared(i) {
+                    self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\n{text}}}\n}}\n"));
+                    return;
+                }
                 self.want(Wanted::HashCode(i));
                 self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nstate.write_i32(self.hash_code());\n}}\n}}\n"));
             }
@@ -313,6 +328,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.given_up = None;
         self.pre.clear();
         self.top = false;
         self.pair = false;
@@ -328,10 +344,13 @@ impl Gen<'_> {
     /// Finds which locals the method reads and how often it assigns each.
     fn count_uses(&mut self, key: &MethodKey) {
         self.reads.clear();
+        self.called.clear();
         self.assignments.clear();
         let Some(m) = self.p.methods.get(key) else { return };
         let mut targets = HashSet::new();
-        let (reads, assignments) = (&mut self.reads, &mut self.assignments);
+        self.untold.clear();
+        let (reads, called, assignments, untold) =
+            (&mut self.reads, &mut self.called, &mut self.assignments, &mut self.untold);
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| match &e.kind {
@@ -345,6 +364,13 @@ impl Gen<'_> {
                 }
                 ExprKind::Local(n) if !targets.contains(&e.id) => {
                     reads.insert(n.clone());
+                }
+                ExprKind::Op(_, args) => {
+                    let new = args.first().filter(|a| matches!(a.kind, ExprKind::NewArray(_)));
+                    untold.extend(new.map(|a| a.id));
+                }
+                ExprKind::Call { recv: None, method, .. } => {
+                    called.insert(snake(method.split('/').next().unwrap_or(method)));
                 }
                 _ => {}
             },
@@ -444,15 +470,23 @@ impl Gen<'_> {
         } else if lends {
             self.ret = Ret::Lent(ret);
             self.loan_ty(ret, self.f.null(ret), self.d.mutable_returns.contains(&self.group))
+        } else if self.f.orders.contains(key) {
+            self.ret = Ret::Ordering;
+            "Ordering".to_string()
         } else {
             self.ret = Ret::Value(ret);
-            self.ty(ret)
+            if *self.f.shape(ret) == Shape::Stream {
+                let elem = self.f.arg(ret, 0);
+                format!("impl Iterator<Item = {}>", self.ty(elem))
+            } else {
+                self.ty(ret)
+            }
         };
         self.result_of(ty)
     }
 
     fn result_of(&mut self, ty: String) -> String {
-        if self.failures.fails.contains(&self.group) {
+        if self.failures.fails.contains(&self.failing()) {
             self.helpers.insert("Error");
             format!(" -> Result<{ty}, {}>", self.error_type())
         } else if ty == "()" {
@@ -484,9 +518,9 @@ impl Gen<'_> {
         lets.collect::<String>() + &code
     }
 
-    fn body_code(&mut self, body: &[Stmt]) -> String {
+    pub fn body_code(&mut self, body: &[Stmt]) -> String {
         if matches!(self.ret, Ret::Nothing)
-            && self.failures.fails.contains(&self.group)
+            && self.failures.fails.contains(&self.failing())
             && !super::body::diverges(body)
         {
             let code = self.block(body, &Tail::None);
@@ -585,6 +619,12 @@ impl Gen<'_> {
         self.ret = Ret::Nothing;
         let body = self.p.methods[key].body.clone().unwrap_or_default();
         let mut plan = construct::plan(&body);
+        let is_place = |e: &Expr| matches!(&e.kind, ExprKind::Op(name, _) if name == made::PLACE);
+        let mut placed = false;
+        walk(&body, &mut |e| placed |= is_place(e), &mut |_| {});
+        if placed && made::crowded(self.p, &self.plan.touches, &class, &body) {
+            self.error("an object that others know before it is there");
+        }
         let even = plan.even();
         let mut code = String::new();
         let mut entries: Vec<(String, String)> = Vec::new();
@@ -601,8 +641,13 @@ impl Gen<'_> {
                     reads_field(x, name) || *named && self.plan.touches.ordered(self.p, e, x)
                 }
                 Part::Code(s) => {
-                    construct::uses_field(s, name)
-                        || !matches!(e.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_))
+                    // A new container that is empty is the same one wherever it is made.
+                    let same = match &e.kind {
+                        ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+                        ExprKind::Op(name, args) => args.is_empty() && name.ends_with(".new"),
+                        _ => false,
+                    };
+                    construct::uses_field(s, name) || !same
                 }
             });
         }
@@ -665,12 +710,14 @@ impl Gen<'_> {
                             };
                             // The field that it goes into has a type.
                             let typed = Repair::Typed(self.method.clone(), format!("this.{name}"));
-                            let (mark, kind) =
-                                if kind.is_empty() || kind.contains("dyn") || self.d.has(&typed) {
-                                    (String::new(), kind)
-                                } else {
-                                    (self.mark(typed), String::new())
-                                };
+                            let (mark, kind) = if kind.is_empty()
+                                || ["dyn ", "fn("].iter().any(|k| kind.contains(k))
+                                || self.d.has(&typed)
+                            {
+                                (String::new(), kind)
+                            } else {
+                                (self.mark(typed), String::new())
+                            };
                             if value != local || changed || place {
                                 let word = if changed || place { "mut " } else { "" };
                                 code.push_str(&format!("{mark}let {word}{local}{kind} = {value};\n"));
@@ -766,7 +813,9 @@ impl Gen<'_> {
             }
             let (push, id) = self.add_to_pool(&ty_name, &made);
             code.push_str(&push);
-            made = id;
+            // Its place has a name already, but where that went into the one field that has it.
+            let named = self.locals.get(made::THIS).map(|this| this.rust.clone());
+            made = named.filter(|this| code.contains(&format!("let {this} = "))).unwrap_or(id);
         }
         self.ret = Ret::Nothing;
         let result = self.result_of(result_ty);
@@ -780,7 +829,10 @@ impl Gen<'_> {
             let rest = self.block(plan.rest, &Tail::None);
             self.ret = Ret::Nothing;
             let word = if self.this_changed && !pooled { "mut " } else { "" };
-            code.push_str(&format!("let {word}this = {value};\n{rest}"));
+            if value != "this" {
+                code.push_str(&format!("let {word}this = {value};\n"));
+            }
+            code.push_str(&rest);
             value = "this".into();
         }
         if fails {
@@ -1068,11 +1120,21 @@ impl Gen<'_> {
         let ret = self.ret.clone();
         let mut arms: Vec<(String, String)> = Vec::new();
         let mut bound: Vec<String> = Vec::new();
-        // What a variant holds is there only where the object is matched.
-        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+        let size = |body: &[Stmt]| {
             let mut size = 0;
             walk(body, &mut |_| {}, &mut |_| size += 1);
-            call && (size > SHORT && !g.reads_kind(body) || g.called_alone(key))
+            size
+        };
+        // Where there are many kinds, the function only says which does what.
+        let short = |(owner, _): &(String, Vec<String>)| {
+            let m = &self.p.methods[&(owner.clone(), method.to_string())];
+            Some(size(m.body.as_deref().unwrap_or_default())).filter(|n| *n <= SHORT)
+        };
+        let much = owners.iter().filter_map(short).sum::<usize>() > MUCH;
+        let most = if much { SHORT_ARM } else { SHORT };
+        // What a variant holds is there only where the object is matched.
+        let alone = |g: &Self, key: &MethodKey, body: &[Stmt]| {
+            call && (size(body) > most && !g.reads_kind(body) || g.called_alone(key))
         };
         let here: Vec<(MethodKey, &[Stmt])> = owners
             .iter()
@@ -1081,10 +1143,20 @@ impl Gen<'_> {
             .filter(|(key, body)| !alone(self, key, body))
             .collect();
         let loan = self.mark_for(&here);
+        // What most kinds do alike asks for a field by its name: a pattern would list them all.
+        let most_kinds = owners
+            .iter()
+            .filter(|(_, classes)| {
+                all && call && loan != "&mut " && family.form == Form::Enum && classes.len() > MANY_KINDS
+            })
+            .max_by_key(|(_, classes)| classes.len())
+            .map(|(owner, _)| owner);
+        let mut others = None;
         for (owner, classes) in owners {
             let key = (owner.clone(), method.to_string());
             let m = &self.p.methods[&key];
             let body = m.body.clone().unwrap_or_default();
+            let of_most = most_kinds == Some(owner) && self.reads_kind(&body);
             let mut pattern = self.pattern_of(classes);
             if alone(self, &key, &body) {
                 self.want(Wanted::Method(key.clone()));
@@ -1108,9 +1180,11 @@ impl Gen<'_> {
             for n in names {
                 self.names_used.insert(n.clone());
             }
-            let fields = self.bind_fields(owner, loan);
+            let fields = if of_most { Vec::new() } else { self.bind_fields(owner, loan) };
             let mut code = self.body_text(&body);
-            if family.form == Form::Enum || !fields.is_empty() {
+            if of_most {
+                pattern = "_".into();
+            } else if family.form == Form::Enum || !fields.is_empty() {
                 let parts = self.fields_bound(&fields, &code);
                 let more: Vec<String> = lent(&parts).into_iter().filter(|f| !bound.contains(f)).collect();
                 bound.extend(more);
@@ -1128,21 +1202,20 @@ impl Gen<'_> {
             } else {
                 code = format!("{{\n{code}}}");
             }
-            arms.push((pattern, code));
+            if of_most {
+                others = Some((pattern, code));
+            } else {
+                arms.push((pattern, code));
+            }
         }
-        if !all && matches!(method, "equals/1" | "hashCode/0") {
-            // Every object has the method.
-            self.error(format!(
-                "{} of a class that leaves it to Object, among others that have their own",
-                method.split('/').next().unwrap_or(method)
-            ));
-        }
-        if !all {
-            // Every object has these, also one whose class leaves them as they are.
-            if ["equals/1", "hashCode/0"].contains(&method) {
-                self.error(format!(
-                    "{method} of a class that leaves it to Object, next to one that does not"
-                ));
+        if !all && method == "hashCode/0" {
+            // Any number does for an object that is equal to itself only.
+            let number = if family.storage == Storage::Pooled { "self.0 as i32," } else { "0," };
+            arms.push(("_".into(), number.into()));
+        } else if !all {
+            if method == "equals/1" {
+                // Every object has it.
+                self.error("equals of a class that leaves it to Object, among others that have their own");
             }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
@@ -1163,6 +1236,7 @@ impl Gen<'_> {
                 _ => shared.push((p, c)),
             }
         }
+        shared.extend(others);
         if let [(p, code)] = &shared[..]
             && !p.replace("{ .. }", "").contains('{')
         {
@@ -1176,7 +1250,7 @@ impl Gen<'_> {
         }
         self.this = this;
         let subject = self.kind_of_this(i, loan, &bound);
-        let nothing = matches!(self.ret, Ret::Nothing) && !self.failures.fails.contains(&self.group);
+        let nothing = matches!(self.ret, Ret::Nothing) && !self.failures.fails.contains(&self.failing());
         super::matches::matched(&subject, shared, nothing)
     }
 
@@ -1187,7 +1261,7 @@ impl Gen<'_> {
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
-            return "f.write_str(self.name())".into();
+            return format!("f.write_str(self.{}())", self.constant_named(i));
         };
         let key = (first.clone(), method.to_string());
         self.start(&key);
@@ -1206,7 +1280,18 @@ impl Gen<'_> {
             vec![if copy { format!("{star}{other}") } else { other.to_string() }]
         };
         let text = self.arms(i, method, &owners, all, &names, false);
-        text.trim_end().trim_end_matches(',').to_string()
+        let text = text.trim_end().trim_end_matches(',').to_string();
+        if self.by_count(&key.0, &self.group) && !text.contains("match self") {
+            // The trait lends the object, and what it calls here may keep it: one just like it does.
+            self.d.copied.insert(self.plan.families[i].name.clone());
+            if let Ok(tokens) = text.parse() {
+                let mut edits = super::edits::Edits::new(&text);
+                super::syntax::renamed(tokens, "self", "this", &mut edits);
+                let text = edits.rendered(&(0..text.len()));
+                return format!("let this = Rc::new(self.clone());\n{text}");
+            }
+        }
+        text
     }
 
     /// The function that reads a field which only some of an enum's classes have, or which each of
@@ -1399,18 +1484,14 @@ impl Gen<'_> {
 
     /// Whether the program has a catch that takes what a class fails with while it starts.
     fn catches_errors(&self) -> bool {
-        const TAKES: [&str; 5] = [
-            "java.lang.Throwable",
-            "java.lang.Error",
-            "java.lang.LinkageError",
-            "java.lang.ExceptionInInitializerError",
-            "java.lang.NoClassDefFoundError",
-        ];
         let mut found = false;
         for m in self.p.methods.values() {
             walk(m.body.as_deref().unwrap_or_default(), &mut |_| {}, &mut |s| {
                 if let StmtKind::Try { catches, .. } = &s.kind {
-                    found |= catches.iter().flat_map(|c| &c.classes).any(|c| TAKES.contains(&c.as_str()));
+                    found |= catches
+                        .iter()
+                        .flat_map(|c| &c.classes)
+                        .any(|c| crate::enums::STARTING.contains(&c.as_str()));
                 }
             });
         }
@@ -1495,9 +1576,28 @@ impl Gen<'_> {
 
     // ---- the program
 
+    /// Whether a value of the type has numbers in it that Rust has no `Eq` for.
     fn fractions_in(&self, t: Ty) -> bool {
-        let n = self.f.node(t);
-        matches!(n.shape, Shape::Prim(Type::F32 | Type::F64)) || n.args.iter().any(|a| self.fractions_in(*a))
+        fn within(g: &Gen<'_>, t: Ty, seen: &mut HashSet<String>) -> bool {
+            let n = g.f.node(t);
+            if let Shape::Class(c) = &n.shape {
+                let family = g.family(c);
+                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                // One that has an equality of its own has all of it.
+                return !g.is_exception(c)
+                    && !family.members.is_empty()
+                    && family.storage == Storage::Value
+                    && seen.insert(family.name.clone())
+                    && (records() || g.compares_all(family))
+                    && family.members.iter().any(|m| {
+                        let mut fields = g.p.classes[m].fields.iter();
+                        fields.any(|f| within(g, g.f.fields[&(m.clone(), f.name.clone())], seen))
+                    });
+            }
+            matches!(n.shape, Shape::Prim(Type::F32 | Type::F64))
+                || n.args.iter().any(|a| within(g, *a, seen))
+        }
+        within(self, t, &mut HashSet::new())
     }
 
     /// Whether a failure of the program holds an object of the family.
@@ -1591,7 +1691,10 @@ impl Gen<'_> {
                     .iter()
                     .map(|c| format!("{name}::{} => {},\n", camel(c), super::text::literal(c)))
                     .collect();
-                own.push_str(&format!("fn name(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"));
+                let named = self.constant_named(i);
+                own.push_str(&format!(
+                    "fn {named}(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"
+                ));
             }
             own.push_str(&self.section(Section::Type(i)));
             if !own.is_empty() {
@@ -1600,8 +1703,12 @@ impl Gen<'_> {
         } else {
             // Objects that change, or are told apart by where they are, are never copied: without
             // `Clone`, rustc makes sure of it.
-            let mut derives =
-                if family.storage == Storage::Value || family.copy { vec!["Clone"] } else { Vec::new() };
+            let counts = family.classes.iter().any(|c| {
+                let mut fields = self.p.classes[c].fields.iter();
+                fields.any(|x| self.f.takes_turns(self.f.fields[&(c.clone(), x.name.clone())]))
+            });
+            let copied = family.storage == Storage::Value && !(counts && family.shared) || family.copy;
+            let mut derives = if copied { vec!["Clone"] } else { Vec::new() };
             if family.copy {
                 derives.push("Copy");
             }
@@ -1616,7 +1723,13 @@ impl Gen<'_> {
                         .iter()
                         .any(|f| self.fractions_in(self.f.fields[&(m.clone(), f.name.clone())]))
                 });
-                if floats && !derived.contains("Hash") {
+                let functions = family.members.iter().any(|m| {
+                    let mut fields = self.p.classes[m].fields.iter();
+                    fields.any(|f| *self.f.shape(self.f.fields[&(m.clone(), f.name.clone())]) == Shape::Fn)
+                });
+                if functions && derived.contains("PartialEq") {
+                    by_hand.push_str(&self.enum_equality(&name, &family.members, false));
+                } else if floats && !derived.contains("Hash") {
                     derives.push("PartialEq");
                 } else if floats && family.form == Form::Struct {
                     // Every number is equal to itself, and 0.0 is not -0.0.
@@ -1792,17 +1905,23 @@ impl Gen<'_> {
         for m in members {
             let head = format!("{name}::{}", self.variant(m));
             let (mut a, mut b, mut tests, mut hashed) = (Vec::new(), Vec::new(), Vec::new(), String::new());
+            let mut fields = Vec::new();
             for c in lineage(self.p, m) {
-                for f in self.p.classes[&c].fields.clone() {
-                    let t = self.f.fields[&(c.clone(), f.name.clone())];
-                    let rust = snake(&f.name);
-                    let float = matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64));
-                    let bits = if float && !self.f.null(t) { ".to_bits()" } else { "" };
-                    a.push(format!("{rust}: a{}", a.len()));
-                    b.push(format!("{rust}: b{}", b.len()));
-                    tests.push(format!("a{0}{bits} == b{0}{bits}", tests.len()));
-                    hashed.push_str(&format!("a{}{bits}.hash(state);\n", a.len() - 1));
-                }
+                fields.extend(self.p.classes[&c].fields.iter().map(|f| (c.clone(), f.name.clone())));
+            }
+            for (i, (c, f)) in fields.iter().enumerate() {
+                let t = self.f.fields[&(c.clone(), f.clone())];
+                let rust = snake(f);
+                let n = if fields.len() > 1 { i.to_string() } else { String::new() };
+                let float = matches!(self.f.shape(t), Shape::Prim(Type::F32 | Type::F64));
+                let bits = if float && !self.f.null(t) { ".to_bits()" } else { "" };
+                a.push(format!("{rust}: a{n}"));
+                b.push(format!("{rust}: b{n}"));
+                tests.push(match self.f.shape(t) {
+                    Shape::Fn => format!("Rc::ptr_eq(a{n}, b{n})"),
+                    _ => format!("a{n}{bits} == b{n}{bits}"),
+                });
+                hashed.push_str(&format!("a{n}{bits}.hash(state);\n"));
             }
             let (left, right) = (self.braced(m, &head, &a), self.braced(m, &head, &b));
             let tests = if tests.is_empty() { "true".to_string() } else { tests.join(" && ") };
@@ -1851,7 +1970,7 @@ impl Gen<'_> {
     }
 
     /// The statics that the program changes, or that are not plain constants: `(name, type, value)`.
-    fn statics(&mut self) -> (String, Vec<(String, String, String)>, String) {
+    fn statics(&mut self) -> (String, Vec<Shared>, String) {
         let mut constants = String::new();
         let mut fields = Vec::new();
         let mut after = String::new();
@@ -1901,6 +2020,36 @@ impl Gen<'_> {
             }
             let null = self.f.null(ty);
             let shown = self.ty(ty);
+            let name = match self.held_static(&s.class, &s.name) {
+                None => self.shared_place(&s.class, &s.name),
+                Some(_) => name,
+            };
+            if let Some(held) = self.held_static(&s.class, &s.name) {
+                let init = s.init.as_ref().expect("it has a value");
+                self.top = true;
+                let code = self.own(init, ty);
+                self.top = false;
+                let pre = std::mem::take(&mut self.pre);
+                if self.d.world.get(&method).is_some_and(|l| *l > 0)
+                    || touched
+                    || code.contains('?')
+                    || pre.contains('?')
+                {
+                    self.d.changed |= self.d.worked_out.insert(key);
+                    continue;
+                }
+                let name = shout(&name);
+                constants.push_str(&match held {
+                    Held::Written => format!("static {name}: {shown} = {code};\n"),
+                    Held::WorkedOut if pre.is_empty() => {
+                        format!("static {name}: LazyLock<{shown}> = LazyLock::new(|| {code});\n")
+                    }
+                    Held::WorkedOut => {
+                        format!("static {name}: LazyLock<{shown}> = LazyLock::new(|| {{\n{pre}{code}\n}});\n")
+                    }
+                });
+                continue;
+            }
             let empty = self.empty_place(ty, null);
             let Some(init) = &s.init else {
                 fields.push((name, shown, empty));
@@ -1924,9 +2073,38 @@ impl Gen<'_> {
         (constants, fields, after)
     }
 
+    /// The structs of the parts of what the program shares, by their names, and its fields with one for
+    /// each part.
+    fn in_parts(&self, fields: Vec<Shared>) -> (BTreeMap<String, String>, Vec<Shared>) {
+        let mut parts: BTreeMap<String, String> = BTreeMap::new();
+        let mut out: Vec<Shared> = Vec::new();
+        for (name, ty, value) in fields {
+            let Some((part, own)) = name.split_once('.') else {
+                out.push((name, ty, value));
+                continue;
+            };
+            let of = &self.share_types[part];
+            let i = out.iter().position(|(n, ..)| n == part).unwrap_or_else(|| {
+                out.push((part.to_string(), of.clone(), format!("{of} {{\n")));
+                out.len() - 1
+            });
+            out[i].2.push_str(&format!("{own}: {value},\n"));
+            let fields = parts.entry(of.clone()).or_insert_with(|| format!("struct {of} {{\n"));
+            fields.push_str(&format!("{own}: {ty},\n"));
+        }
+        parts.values_mut().for_each(|part| part.push_str("}\n\n"));
+        for (_, ty, value) in out.iter_mut().filter(|(_, ty, _)| parts.contains_key(ty)) {
+            debug_assert!(value.starts_with(&**ty));
+            value.push('}');
+        }
+        (parts, out)
+    }
+
     pub fn assemble(&mut self) -> String {
         let (constants, statics, after) = self.statics();
+        let (parts, statics) = self.in_parts(statics);
         let mut order: Vec<usize> = (0..self.plan.families.len()).collect();
+        order.retain(|i| self.names.get(i).is_none_or(|n| !parts.contains_key(n)));
         order.sort_by_key(|i| {
             let f = &self.plan.families[*i];
             f.members.iter().chain([&f.name]).map(|m| self.p.classes[m].order()).min()
@@ -1979,6 +2157,7 @@ impl Gen<'_> {
                 code.push_str(&format!("{name}: {ty},\n"));
             }
             code.push_str("}\n\n");
+            parts.values().for_each(|part| code.push_str(part));
         }
         for ty in
             self.pools.keys().filter(|t| !self.names.values().any(|n| n == *t)).cloned().collect::<Vec<_>>()
@@ -2028,7 +2207,16 @@ impl Gen<'_> {
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
+        if code.contains("thread::scope") {
+            // Several threads can have it at once.
+            code = super::ops::replace_word(&code, "Rc", "Arc");
+        }
+        if code.contains(ATOMIC_ORDER) && mentions(&code.replace(ATOMIC_ORDER, ""), "Ordering") {
+            // The one of comparisons goes by that name.
+            code = code.replace(ATOMIC_ORDER, &format!("atomic::{ATOMIC_ORDER}"));
+        }
         let uses = self.uses(&code);
+        let code = super::hidden::by_whole_names(code, &crate::support::names(&self.helpers));
         format!("{uses}{code}")
     }
 
@@ -2061,8 +2249,10 @@ impl Gen<'_> {
         if mentions(code, "ControlFlow") {
             out.push_str("use std::ops::ControlFlow;\n");
         }
-        if mentions(code, "Ordering") || mentions(code, "Reverse") {
-            let v: Vec<&str> = ["Ordering", "Reverse"].into_iter().filter(|w| mentions(code, w)).collect();
+        let compared = code.replace(ATOMIC_ORDER, "");
+        if mentions(&compared, "Ordering") || mentions(code, "Reverse") {
+            let v: Vec<&str> =
+                ["Ordering", "Reverse"].into_iter().filter(|w| mentions(&compared, w)).collect();
             out.push_str(&format!("use std::cmp::{};\n", list(&v)));
         }
         if mentions(code, "Infallible") {
@@ -2084,10 +2274,14 @@ impl Gen<'_> {
             (false, true) => out.push_str("use std::fmt::Write;\n"),
             _ => {}
         }
+        if code.contains(".write_all(") {
+            let bare = !write && !mentions(code, "Write");
+            out.push_str(if bare { "use std::io::Write;\n" } else { "use std::io::Write as _;\n" });
+        }
         if code.contains("H: Hasher") {
             out.push_str("use std::hash::{Hash, Hasher};\n");
         }
-        if code.contains("Bound::") {
+        if code.contains("Bound::Excluded") || code.contains("Bound::Included") {
             out.push_str("use std::ops::Bound;\n");
         }
         if mentions(code, "panic_any") {
@@ -2098,6 +2292,22 @@ impl Gen<'_> {
         }
         if mentions(code, "Rc") {
             out.push_str("use std::rc::Rc;\n");
+        }
+        let own = code.contains(&format!("atomic::{ATOMIC_ORDER}"));
+        let order = code.contains(ATOMIC_ORDER).then_some(if own { "self" } else { "Ordering" });
+        let atomics = ["AtomicBool", "AtomicI32", "AtomicI64"].into_iter().filter(|c| mentions(code, c));
+        let mut atomics: Vec<&str> = atomics.chain(order).collect();
+        atomics.sort_by_key(|n| *n != "self");
+        if !atomics.is_empty() {
+            out.push_str(&format!("use std::sync::atomic::{};\n", list(&atomics)));
+        }
+        let shared: Vec<&str> =
+            ["Arc", "LazyLock", "Mutex"].into_iter().filter(|w| mentions(code, w)).collect();
+        if !shared.is_empty() {
+            out.push_str(&format!("use std::sync::{};\n", list(&shared)));
+        }
+        if code.contains("thread::scope") {
+            out.push_str("use std::thread;\n");
         }
         if code.contains("fs::") {
             out.push_str("use std::fs;\n");
@@ -2121,14 +2331,14 @@ impl Gen<'_> {
         if self.f.uses_library("Pattern") && !patterns.is_empty() {
             out = format!("use regex::{};\n{out}", list(&patterns));
         }
-        if mentions(code, "LazyLock") {
-            out.push_str("use std::sync::LazyLock;\n");
-        }
         if code.contains("Lines<") {
             out.push_str("use std::str::Lines;\n");
         }
-        let paths: Vec<&str> = ["Path", "PathBuf"].into_iter().filter(|w| mentions(code, w)).collect();
-        if self.f.uses_library("Path") && !paths.is_empty() {
+        let paths: Vec<&str> = ["MAIN_SEPARATOR_STR", "Path", "PathBuf"]
+            .into_iter()
+            .filter(|w| mentions(code, w) && (self.f.uses_library("Path") || w.starts_with("MAIN")))
+            .collect();
+        if !paths.is_empty() {
             out.push_str(&format!("use std::path::{};\n", list(&paths)));
         }
         if self.f.uses_library("Json") && mentions(code, "Value") {
@@ -2153,6 +2363,9 @@ impl Gen<'_> {
         out
     }
 }
+
+/// In which order threads see what happens to a number that they share: in one.
+pub const ATOMIC_ORDER: &str = "Ordering::SeqCst";
 
 /// The code without the mark in front of it.
 pub fn bare(code: &str) -> &str {

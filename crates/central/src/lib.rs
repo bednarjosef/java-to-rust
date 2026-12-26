@@ -16,66 +16,137 @@
 mod afresh;
 mod again;
 mod ahead;
+mod aliases;
+mod alone;
+mod always;
 mod among;
+mod any_kind;
 mod apart;
 mod asked;
 mod begun;
+mod bodies;
 mod bounds;
+mod bridges;
+mod builders;
 mod built;
+mod cached;
+mod characters;
+mod chosen;
+mod collections;
+mod collectors;
+mod common;
 mod constants;
 mod construct;
+mod copies;
 mod counts;
 mod dissolve;
+mod drained;
+mod early;
 mod elements;
 mod endings;
+mod ends;
 mod entries;
+mod enums;
+mod erased;
 mod even;
 mod facts;
 mod failures;
+mod files;
 mod fill;
+mod flags;
+mod formats;
+mod functional;
+mod gathered;
 mod generate;
 mod given;
 mod grown;
+mod guards;
 mod handed;
+mod heads;
+mod held;
 mod infer;
 pub mod ir;
+mod iterators;
 pub mod java;
+mod joined;
+mod keepers;
 mod keyed;
 mod kinds;
 mod laid;
+mod later;
+mod latest;
 mod layout;
 pub mod left;
+mod lent;
+mod letters;
+mod locks;
+mod loose;
+mod made;
+mod markers;
 mod matchers;
+mod merged;
 mod missing;
+mod nexts;
 mod nobody;
+mod one_kind;
 mod only;
 mod opened;
 mod oracle;
 mod other;
+mod outset;
 mod parts;
 mod passed;
 mod patterns;
+mod phantom;
+mod pieces;
 mod plan;
+mod pointers;
 mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod said;
+mod same;
+mod selfsame;
+mod sentinels;
+mod settings;
 mod settled;
+mod shadowed;
+mod shifted;
+mod shortcuts;
 mod simplify;
+mod sorters;
 mod specialize;
 mod spread;
 mod still;
 mod stores;
+mod subjects;
 mod sunk;
 mod support;
+mod tested;
+mod texts;
 mod there;
+mod threads;
+mod thrown;
 mod tidy;
+mod titles;
+mod tokens;
 mod touches;
 mod trim;
+mod turned;
 mod twice;
+mod unchanged;
 mod unions;
+mod unrelated;
+mod views;
 mod walks;
+mod whole;
+mod why;
+mod widened;
+mod wrappers;
+mod young;
 
+use crate::plan::Repair;
 use hashbrown::HashSet;
 use left::Place;
 use oracle::{Answer, Ask};
@@ -91,6 +162,8 @@ pub struct Options {
     pub explain: bool,
     /// Do not ask rustc: the output may not compile.
     pub unchecked: bool,
+    /// Keep all of a large program in one file.
+    pub one_file: bool,
     /// Refuse a program that has something without a counterpart, instead of leaving a `todo!`.
     pub strict: bool,
 }
@@ -153,11 +226,41 @@ pub struct Output {
     pub main: String,
     /// The helpers that the program uses, if any.
     pub support: Option<String>,
+    /// The other files with code, by their names without the `.rs`.
+    pub modules: Vec<(String, String)>,
     /// The files that are part of the program, by their paths in the project.
     pub files: Vec<(String, String)>,
     pub overflow_checks: bool,
     /// What it leaves open, in the order of the source.
     pub open: Vec<left::Open>,
+    /// Constants whose names also say which class they were of, and their names without that.
+    pub longer: Vec<(String, String)>,
+}
+
+/// How rustfmt has the code.
+const STYLE: [&str; 4] =
+    ["--edition", "2024", "--config", "use_small_heuristics=Max,use_field_init_shorthand=true"];
+
+/// The code without the empty lines between constants, or names for types, of one line each.
+fn tightened(text: &str) -> String {
+    let short = |line: &str| {
+        let line = line.strip_prefix("pub ").unwrap_or(line);
+        ["const ", "type "].into_iter().find(|w| line.starts_with(w)).filter(|_| line.ends_with(';'))
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in lines.iter().enumerate() {
+        let between = line.is_empty()
+            && i > 0
+            && lines
+                .get(i + 1)
+                .is_some_and(|next| short(next).is_some() && short(next) == short(lines[i - 1]));
+        if !between {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Those of the resources that the text of a program includes.
@@ -186,6 +289,38 @@ pub fn can_write(directory: &Path) -> bool {
 const MARK: &str = "the program this was written from";
 
 impl Output {
+    /// All of the code, whichever file it is in.
+    pub fn code(&self) -> impl Iterator<Item = &str> {
+        let modules = self.modules.iter().map(|(_, text)| &**text);
+        std::iter::once(&*self.main).chain(modules).chain(self.support.as_deref())
+    }
+
+    /// The program in several files, if it is large.
+    fn apart(mut self, explain: bool) -> Output {
+        let directory = std::env::temp_dir().join(format!("central-files-{}", std::process::id()));
+        let externs = kinds::externs(&self.main);
+        if let Ok(externs) = externs
+            && write_files(&directory, &self.files).is_ok()
+            && let Some(apart) = files::apart(
+                &directory,
+                &self.main,
+                self.support.as_deref(),
+                &externs,
+                &self.longer,
+                &|what| {
+                    if explain {
+                        eprintln!("{what}");
+                    }
+                },
+            )
+        {
+            (self.main, self.support, self.modules) = (apart.main, apart.support, apart.files);
+        }
+        let _ = std::fs::remove_dir_all(directory);
+        passed_step("the files");
+        self
+    }
+
     pub fn write(&self, directory: &Path) -> Result<(), String> {
         let src = directory.join("src");
         let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
@@ -194,14 +329,19 @@ impl Output {
             return Err(format!("{} has a Cargo project that was not made here", directory.display()));
         }
         std::fs::create_dir_all(&src).map_err(fail)?;
+        // The files of the program as it was written before.
+        files::remove(&src, &src.join("main.rs"));
+        std::fs::create_dir_all(&src).map_err(fail)?;
         std::fs::write(src.join("main.rs"), &self.main).map_err(fail)?;
+        for (name, text) in &self.modules {
+            files::write(&src, name, text).map_err(fail)?;
+        }
         write_files(directory, &self.files).map_err(fail)?;
         let support = src.join("support.rs");
-        match &self.support {
-            Some(text) => std::fs::write(support, text).map_err(fail)?,
-            None if support.exists() => std::fs::remove_file(support).map_err(fail)?,
-            None => {}
+        if let Some(text) = &self.support {
+            std::fs::write(support, text).map_err(fail)?;
         }
+        let code: Vec<&str> = self.code().collect();
         let checks = self.overflow_checks;
         let text = format!(
             "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
@@ -209,7 +349,7 @@ impl Output {
              [profile.dev]\noverflow-checks = {checks}\n\n\
              [profile.release]\noverflow-checks = {checks}\nlto = true\ncodegen-units = 1\n\n[workspace]\n",
             self.name,
-            dependencies(&self.main),
+            dependencies(&code.concat()),
             if checks { "stop the program" } else { "wrap around" },
         );
         std::fs::write(manifest, text).map_err(fail)
@@ -241,10 +381,29 @@ const MANY: usize = 400;
 /// When the translation started, where each step is to say when it was done.
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
-/// Says, to someone who wants the explanations, how long everything up to here has taken.
+/// Says, to someone who wants the explanations, how long everything up to here has taken, and how
+/// much of all processors' time.
 pub(crate) fn passed_step(step: &str) {
     if let Some(start) = CLOCK.get() {
-        eprintln!("{:7.2} s: {step}", start.elapsed().as_secs_f64());
+        let work = worked().map_or(String::new(), |s| format!(" [{s:.1}]"));
+        eprintln!("{:7.2} s: {step}{work}", start.elapsed().as_secs_f64());
+    }
+}
+
+/// The seconds that processors have worked for this process and those that it started, where the
+/// system says so.
+fn worked() -> Option<f64> {
+    let said = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the name, which can have spaces in it: the times are from the 14th on.
+    let times = said.rsplit_once(')')?.1.split_whitespace().skip(11).take(4);
+    let ticks: Vec<f64> = times.filter_map(|t| t.parse().ok()).collect();
+    Some(ticks.iter().sum::<f64>() / 100.0)
+}
+
+/// Says something else to them.
+pub(crate) fn explained(what: &str) {
+    if CLOCK.get().is_some() {
+        eprintln!("{what}");
     }
 }
 
@@ -262,12 +421,39 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     for (i, c) in program.classes.iter_mut().enumerate() {
         c.place = i as u32;
     }
+    left::begin();
+    shadowed::improve(&mut program);
+    flags::improve(&mut program);
+    held::improve(&mut program);
+    heads::improve(&mut program);
+    collectors::improve(&mut program);
+    phantom::improve(&mut program);
+    erased::improve(&mut program);
+    any_kind::improve(&mut program);
+    characters::improve(&mut program);
     ranges::count(&mut program);
+    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
+    // With functions for the objects that are no more than that, if all of the program works out so. In
+    // a large one something is left open either way, and starting again takes as long as all of it.
+    let large = program.classes.iter().map(|c| c.methods.len()).sum::<usize>() > MANY;
+    if let Some(program) = functional::opened(&program) {
+        match left::guarded(|| made(program, options, options.strict || !large)) {
+            Err(refusal) if options.explain => eprintln!("no functions for objects:\n{refusal}"),
+            Err(_) => {}
+            done => return done.map(apart),
+        }
+    }
+    made(program, options, options.strict).map(apart)
+}
+
+/// The program in Rust, all of it or, unless it is to be `whole`, with markers for what is refused.
+fn made(mut program: ir::Program, options: &Options, whole: bool) -> Result<Output, Refusal> {
     specialize::open(&mut program);
+    enums::improve(&mut program);
     passed_step("read");
     let mut closed = specialize::close(&program)?;
     passed_step("closed");
-    if options.strict {
+    if whole {
         return written(&program, closed, options);
     }
     // What is refused becomes a marker, and all is worked out again without it.
@@ -360,6 +546,32 @@ fn parted(p: &specialize::Closed, explain: bool) -> Option<specialize::Closed> {
     out
 }
 
+/// The program as it was before other ways to keep its objects were tried.
+struct First {
+    program: specialize::Closed,
+    /// What has turned out not to be needed since: it is taken away when someone asks for the program,
+    /// which few do.
+    less: Vec<Less>,
+}
+
+type Less = Box<dyn Fn(&mut specialize::Closed)>;
+
+impl First {
+    fn get(&mut self) -> &specialize::Closed {
+        for less in std::mem::take(&mut self.less) {
+            less(&mut self.program);
+        }
+        &self.program
+    }
+
+    fn without(&mut self, less: impl Fn(&specialize::Closed) -> Option<specialize::Closed> + 'static) {
+        self.less.push(Box::new(move |p| *p = less(p).unwrap_or_else(|| p.clone())));
+    }
+}
+
+/// A repair of all that is of one kind, and where such values are.
+type OfKind = (fn(u32) -> Repair, Vec<infer::Spot>);
+
 /// The program in the first way to keep its objects that Rust accepts.
 fn accepted(
     program: &ir::Program,
@@ -372,13 +584,19 @@ fn accepted(
     if large && let Some(with) = only::flat(&first, |p, class| only::holders(p, class) > 1) {
         first = with;
         if options.explain {
-            eprintln!("only one: {}", first.lone.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
+            let mut held: Vec<_> = first.held.iter().map(|(c, n)| (*n, c.as_str())).collect();
+            held.sort_by(|a, b| b.cmp(a));
+            let held: Vec<String> = held.iter().map(|(n, c)| format!("{c} ({n})")).collect();
+            eprintln!("only one: {}", held.join(", "));
         }
         passed_step("what there is one of");
     }
     let mut closed = first.clone();
+    let mut first = First { program: first, less: Vec::new() };
     let mut known = HashSet::new();
     let mut followed = false;
+    // What is known of kinds of values, which have other numbers each time.
+    let mut of_kinds: Vec<OfKind> = Vec::new();
     loop {
         let mut facts = infer::infer(&closed);
         // What has a new name may be what a method finds by itself then.
@@ -397,7 +615,19 @@ fn accepted(
         }
         facts.set_sizes();
         facts.fixed = layout::fixed(&closed, &facts);
+        facts.pointers = pointers::find(&closed, &facts);
+        facts.called = failures::called(&closed, &facts);
+        facts.within = failures::within(&closed);
+        facts.orders = generate::orderly(&closed);
         passed_step("facts");
+        for (repair, spots) in of_kinds.drain(..) {
+            known.extend(spots.iter().find_map(|s| facts.kind_at(s)).map(repair));
+        }
+        facts.stacks = ends::stacks(&closed, &facts);
+        let asked = ends::asked(&closed, &facts);
+        let written = asked.as_ref().unwrap_or(&closed);
+        let told = left::told(written);
+        let written = told.as_ref().unwrap_or(written);
         let mut next = None;
         let known_names = OnceCell::new();
         tries.go_on();
@@ -407,24 +637,53 @@ fn accepted(
                     let known = known_names.get_or_init(|| tries.known(&closed, &facts));
                     return if tries.follow(known, &mut next, methods) { Answer::Later } else { Answer::No };
                 }
+                Ask::Arrays(node) => {
+                    let tied: Vec<_> = facts.tied(node).cloned().collect();
+                    if tied.is_empty() {
+                        return Answer::No;
+                    }
+                    first.program.tied.extend(tied.iter().cloned());
+                    // Several things can be asked for at once.
+                    let mut with = next.take().unwrap_or_else(|| closed.clone());
+                    with.tied.extend(tied);
+                    Some(with)
+                }
                 Ask::Whole => return if next.is_some() { Answer::Yes } else { Answer::No },
-                Ask::Pool(family, methods) => tries.instead(&first, &closed, &facts, family, methods),
+                Ask::Pool(family, methods) => tries.instead(first.get(), &closed, &facts, family, methods),
                 Ask::Unread(fields) => dissolve::without(&closed, fields),
+                Ask::Unasked(looked_at, asked) => dissolve::unasked(&closed, looked_at, asked),
             };
-            if let Ask::Unread(fields) = ask
-                && next.is_some()
-            {
-                first = dissolve::without(&first, fields).unwrap_or_else(|| first.clone());
+            match ask {
+                Ask::Unread(fields) if next.is_some() => {
+                    let fields = fields.to_vec();
+                    first.without(move |p| dissolve::without(p, &fields));
+                }
+                Ask::Unasked(looked_at, asked) if next.is_some() => {
+                    let (looked_at, asked) = (looked_at.clone(), asked.clone());
+                    first.without(move |p| dissolve::unasked(p, &looked_at, &asked));
+                }
+                _ => {}
             }
             if next.is_some() { Answer::Yes } else { Answer::No }
         };
         let done =
-            left::guarded(|| oracle::settle(program, &closed, &facts, options, &mut known, &mut write));
+            left::guarded(|| oracle::settle(program, written, &facts, options, &mut known, &mut write));
+        known.retain(|r| {
+            let (repair, kind): (fn(u32) -> Repair, u32) = match r {
+                Repair::PoolNode(kind) => (Repair::PoolNode, *kind),
+                Repair::Several(kind) => (Repair::Several, *kind),
+                Repair::Changing(kind) => (Repair::Changing, *kind),
+                _ => return true,
+            };
+            of_kinds.push((repair, facts.spots(kind)));
+            false
+        });
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())
         {
-            left::leave(&mut first, refusal.places());
+            let places = refusal.places().to_vec();
+            first.less.push(Box::new(move |p| _ = left::leave(p, &places)));
             if options.explain {
                 eprintln!("left open in a large program:\n{refusal}");
             }
@@ -432,12 +691,13 @@ fn accepted(
         }
         if !large {
             known.clear();
+            of_kinds.clear();
         }
         match (done, next) {
             (Ok(Some(done)), _) => return Ok(done),
             (_, Some(next)) => (closed, followed) = (next, true),
             // Rust may still take the program as it was.
-            (Err(_), None) if tries.give_up() => closed = first.clone(),
+            (Err(_), None) if tries.give_up() => closed = first.get().clone(),
             (Err(e), None) => return Err(e),
             (Ok(None), None) => unreachable!("another way was found"),
         }
@@ -447,10 +707,25 @@ fn accepted(
 /// The program with a type for each place that holds values of unlike kinds, and with better homes
 /// for some of what it keeps.
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
-    constants::improve(&mut closed);
-    ahead::improve(&mut closed);
-    passed_step("  constants, ahead");
+    left::passes(&mut closed, |p| {
+        left::pass("statics", p, constants::improve);
+        left::pass("alone", p, alone::improve);
+        left::pass("drained", p, drained::improve);
+        left::pass("ahead", p, ahead::improve);
+        left::pass("made", p, made::improve);
+    });
+    passed_step("  constants, ahead, made");
     let mut facts = infer::infer(&closed);
+    if !facts.errors.is_empty()
+        && let Some(with) = left::tried("collections", || collections::improve(&closed, &facts)).flatten()
+    {
+        facts = infer::infer(&with);
+        closed = with;
+    }
+    if let Some(with) = shortcuts::improve(&closed, &facts) {
+        facts = infer::infer(&with);
+        closed = with;
+    }
     match unions::make(&closed, &facts) {
         Ok(None) => {}
         Ok(Some(with)) => {
@@ -472,28 +747,45 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
         }
     }
     passed_step("  among");
-    for improve in [
-        twice::improve,
-        given::improve,
-        entries::looked_up,
-        passed::improve,
-        layout::improve,
-        asked::improve,
-        parts::improve,
-    ] {
+    type Pass = (&'static str, fn(&specialize::Closed, &infer::Facts) -> Option<specialize::Closed>);
+    let passes: [Pass; 15] = [
+        ("casts that nobody sees fail", failures::without_tests),
+        ("sentinels", sentinels::improve),
+        ("turned", turned::improve),
+        ("twice", twice::improve),
+        ("given", given::improve),
+        ("entries", entries::looked_up),
+        ("keyed", keyed::walked),
+        ("keyed values", keyed::with_values),
+        ("passed", passed::improve),
+        ("layout", layout::improve),
+        ("asked", asked::improve),
+        ("parts", parts::improve),
+        ("latest", latest::improve),
+        ("letters", letters::improve),
+        ("guards", guards::improve),
+    ];
+    for (name, improve) in passes {
         if facts.errors.is_empty()
-            && let Some(with) = improve(&closed, &facts)
+            && let Some(with) = left::tried(name, || improve(&closed, &facts)).flatten()
         {
             facts = infer::infer(&with);
             closed = with;
         }
+        passed_step(&format!("  {name}"));
     }
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
     passed_step("  passed, layout, asked, parts");
-    let mut out = missing::improve(&closed, || positions::find(&closed, &facts)).unwrap_or(closed);
+    let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
+    let mut out = with.flatten().unwrap_or(closed);
     passed_step("  missing");
+    guards::unmark(&mut out);
     simplify::there_first(&mut out);
+    left::pass("young", &mut out, |p| {
+        young::share(p);
+        true
+    });
     Ok(out)
 }

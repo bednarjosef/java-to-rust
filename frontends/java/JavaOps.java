@@ -11,7 +11,7 @@ import java.util.*;
 final class JavaOps {
     /** Library interfaces that a class of the program may implement; the class is then called like any other. */
     static final Set<String> USER_IMPLEMENTED = Set.of("java.util.Iterator", "java.lang.Iterable",
-            "java.lang.AutoCloseable", "java.io.Closeable", "java.lang.Runnable");
+            "java.lang.AutoCloseable", "java.io.Closeable", "java.io.Flushable", "java.lang.Runnable");
 
     /** Core's names of the failures its operations raise, and Java's exceptions for them. */
     static final Map<String, String> FAILURES = new TreeMap<>(Map.ofEntries(
@@ -87,18 +87,28 @@ final class JavaOps {
 
     static {
         types("List", "java.util.List", "java.util.ArrayList", "java.util.Collection", "java.util.AbstractList",
-                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector");
+                "java.lang.Iterable", "java.util.SequencedCollection", "java.util.RandomAccess", "java.util.Stack", "java.util.Vector",
+                "java.util.concurrent.CopyOnWriteArrayList");
         types("Deque", "java.util.Deque", "java.util.ArrayDeque", "java.util.Queue", "java.util.PriorityQueue",
-                "java.util.LinkedList");
+                "java.util.LinkedList", "java.util.concurrent.ConcurrentLinkedQueue", "java.util.concurrent.ConcurrentLinkedDeque");
         types("Map", "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap",
                 "java.util.SortedMap", "java.util.NavigableMap", "java.util.EnumMap", "java.util.AbstractMap",
-                "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap");
+                "java.util.concurrent.ConcurrentHashMap", "java.util.SequencedMap", "java.util.IdentityHashMap",
+                "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentNavigableMap", "java.util.concurrent.ConcurrentSkipListMap",
+                "java.util.Hashtable", "java.util.WeakHashMap");
         types("Set", "java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.TreeSet",
-                "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet");
+                "java.util.SortedSet", "java.util.NavigableSet", "java.util.EnumSet", "java.util.SequencedSet",
+                "java.util.concurrent.CopyOnWriteArraySet", "java.util.concurrent.ConcurrentSkipListSet");
         types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry",
                 "java.util.AbstractMap.SimpleImmutableEntry");
         types("Opt", "java.util.Optional");
-        types("Iter", "java.util.Iterator", "java.util.ListIterator");
+        // What runs beside the rest, and gives something in the end; and what runs such work.
+        types("Task", "java.lang.Thread", "java.util.concurrent.Future", "java.util.concurrent.CompletableFuture");
+        types("Lib:Pool", "java.util.concurrent.Executor", "java.util.concurrent.ExecutorService", "java.util.concurrent.ForkJoinPool");
+        types("Lib:AtomicI32", "java.util.concurrent.atomic.AtomicInteger");
+        types("Lib:AtomicI64", "java.util.concurrent.atomic.AtomicLong");
+        types("Lib:AtomicBool", "java.util.concurrent.atomic.AtomicBoolean");
+        types("Iter", "java.util.Iterator", "java.util.ListIterator", "java.util.Enumeration");
         types("Stream", "java.util.stream.Stream");
         types("Collector", "java.util.stream.Collector");
         types("Builder", "java.lang.StringBuilder", "java.lang.StringBuffer");
@@ -107,6 +117,7 @@ final class JavaOps {
                 "java.lang.Comparable", "java.lang.Class", "java.lang.Enum");
         types("Random", "java.util.Random", "java.util.random.RandomGenerator");
         types("Lib:Path", "java.nio.file.Path", "java.io.File");
+        types("List", "java.nio.file.DirectoryStream");
         types("Lib:Json", "com.fasterxml.jackson.databind.node.TextNode", "com.fasterxml.jackson.databind.node.IntNode",
                 "com.fasterxml.jackson.databind.node.LongNode", "com.fasterxml.jackson.databind.node.DoubleNode",
                 "com.fasterxml.jackson.databind.node.BooleanNode", "com.fasterxml.jackson.databind.JsonNode", "com.fasterxml.jackson.core.TreeNode",
@@ -114,7 +125,17 @@ final class JavaOps {
         types("Str", "com.fasterxml.jackson.databind.node.JsonNodeType");
         // Options that the operations do without, and what only leads to an operation.
         types("Any", "java.nio.file.LinkOption", "java.nio.file.OpenOption", "java.nio.file.attribute.FileAttribute",
-                "java.nio.file.CopyOption", "java.nio.charset.Charset");
+                "java.nio.file.CopyOption");
+        // An encoding is its name.
+        types("Str", "java.nio.charset.Charset");
+        // A language is its name, too.
+        types("Str", "java.util.Locale");
+        ops("java.util.Locale", "toString/0=same_value equals/1=equals hashCode/0=hash");
+        ops("java.lang.runtime.ExactConversionsSupport", """
+            isIntToByteExact/1=int.fits_i8 isIntToShortExact/1=int.fits_i16 isIntToCharExact/1=int.fits_u16
+            isLongToByteExact/1=int.fits_i8 isLongToShortExact/1=int.fits_i16 isLongToCharExact/1=int.fits_u16
+            isLongToIntExact/1=int.fits_i32""");
+        ops("java.nio.charset.Charset", "name/0=same_value displayName/0=same_value toString/0=same_value equals/1=equals");
         TOOLS.forEach(t -> types("Any", t));
         types("Input", "java.util.Scanner", "java.io.BufferedReader");
         // What a program reads that is not its input is a text.
@@ -157,14 +178,17 @@ final class JavaOps {
             isWhitespace/1=char.is_space isUpperCase/1=char.is_upper isLowerCase/1=char.is_lower
             toUpperCase/1=char.upper toLowerCase/1=char.lower getNumericValue/1=char.number toString/1=text
             valueOf/1=same_value compare/2=compare charValue/0=same_value isAlphabetic/1=char.is_letter hashCode/1=hash
-            toChars/1=char.alone isSpaceChar/1=char.is_space digit/2=char.digit forDigit/2=char.from_digit""");
+            codePointAt/2=str.char_at toChars/1=char.alone isSpaceChar/1=char.is_blank
+            isJavaIdentifierStart/1=char.starts_name isUnicodeIdentifierStart/1=char.starts_name
+            isJavaIdentifierPart/1=char.is_in_name isIdentifierIgnorable/1=char.is_unseen isBmpCodePoint/1=char.is_basic digit/2=char.digit forDigit/2=char.from_digit""");
         ops("java.lang.Integer java.lang.Long java.lang.Short java.lang.Byte java.lang.Double java.lang.Float java.lang.Boolean", """
             compare/2=compare compareTo/1=compare toString/1=text valueOf/1=same_value hashCode/1=hash
             intValue/0=num.to_i32 longValue/0=num.to_i64 doubleValue/0=num.to_f64 floatValue/0=num.to_f32
             booleanValue/0=same_value byteValue/0=num.to_i8 shortValue/0=num.to_i16 sum/2=num.add max/2=math.max min/2=math.min
             signum/1=int.signum bitCount/1=int.bit_count toHexString/1=int.hex toBinaryString/1=int.binary
             numberOfTrailingZeros/1=int.trailing_zeros numberOfLeadingZeros/1=int.leading_zeros
-            isNaN/1=float.is_nan isNaN/0=float.is_nan isInfinite/1=float.is_infinite rotateLeft/2=int.rotate_left
+            isNaN/1=float.is_nan isNaN/0=float.is_nan isInfinite/1=float.is_infinite isInfinite/0=float.is_infinite
+            rotateLeft/2=int.rotate_left
             rotateRight/2=int.rotate_right highestOneBit/1=int.highest_one doubleToLongBits/1=float.bits
             doubleToRawLongBits/1=float.bits floatToIntBits/1=float.bits floatToRawIntBits/1=float.bits
             longBitsToDouble/1=float.from_bits intBitsToFloat/1=float.from_bits logicalXor/2=bool.xor logicalAnd/2=bool.and logicalOr/2=bool.or
@@ -192,21 +216,22 @@ final class JavaOps {
             addExact/2=math.add_exact multiplyExact/2=math.mul_exact subtractExact/2=math.sub_exact
             negateExact/1=math.neg_exact incrementExact/1=math.add_exact+1 decrementExact/1=math.sub_exact+1
             toIntExact/1=math.narrow_exact sinh/1=math.sinh cosh/1=math.cosh tanh/1=math.tanh log1p/1=math.ln_1p
-            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
+            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add multiplyHigh/2=math.mul_high
+            unsignedMultiplyHigh/2=math.mul_high_unsigned copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
         String collection = """
             size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all addAll/2=list.insert_all removeIf/1=remove_if
             forEach/1=for_each stream/0=stream parallelStream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
             containsAll/1=has_all toString/0=text equals/1=equals hashCode/0=hash toArray/1=to_array toArray/0=to_array""";
-        ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue",
+        ops("java.util.List java.util.ArrayList java.util.Collection java.util.AbstractList java.util.AbstractCollection java.util.Vector java.lang.Iterable java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.AbstractSet java.util.EnumSet java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.Stack java.util.SequencedCollection java.util.AbstractSequentialList java.util.AbstractQueue java.util.concurrent.CopyOnWriteArrayList java.util.concurrent.CopyOnWriteArraySet java.util.concurrent.ConcurrentSkipListSet java.util.concurrent.ConcurrentLinkedQueue java.util.concurrent.ConcurrentLinkedDeque",
                 collection);
-        ops("java.util.List java.util.ArrayList java.util.AbstractList java.util.Collection java.util.LinkedList java.util.Vector", """
+        ops("java.util.List java.util.ArrayList java.util.AbstractList java.util.Collection java.util.LinkedList java.util.Vector java.util.concurrent.CopyOnWriteArrayList", """
             add/1=list.push add/2=list.insert get/1=list.get set/2=list.set remove/1i=list.remove_at
             remove/1=list.remove indexOf/1=list.index_of lastIndexOf/1=list.last_index_of sort/1=list.sort
             subList/2=list.sub getFirst/0=list.first getLast/0=list.last removeFirst/0=list.remove_first
             removeLast/0=list.remove_last reversed/0=list.reversed addFirst/1=list.push_first addLast/1=list.push
             copyOf/1=list.frozen_copy of/v=list.of listIterator/0=iter ensureCapacity/1=list.reserve
             replaceAll/1=list.replace_all trimToSize/0=list.trim""");
-        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.AbstractQueue java.util.SequencedCollection", """
+        ops("java.util.Deque java.util.ArrayDeque java.util.Queue java.util.PriorityQueue java.util.LinkedList java.util.AbstractQueue java.util.SequencedCollection java.util.concurrent.ConcurrentLinkedQueue java.util.concurrent.ConcurrentLinkedDeque", """
             push/1=deque.push_front pop/0=deque.pop_front offer/1=deque.offer offerLast/1=deque.offer add/1=deque.offer
             addLast/1=deque.push_back addFirst/1=deque.push_front offerFirst/1=deque.offer_front poll/0=deque.poll_front
             pollFirst/0=deque.poll_front pollLast/0=deque.poll_back peek/0=deque.peek_front peekFirst/0=deque.peek_front
@@ -216,13 +241,15 @@ final class JavaOps {
         ops("java.util.Stack", "push/1=list.push_value pop/0=list.remove_last peek/0=list.last empty/0=is_empty");
         ops("java.util.Vector", """
             addElement/1=list.push elementAt/1=list.get firstElement/0=list.first lastElement/0=list.last removeAllElements/0=clear
-            removeElementAt/1=list.remove_at""");
-        ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet", """
+            removeElementAt/1=list.remove_at removeElement/1=list.remove elements/0=iter""");
+        ops("java.util.Hashtable java.util.concurrent.ConcurrentHashMap", "contains/1=map.has_value");
+        ops("java.util.Enumeration", "hasMoreElements/0=iter.has_next nextElement/0=iter.next");
+        ops("java.util.Set java.util.HashSet java.util.LinkedHashSet java.util.TreeSet java.util.SortedSet java.util.NavigableSet java.util.EnumSet java.util.AbstractSet java.util.concurrent.CopyOnWriteArraySet java.util.concurrent.ConcurrentSkipListSet", """
             add/1=set.add remove/1=set.remove first/0=set.first last/0=set.last of/v=set.of copyOf/1=set.frozen_copy
             floor/1=set.floor ceiling/1=set.ceiling higher/1=set.higher lower/1=set.lower pollFirst/0=set.poll_first
             pollLast/0=set.poll_last headSet/1=set.head tailSet/1=set.tail noneOf/1=set.new_tree allOf/1=set.all_of
             complementOf/1=set.enum_rest range/2=set.enum_range subSet/2=set.range subSet/4=set.range headSet/2=set.head tailSet/2=set.tail of/1=set.enum_of of/2=set.enum_of of/3=set.enum_of of/4=set.enum_of""");
-        ops("java.util.Map java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap", """
+        ops("java.util.Map java.util.SequencedMap java.util.HashMap java.util.LinkedHashMap java.util.TreeMap java.util.SortedMap java.util.NavigableMap java.util.EnumMap java.util.AbstractMap java.util.concurrent.ConcurrentHashMap java.util.concurrent.ConcurrentMap java.util.concurrent.ConcurrentNavigableMap java.util.concurrent.ConcurrentSkipListMap java.util.Hashtable java.util.WeakHashMap", """
             size/0=len isEmpty/0=is_empty clear/0=clear containsKey/1=map.has containsValue/1=map.has_value
             get/1=map.get getOrDefault/2=map.get_or put/2=map.put putIfAbsent/2=map.put_if_absent remove/1=map.remove
             computeIfAbsent/2=map.compute_if_absent computeIfPresent/2=map.compute_if_present compute/2=map.compute
@@ -277,8 +304,8 @@ final class JavaOps {
             reverseOrder/0=cmp.reverse reverseOrder/1=cmp.reversed emptyMap/0=map.of emptySet/0=set.of
             singletonList/1=list.of addAll/v=list.push_all nCopies/2=list.copies shuffle/2=list.shuffle
             binarySearch/2=list.binary_search binarySearch/3=list.binary_search_by singleton/1=set.of singletonMap/2=map.of
-            synchronizedList/1=list.view synchronizedMap/1=list.view synchronizedSet/1=list.view unmodifiableSortedMap/1=list.view
-            unmodifiableSortedSet/1=list.view rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
+            synchronizedList/1=same_value synchronizedMap/1=same_value synchronizedSet/1=same_value
+            synchronizedCollection/1=same_value unmodifiableSortedMap/1=list.view unmodifiableSortedSet/1=list.view enumeration/1=iter rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
         ops("java.util.Comparator", """
             comparing/1=cmp.by comparingInt/1=cmp.by comparingLong/1=cmp.by comparingDouble/1=cmp.by comparing/2=cmp.by_with
             thenComparing/1=cmp.then thenComparingInt/1=cmp.then thenComparingLong/1=cmp.then thenComparingDouble/1=cmp.then
@@ -288,7 +315,9 @@ final class JavaOps {
             append/1=sb.push appendCodePoint/1=sb.push append/3=sb.push_range length/0=str.len toString/0=sb.text insert/2=sb.insert
             reverse/0=sb.reverse setLength/1=sb.set_len charAt/1=str.char_at setCharAt/2=sb.set_char
             deleteCharAt/1=sb.delete_at delete/2=sb.delete indexOf/1=str.index_of isEmpty/0=str.is_empty
-            replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from""");
+            replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from
+            ensureCapacity/1=list.reserve trimToSize/0=list.trim""");
+        ops("java.lang.Appendable", "append/1=sb.push append/3=sb.push_range");
         ops("java.lang.System", """
             nanoTime/0=time.nanos currentTimeMillis/0=time.millis exit/1=sys.exit arraycopy/5=array.copy
             identityHashCode/1=identity lineSeparator/0=sys.newline getenv/1=sys.env""");
@@ -298,7 +327,26 @@ final class JavaOps {
         ops("java.util.random.RandomGenerator", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 getDefault/0=rand.new""");
-        ops("java.lang.Thread", "sleep/1=time.sleep");
+        ops("java.lang.Thread", "sleep/1=time.sleep start/0=thread.start join/0=thread.join join/1=thread.join");
+        ops("java.util.concurrent.atomic.AtomicInteger java.util.concurrent.atomic.AtomicLong java.util.concurrent.atomic.AtomicBoolean", """
+            get/0=atomic.load getPlain/0=atomic.load getAcquire/0=atomic.load set/1=atomic.store lazySet/1=atomic.store
+            getAndSet/1=atomic.swap compareAndSet/2=atomic.exchange weakCompareAndSet/2=atomic.exchange""");
+        ops("java.util.concurrent.atomic.AtomicInteger java.util.concurrent.atomic.AtomicLong", """
+            getAndIncrement/0=atomic.add+1 getAndAdd/1=atomic.add getAndDecrement/0=atomic.sub+1
+            incrementAndGet/0=atomic.added+1 addAndGet/1=atomic.added decrementAndGet/0=atomic.taken+1
+            getAndUpdate/1=atomic.update updateAndGet/1=atomic.updated getAndAccumulate/2=atomic.join
+            accumulateAndGet/2=atomic.joined""");
+        ops("java.util.concurrent.atomic.AtomicInteger", "intValue/0=atomic.load");
+        ops("java.util.concurrent.atomic.AtomicLong", "longValue/0=atomic.load");
+        ops("java.util.concurrent.Executor java.util.concurrent.ExecutorService java.util.concurrent.ForkJoinPool", """
+            submit/1=pool.submit execute/1=pool.submit invokeAll/1=pool.all shutdown/0=pool.shutdown
+            close/0=pool.wait awaitTermination/2=pool.wait""");
+        ops("java.util.concurrent.Executors", """
+            newFixedThreadPool/1=pool.new newCachedThreadPool/0=pool.new newWorkStealingPool/0=pool.new newWorkStealingPool/1=pool.new
+            newVirtualThreadPerTaskExecutor/0=pool.new""");
+        ops("java.util.concurrent.ForkJoinPool", "commonPool/0=pool.new");
+        ops("java.util.concurrent.Future", "get/0=task.join");
+        ops("java.util.concurrent.CompletableFuture", "supplyAsync/1=task.run runAsync/1=task.run get/0=task.join join/0=task.join");
         ops("java.util.Scanner", """
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
             next/0=input.next_word hasNext/0=input.has_word nextDouble/0=input.next_f64 close/0=input.close
@@ -357,15 +405,20 @@ final class JavaOps {
         ops("java.nio.file.Path", """
             of/v=path.of resolve/1=path.join resolveSibling/1=path.sibling getParent/0=path.parent
             getFileName/0=path.name toString/0=path.text toFile/0=same_value startsWith/1=path.starts_with
-            endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare""");
+            endsWith/1=path.ends_with isAbsolute/0=path.is_absolute toAbsolutePath/0=path.absolute compareTo/1=compare
+            toRealPath/v=fs.canonicalize""");
         ops("java.nio.file.Paths", "get/v=path.of");
         ops("java.io.File", """
             toPath/0=same_value getName/0=path.text<path.name getPath/0=path.text toString/0=path.text exists/0=fs.exists
-            isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent""");
+            isDirectory/0=fs.is_dir isFile/0=fs.is_file getParentFile/0=path.parent isAbsolute/0=path.is_absolute
+            getAbsoluteFile/0=path.absolute getAbsolutePath/0=path.text<path.absolute length/0=fs.length
+            delete/0=fs.removed mkdir/0=fs.dir_made mkdirs/0=fs.dirs_made""");
         ops("java.nio.file.Files", """
             exists/v=fs.exists isDirectory/v=fs.is_dir isRegularFile/v=fs.is_file readString/1=fs.read_text
             readAllLines/v=fs.read_lines readAllBytes/1=fs.read_bytes list/1=fs.list writeString/v=fs.write_text write/v=fs.write_lines
-            createDirectories/v=fs.create_dirs delete/1=fs.remove newBufferedReader/v=lines.of<fs.read_text""");
+            createDirectories/v=fs.create_dir_all createDirectory/v=fs.create_dir delete/1=fs.remove_any deleteIfExists/1=fs.remove_there
+            newBufferedReader/v=lines.of<fs.read_text size/1=fs.size isSymbolicLink/1=fs.is_symlink readSymbolicLink/1=fs.read_link
+            isSameFile/2=fs.is_same newDirectoryStream/1=fs.entries""");
     }
 
     /**
@@ -421,6 +474,12 @@ final class JavaOps {
 
     static boolean isTool(Type t) {
         return t != null && t.tsym instanceof ClassSymbol c && TOOLS.contains(c.getQualifiedName().toString());
+    }
+
+    /** Whether the class runs what it is given, and does nothing else with it. */
+    static boolean runs(ClassSymbol c) {
+        String type = type(c.getQualifiedName().toString());
+        return type != null && (type.equals("Task") || type.equals("Lib:Pool"));
     }
 
     /** The interface of a library's function type, or null. */

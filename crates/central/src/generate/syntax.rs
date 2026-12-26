@@ -3,8 +3,31 @@
 use super::edits::{At, Edits, at};
 use hashbrown::HashSet;
 use proc_macro2::{TokenStream, TokenTree};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
 use syn::punctuated::Punctuated;
 use syn::{Expr, Token};
+
+/// How many programs [`parsed`] remembers.
+const REMEMBERED: usize = 2;
+
+/// The program as a tree. Many steps look at the same text, one after the other: it is read once.
+pub fn parsed(text: &str) -> Option<Rc<syn::File>> {
+    thread_local! {
+        static LAST: RefCell<VecDeque<(String, Rc<syn::File>)>> = RefCell::default();
+    }
+    let known = LAST.with_borrow(|last| last.iter().find(|(t, _)| t == text).map(|(_, file)| file.clone()));
+    if known.is_some() {
+        return known;
+    }
+    let file = Rc::new(syn::parse_file(text).ok()?);
+    LAST.with_borrow_mut(|last| {
+        last.truncate(REMEMBERED - 1);
+        last.push_front((text.to_string(), file.clone()));
+    });
+    Some(file)
+}
 
 /// The expressions that a macro is given. They stay in memory, as the program does.
 pub fn arguments(m: &syn::Macro) -> Option<Vec<&'static Expr>> {
@@ -152,7 +175,7 @@ pub fn renamed(code: TokenStream, from: &str, to: &str, edits: &mut Edits) {
         match t {
             TokenTree::Group(g) => renamed(g.stream(), from, to, edits),
             TokenTree::Ident(i) if !before && i == from => edits.instead(at(&i), to),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
             TokenTree::Literal(l) => {
                 let text = l.to_string();
                 let new = text
@@ -176,7 +199,7 @@ pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
         match t {
             TokenTree::Group(g) => names_in(g.stream(), out),
             TokenTree::Ident(i) if !before => _ = out.insert(i.to_string()),
-            TokenTree::Punct(p) => part = p.as_char() == '.',
+            TokenTree::Punct(p) => part = p.as_char() == '.' && !before,
             TokenTree::Literal(l) => {
                 // `{name}` in a text that is filled in.
                 for inside in l.to_string().split('{').skip(1) {
@@ -187,6 +210,32 @@ pub fn names_in(code: TokenStream, out: &mut HashSet<String>) {
             TokenTree::Ident(_) => {}
         }
     }
+}
+
+/// How often the code has the name on its own, as [`names_in`] finds it.
+pub fn times_alone(code: TokenStream, name: &syn::Ident) -> usize {
+    let mut part = false;
+    let mut found = 0;
+    for t in code {
+        let before = part;
+        // Not in `0..n`.
+        part = !before && matches!(&t, TokenTree::Punct(p) if p.as_char() == '.');
+        found += match t {
+            TokenTree::Ident(i) => usize::from(!before && i == *name),
+            TokenTree::Group(g) => times_alone(g.stream(), name),
+            TokenTree::Literal(l) => {
+                let text = l.to_string();
+                let begun = format!("{{{name}");
+                usize::from(
+                    text.split(&begun)
+                        .skip(1)
+                        .any(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
+                )
+            }
+            TokenTree::Punct(_) => 0,
+        };
+    }
+    found
 }
 
 /// The structs and variants of the program, with their fields.
@@ -266,7 +315,7 @@ pub fn is_assignment(op: &syn::BinOp) -> bool {
 /// The program with the functions of a type that stand together in one block, and what makes one of
 /// its objects first there.
 pub fn joined(text: &str) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut out = String::new();
     let (mut last, mut from) = (None, 0);
     // The start of the block, what it has, and what goes first.

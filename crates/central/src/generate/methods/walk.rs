@@ -256,8 +256,14 @@ impl<'a> Walk<'a> {
                     _ => f.rest[i - own].0.clone(),
                 };
                 let name = self.fresh(name.trim_end_matches('_'));
-                let part = at(*p);
-                first.push_str(&format!("let {name} = {};\n", self.edits.rendered(&part)));
+                let part = at(lent_from(p));
+                let value = self.edits.rendered(&part);
+                // A function value has the type that it is wanted as.
+                let given = f.rest.get(i.wrapping_sub(own)).map(|r| self.edits.text(&r.1));
+                let ty = given.and_then(|p| Some(p.split_once(": ")?.1));
+                let ty = ty.filter(|t| value.contains("Rc::new(") && t.contains("dyn ") && !t.contains('\''));
+                let ty = ty.map(|t| format!(": {t}")).unwrap_or_default();
+                first.push_str(&format!("let {name}{ty} = {value};\n"));
                 self.edits.instead(part, name);
             }
         }
@@ -339,6 +345,19 @@ impl<'a> Walk<'a> {
             Expr::Field(f) if matches!(&f.member, syn::Member::Unnamed(n) if n.index == 0) => Some(&f.base),
             _ => None,
         }
+    }
+}
+
+/// What a value is lent from, if that is made only for it: `x.cloned()` in `x.cloned().as_ref()`.
+fn lent_from(e: &Expr) -> &Expr {
+    match e {
+        Expr::MethodCall(c)
+            if ["as_ref", "as_deref", "as_slice", "as_str"].iter().any(|n| c.method == n)
+                && matches!(*c.receiver, Expr::MethodCall(_) | Expr::Call(_)) =>
+        {
+            lent_from(&c.receiver)
+        }
+        _ => e,
     }
 }
 

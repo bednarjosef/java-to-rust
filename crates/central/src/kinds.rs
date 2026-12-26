@@ -21,17 +21,25 @@ pub struct Kind {
     pub traits: &'static [&'static str],
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 9] = [
     Kind { name: "Json", owned: "Value", lent: "Value", to_owned: "clone", traits: &[] },
     Kind { name: "Big", owned: "BigInt", lent: "BigInt", to_owned: "clone", traits: &["Ord", "Hash"] },
     Kind { name: "Pattern", owned: "Regex", lent: "Regex", to_owned: "clone", traits: &[] },
     Kind { name: "Found", owned: "Match<'_>", lent: "Match<'_>", to_owned: "clone", traits: &[] },
     Kind { name: "Captures", owned: "Captures<'_>", lent: "Captures<'_>", to_owned: "clone", traits: &[] },
     Kind { name: "Path", owned: "PathBuf", lent: "Path", to_owned: "to_path_buf", traits: &["Ord", "Hash"] },
+    Kind { name: "AtomicI32", owned: "AtomicI32", lent: "AtomicI32", to_owned: "clone", traits: &[] },
+    Kind { name: "AtomicI64", owned: "AtomicI64", lent: "AtomicI64", to_owned: "clone", traits: &[] },
+    Kind { name: "AtomicBool", owned: "AtomicBool", lent: "AtomicBool", to_owned: "clone", traits: &[] },
 ];
 
 pub fn kind(name: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.name == name)
+}
+
+/// Whether the type is that of a number that several threads share and change.
+pub fn is_atomic(name: &str) -> bool {
+    name.starts_with("Atomic")
 }
 
 /// The crates that the text of a program names, as its `Cargo.toml` asks for them.

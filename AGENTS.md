@@ -82,7 +82,8 @@ target/release/central src/ --main com.example.Main --crate out/
 - Its output is meant to be edited: finish the `todo!`s and polish the result by hand.
 - Hash maps have Rust's order, floating-point numbers Rust's look, and messages for a missing value
   are its own, so compare the output with Java's by what it says, not byte by byte.
-- The largest program that it ports whole has about 900 lines. Much larger ones do not build yet.
+- Programs of several thousand lines port whole, such as a chess library or an interpreter. In one of
+  tens of thousands, expect a few `todo!`s.
 
 How it works, and how to add a language: [docs/central-layer.md](docs/central-layer.md).
 

@@ -28,6 +28,14 @@ public class AtomicReference<V> {
         return before;
     }
 
+    public boolean compareAndSet(V expected, V to) {
+        boolean same = value == expected;
+        if (same) {
+            value = to;
+        }
+        return same;
+    }
+
     public V getAndUpdate(UnaryOperator<V> change) {
         V before = value;
         value = change.apply(before);
@@ -37,6 +45,12 @@ public class AtomicReference<V> {
     public V updateAndGet(UnaryOperator<V> change) {
         value = change.apply(value);
         return value;
+    }
+
+    public V getAndAccumulate(V other, BinaryOperator<V> join) {
+        V before = value;
+        value = join.apply(before, other);
+        return before;
     }
 
     public V accumulateAndGet(V other, BinaryOperator<V> join) {

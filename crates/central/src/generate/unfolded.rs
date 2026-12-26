@@ -4,7 +4,7 @@
 //! them where nothing else in it does, and before it otherwise.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, renamed};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, parsed, renamed};
 use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
@@ -24,7 +24,7 @@ pub fn unfolded(text: &str, refused: &HashSet<String>) -> Option<(String, HashSe
 }
 
 fn once(text: &str, refused: &HashSet<String>, changed: &mut HashSet<String>) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let mut edits = Edits::new(text);
     let mut any = false;
     for (of, _, sig, block) in all_functions(&file) {
@@ -249,7 +249,10 @@ fn taken_out(
         Some(field) => field.strip_prefix("next_").unwrap_or(field).to_string(),
         None => "before".to_string(),
     };
-    let own = if used(later, &own) || own == root { "before".to_string() } else { own };
+    let called = text[at(s)].match_indices(&format!("{own}(")).any(|(i, _)| {
+        !text[at(s)][..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == ':')
+    });
+    let own = if used(later, &own) || own == root || called { "before".to_string() } else { own };
     let name = if used(later, &own) { free(&own) } else { own };
     edits.instead(c.whole, name.clone());
     edits.put(start, format!("let {name} = {};\n{act};\n", &text[at(c.place)]));
@@ -580,7 +583,7 @@ impl<'a> Around<'a> {
             && b.attrs.is_empty()
             && b.block.stmts.len() > 1
             && matches!(b.block.stmts.last(), Some(Stmt::Expr(_, None)))
-            && !b.block.stmts.iter().any(|s| matches!(s, Stmt::Item(_)))
+            && !b.block.stmts.iter().any(|s| matches!(s, Stmt::Item(_)) || super::locks::holds(s))
         {
             self.block = Some((e, &b.block));
             return;

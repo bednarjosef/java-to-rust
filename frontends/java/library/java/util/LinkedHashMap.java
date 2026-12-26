@@ -31,6 +31,11 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
         this.byUse = byUse;
     }
 
+    /** What is in it now, in the library's own map. */
+    public final Map<K, V> all() {
+        return new java.util.LinkedHashMap<>(entries);
+    }
+
     protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
         return false;
     }
@@ -45,10 +50,9 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
 
     private void insert(K key, V value) {
         entries.put(key, value);
-        Map.Entry<K, V> eldest = entries.entrySet().iterator().next();
-        K first = eldest.getKey();
+        Map.Entry<K, V> eldest = entries.firstEntry();
         if (removeEldestEntry(eldest)) {
-            entries.remove(first);
+            entries.remove(eldest.getKey());
         }
     }
 
@@ -69,6 +73,11 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
 
     @Override
     public V put(K key, V value) {
+        return place(key, value);
+    }
+
+    /** What `put` does, for those that do not go through one of the program's own. */
+    private V place(K key, V value) {
         if (!entries.containsKey(key)) {
             insert(key, value);
             return null;
@@ -82,7 +91,7 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
     public V putIfAbsent(K key, V value) {
         V before = entries.get(key);
         if (before == null) {
-            return put(key, value);
+            return place(key, value);
         }
         use(key, before);
         return before;
@@ -97,7 +106,7 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
         }
         V value = make.apply(key);
         if (value != null) {
-            put(key, value);
+            place(key, value);
         }
         return value;
     }
@@ -122,7 +131,7 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
 
     private V settle(K key, V before, V value) {
         if (value != null) {
-            put(key, value);
+            place(key, value);
         } else if (before != null) {
             entries.remove(key);
         }
@@ -137,7 +146,7 @@ public abstract class LinkedHashMap<K, V> implements Map<K, V> {
     @Override
     public void putAll(Map<? extends K, ? extends V> others) {
         for (Map.Entry<? extends K, ? extends V> e : others.entrySet()) {
-            put(e.getKey(), e.getValue());
+            place(e.getKey(), e.getValue());
         }
     }
 

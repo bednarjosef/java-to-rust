@@ -61,6 +61,10 @@ pub enum Shape {
     Lines,
     Collector,
     Fn,
+    /// A thread that gives a value in the end.
+    Task,
+    /// What is behind a lock.
+    Guarded,
 }
 
 /// How a map or set was made, or that a queue is a heap.
@@ -94,7 +98,7 @@ pub struct Node {
 pub struct Facts {
     pub nodes: Vec<Node>,
     edges: Vec<Vec<Q>>,
-    on: Vec<bool>,
+    pub on: Vec<bool>,
     pub exprs: Vec<Option<Ty>>,
     pub locals: HashMap<(MethodKey, String), Ty>,
     pub fields: HashMap<(String, String), Ty>,
@@ -103,6 +107,12 @@ pub struct Facts {
     pub messages: HashMap<String, Ty>,
     /// Reads of locals that can be missing, at places where a test has shown that they are not.
     pub narrowed: HashSet<ExprId>,
+    /// The same for what fields and containers hold.
+    pub there: HashSet<ExprId>,
+    /// Where something is taken out of a container that is not empty.
+    pub filled: HashSet<ExprId>,
+    /// The kinds of queues that something is put in front of, by their nodes.
+    pub stacks: HashSet<u32>,
     /// Classes whose objects are compared with one another by identity.
     pub identity: HashSet<String>,
     pub errors: Vec<Place>,
@@ -110,14 +120,69 @@ pub struct Facts {
     pub positions: Positions,
     /// The containers that are only written before anything else has them, by their nodes.
     pub settled: HashSet<u32>,
+    /// What the changes of containers change: the expressions that give them.
+    pub writes: HashSet<ExprId>,
     /// The nodes of an `i32` and an `i64` that are no place's, and of the `usize` in place of each.
     numbers: [(u32, u32); 2],
+    /// The arrays that methods are only lent, by their nodes: the parameter, and one that it is given.
+    pub lent: Vec<(crate::lent::Place, u32, u32)>,
+    /// Those of them that hold the same kind of elements because of that: the first one of them for
+    /// each, and all of them for that.
+    alike: (HashMap<u32, u32>, HashMap<u32, Vec<u32>>),
     /// The lengths of the arrays that are Rust's own, by their nodes.
     pub fixed: HashMap<u32, usize>,
+    /// The functions that capture nothing where they are kept, by their nodes.
+    pub pointers: HashSet<u32>,
+    /// The indices that are in their arrays for sure.
+    pub within: HashSet<ExprId>,
+    /// The functions that only the program itself calls, by their nodes.
+    pub called: HashSet<u32>,
+    /// The methods that give an `Ordering`, where Java gives a number.
+    pub orders: BTreeSet<MethodKey>,
     /// The nodes of arrays that are filled from empty ones: they do not keep their lengths.
     pub growing: Vec<u32>,
     /// Whether a text of the program holds a character that takes two of Java's `char`s.
     pub paired: bool,
+    /// The objects that are filled in before anyone else has them.
+    pub young: crate::young::Young,
+}
+
+/// Where something of a kind is: that is the same in the next version of the program, where the kinds
+/// have other numbers.
+pub enum Spot {
+    Field((String, String)),
+    Static((String, String)),
+    Expr(ExprId),
+}
+
+impl Facts {
+    /// Where the values of the kind are, at least in some places.
+    pub fn spots(&self, kind: u32) -> Vec<Spot> {
+        let is = |t: &Ty| self.root(t.node) == kind;
+        let mut fields: Vec<_> = self.fields.iter().filter(|(_, t)| is(t)).map(|(k, _)| k.clone()).collect();
+        let mut statics: Vec<_> =
+            self.statics.iter().filter(|(_, t)| is(t)).map(|(k, _)| k.clone()).collect();
+        fields.sort();
+        statics.sort();
+        let exprs = self.exprs.iter().enumerate().filter(|(_, t)| t.as_ref().is_some_and(is));
+        let exprs = exprs.map(|(i, _)| Spot::Expr(i as ExprId)).take(16);
+        fields
+            .into_iter()
+            .map(Spot::Field)
+            .chain(statics.into_iter().map(Spot::Static))
+            .chain(exprs)
+            .collect()
+    }
+
+    /// The kind of what is there, if something is.
+    pub fn kind_at(&self, spot: &Spot) -> Option<u32> {
+        let ty = match spot {
+            Spot::Field(k) => self.fields.get(k),
+            Spot::Static(k) => self.statics.get(k),
+            Spot::Expr(id) => self.exprs.get(*id as usize)?.as_ref(),
+        };
+        ty.map(|t| self.root(t.node))
+    }
 }
 
 struct Infer<'a> {
@@ -139,9 +204,17 @@ struct Infer<'a> {
     views: Vec<(Ty, Ty)>,
     /// Whether what goes into a queue can be missing, and whether its elements can, with the queue.
     puts: Vec<(u32, u32, Ty)>,
+    /// What goes into containers without edges yet, for [`Infer::kept`] to decide about.
+    kept: Vec<(Q, Q)>,
+    /// What a container gives where it may have nothing.
+    sought: Vec<Q>,
+    /// What the program tests for being there, or shows.
+    asked: Vec<Q>,
     /// The changes of containers: what is changed, and its node.
     writes: Vec<(ExprId, u32)>,
     there: crate::there::There,
+    lent: HashSet<crate::lent::Place>,
+    why: Option<Box<crate::why::Why>>,
 }
 
 pub fn infer(p: &Closed) -> Facts {
@@ -157,12 +230,23 @@ pub fn infer(p: &Closed) -> Facts {
         returns: HashMap::new(),
         messages: HashMap::new(),
         narrowed: HashSet::new(),
+        there: HashSet::new(),
+        filled: HashSet::new(),
+        stacks: HashSet::new(),
         identity: HashSet::new(),
         errors: Vec::new(),
         positions: Positions::default(),
+        writes: HashSet::new(),
         settled: HashSet::new(),
         numbers: [(0, 0); 2],
+        lent: Vec::new(),
+        alike: Default::default(),
         fixed: HashMap::new(),
+        pointers: HashSet::new(),
+        within: HashSet::new(),
+        called: HashSet::new(),
+        young: Default::default(),
+        orders: BTreeSet::new(),
         growing: Vec::new(),
         paired: false,
     };
@@ -181,8 +265,13 @@ pub fn infer(p: &Closed) -> Facts {
         letters: HashSet::new(),
         views: Vec::new(),
         puts: Vec::new(),
+        kept: Vec::new(),
+        sought: Vec::new(),
+        asked: Vec::new(),
         writes: Vec::new(),
         there: crate::there::find(p),
+        lent: crate::lent::find(p),
+        why: crate::why::Why::asked(),
     };
     for (name, c) in &p.classes {
         for field in &c.fields {
@@ -263,12 +352,21 @@ pub fn infer(p: &Closed) -> Facts {
     i.keep_views();
     for (from, to, queue) in std::mem::take(&mut i.puts) {
         if !i.node(queue).made.contains(&Made::Heap) {
-            i.edge(from, to);
+            i.kept.push((from, to));
         }
     }
+    i.kept();
     i.solve();
+    if let Some(why) = &i.why {
+        why.write(&i.f);
+    }
     i.f.sort_keys();
     i.f.settled = crate::settled::find(p, &i.f, &i.writes);
+    i.f.young = crate::young::find(p);
+    i.f.lends();
+    i.f.writes = i.writes.iter().map(|(e, _)| *e).collect();
+    i.f.there = std::mem::take(&mut i.there.values);
+    i.f.filled = std::mem::take(&mut i.there.filled);
     i.f
 }
 
@@ -293,6 +391,57 @@ impl Facts {
         }
     }
 
+    /// What the arrays that methods are lent have in common with those that they are given.
+    fn lends(&mut self) {
+        let mut lent = std::mem::take(&mut self.lent);
+        for (_, to, from) in &mut lent {
+            (*to, *from) = (self.root(*to), self.root(*from));
+        }
+        lent.retain(|(_, to, from)| to != from);
+        // To the method it is one that changes, though not there.
+        loop {
+            let mut more = false;
+            for (_, to, from) in &lent {
+                let changes = self.nodes[*from as usize].written && !self.settled.contains(from);
+                if changes && !std::mem::replace(&mut self.nodes[*to as usize].written, true) {
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let (first, all) = &mut self.alike;
+        for (_, to, from) in &lent {
+            let [a, b] = [*to, *from].map(|n| *first.entry(n).or_insert(n));
+            all.entry(a).or_insert_with(|| vec![a]);
+            let more = if a == b { Vec::new() } else { all.remove(&b).unwrap_or_else(|| vec![b]) };
+            for n in more {
+                first.insert(n, a);
+                all.get_mut(&a).expect("it is there").push(n);
+            }
+        }
+        self.lent = lent;
+    }
+
+    /// Whether it is the array of a parameter that methods only look at.
+    pub fn is_lent(&self, t: Ty) -> bool {
+        let node = self.root(t.node);
+        self.lent.iter().any(|(_, to, _)| *to == node)
+    }
+
+    /// The node that stands for all containers whose elements are of the kind of those of `n`.
+    pub fn first_alike(&self, n: u32) -> u32 {
+        let n = self.root(n);
+        self.alike.0.get(&n).copied().unwrap_or(n)
+    }
+
+    /// The parameters that are lent arrays, if arrays of the node are among those that go there.
+    pub fn tied(&self, node: u32) -> impl Iterator<Item = &crate::lent::Place> {
+        let first = self.first_alike(node);
+        self.lent.iter().filter(move |(_, to, _)| self.first_alike(*to) == first).map(|(p, ..)| p)
+    }
+
     pub fn root(&self, mut n: u32) -> u32 {
         while self.nodes[n as usize].parent != n {
             n = self.nodes[n as usize].parent;
@@ -312,6 +461,11 @@ impl Facts {
     /// The length of an array whose length is part of its type.
     pub fn length(&self, t: Ty) -> Option<usize> {
         self.fixed.get(&self.root(t.node)).copied()
+    }
+
+    /// Whether the functions of the type are plain `fn`s.
+    pub fn is_pointer(&self, t: Ty) -> bool {
+        self.pointers.contains(&self.root(t.node))
     }
 
     fn add(&mut self, shape: Shape, args: Vec<Ty>) -> u32 {
@@ -353,9 +507,11 @@ impl Facts {
                 t.node = size(t.node);
             }
         }
-        for (n, i) in at.containers() {
-            let element = &mut self.nodes[n as usize].args[i];
-            element.node = size(element.node);
+        for (first, i) in at.containers() {
+            for n in self.alike.1.get(&first).unwrap_or(&vec![first]) {
+                let element = &mut self.nodes[*n as usize].args[i];
+                element.node = size(element.node);
+            }
         }
     }
 
@@ -394,6 +550,16 @@ impl Facts {
         &self.node(t).shape
     }
 
+    /// Whether it is a number that threads can share.
+    pub fn is_atomic(&self, t: Ty) -> bool {
+        matches!(self.shape(t), Shape::Lib(name) if crate::kinds::is_atomic(name))
+    }
+
+    /// Whether threads can change it that have no more than a loan of it.
+    pub fn takes_turns(&self, t: Ty) -> bool {
+        *self.shape(t) == Shape::Guarded || self.is_atomic(t)
+    }
+
     /// What a value of type `like` holds, where the place can hold values of other kinds, too.
     pub fn args_as(&self, t: Ty, like: &crate::ir::Type) -> Vec<Ty> {
         let n = self.node(t);
@@ -402,6 +568,12 @@ impl Facts {
             return n.args.clone();
         }
         n.kinds.iter().find(|(s, _)| fits(s)).map(|(_, a)| a.clone()).unwrap_or_default()
+    }
+
+    /// Whether lists and sets come together there.
+    pub fn holds_both(&self, t: Ty) -> bool {
+        let has = |s: &[Shape]| self.node(t).kinds.iter().any(|(k, _)| s.contains(k));
+        has(&[Shape::List, Shape::Deque]) && has(&[Shape::Set])
     }
 
     /// What a container holds; of something that is left open, no more is known.
@@ -445,12 +617,18 @@ impl Infer<'_> {
 
     fn mark(&mut self, q: Q) {
         self.f.on[q as usize] = true;
+        if let Some(why) = &mut self.why {
+            why.begins(q, &self.method, self.line);
+        }
     }
 
     fn edge(&mut self, from: Q, to: Q) {
         // What is certain at 0 stays so whatever it is compared or joined with.
         if from != to && to != 0 {
             self.f.edges[from as usize].push(to);
+            if let Some(why) = &mut self.why {
+                why.leads(from, to, &self.method, self.line);
+            }
         }
     }
 
@@ -459,6 +637,9 @@ impl Infer<'_> {
         while let Some(q) = work.pop() {
             for to in std::mem::take(&mut self.f.edges[q as usize]) {
                 if !std::mem::replace(&mut self.f.on[to as usize], true) {
+                    if let Some(why) = &mut self.why {
+                        why.found(q, to);
+                    }
                     work.push(to);
                 }
             }
@@ -513,12 +694,16 @@ impl Infer<'_> {
                 else {
                     continue;
                 };
+                self.method = other.clone();
+                let known = self.f.errors.len();
                 self.same(a, b);
                 for (x, y) in p.methods[&first].params.iter().zip(&p.methods[&other].params) {
                     let a = self.f.locals[&(first.clone(), x.name.clone())];
                     let b = self.f.locals[&(other.clone(), y.name.clone())];
                     self.same(a, b);
                 }
+                // One of the two is refused, and is called as the other is from then on.
+                self.f.errors[known..].iter_mut().for_each(|e| e.methods.push(first.clone()));
             }
         }
     }
@@ -571,6 +756,8 @@ impl Infer<'_> {
             Type::Deque(t) => one(self, Shape::Deque, t),
             Type::Set(t) => one(self, Shape::Set, t),
             Type::Opt(t) => one(self, Shape::Opt, t),
+            Type::Task(t) => one(self, Shape::Task, t),
+            Type::Guarded(t) => one(self, Shape::Guarded, t),
             Type::Iter(t) => one(self, Shape::Iter, t),
             Type::Stream(t) => one(self, Shape::Stream, t),
             Type::Map(k, v) => two(self, Shape::Map, k, v),
@@ -600,8 +787,16 @@ impl Infer<'_> {
         &mut self.f.nodes[r as usize]
     }
 
+    /// The types that the type is made of. Among values of many kinds, one that was cast has those
+    /// that its own type names.
+    fn args(&mut self, t: Ty) -> &[Ty] {
+        let root = self.root(t.node);
+        let own = !self.f.nodes[t.node as usize].args.is_empty() && self.f.nodes[root as usize].mixed;
+        &self.f.nodes[if own { t.node } else { root } as usize].args
+    }
+
     fn arg(&mut self, t: Ty, i: usize) -> Ty {
-        match self.node(t).args.get(i) {
+        match self.args(t).get(i) {
             Some(a) => *a,
             None => self.new(Shape::Unknown, vec![]),
         }
@@ -689,7 +884,7 @@ impl Infer<'_> {
             && !matches!((x, y), (Shape::Class(_), Shape::Class(_)))
         {
             let message = format!("one variable holds both {} and {}", describe(x), describe(y));
-            let place = self.p.place(&self.method.0, self.line);
+            let place = self.p.place_in(&self.method, self.line);
             let text = format!("{place}: {message} (in {} {})", self.method.0, self.method.1);
             self.refuse(text, message, self.line);
         }
@@ -772,11 +967,68 @@ impl Infer<'_> {
         self.edge(from.open, to.open);
     }
 
+    /// An array goes where nothing changes or keeps it: only what is in it is the same.
+    fn lend(&mut self, place: crate::lent::Place, from: Ty, to: Ty) {
+        let (a, b) = (self.arg(from, 0), self.arg(to, 0));
+        self.same(a, b);
+        self.edge(from.null, to.null);
+        self.edge(from.dynamic, to.dynamic);
+        self.edge(from.wide, to.wide);
+        self.edge(from.frozen, to.frozen);
+        self.edge(from.open, to.open);
+        self.f.lent.push((place, to.node, from.node));
+    }
+
     /// An element goes into a queue, which may turn out to be one that takes no `null`.
     fn put(&mut self, from: Ty, to: Ty, queue: Ty) {
         let there = Ty { null: 0, ..from };
         self.flow(there, to);
         self.puts.push((from.null, to.null, queue));
+    }
+
+    /// A value goes into a container.
+    fn keep(&mut self, from: Ty, to: Ty) {
+        self.flow(Ty { null: 0, ..from }, to);
+        self.kept.push((from.null, to.null));
+    }
+
+    /// What was looked up and found missing would only be noticed once something takes it out of the
+    /// container again, if nothing ever asks whether it is there. It is as well to need it at once:
+    /// `found.push(units[&id])`. A `null` that the program itself puts anywhere stays one.
+    fn kept(&mut self) {
+        let kept = std::mem::take(&mut self.kept);
+        let count = self.f.on.len();
+        let mut back: Vec<Vec<Q>> = vec![Vec::new(); count];
+        let mut on: Vec<Vec<Q>> = vec![Vec::new(); count];
+        for (from, to) in &kept {
+            on[*from as usize].push(*to);
+            back[*to as usize].push(*from);
+        }
+        for (from, all) in self.f.edges.iter().enumerate() {
+            all.iter().for_each(|to| back[*to as usize].push(from as Q));
+        }
+        let reached = |start: Vec<Q>, next: &dyn Fn(Q) -> Vec<Q>| {
+            let mut seen = vec![false; count];
+            let mut work = start;
+            while let Some(q) = work.pop() {
+                if !std::mem::replace(&mut seen[q as usize], true) {
+                    work.extend(next(q));
+                }
+            }
+            seen
+        };
+        let edges = &self.f.edges;
+        let given: Vec<Q> = (0..count as Q).filter(|q| self.f.on[*q as usize]).collect();
+        let given = reached(given, &|q| [&edges[q as usize][..], &on[q as usize]].concat());
+        let asked = reached(std::mem::take(&mut self.asked), &|q| back[q as usize].clone());
+        for (from, to) in kept {
+            if given[to as usize] || asked[to as usize] {
+                self.edge(from, to);
+            }
+        }
+        for q in std::mem::take(&mut self.sought) {
+            self.mark(q);
+        }
     }
 
     /// The elements of a container go into another one. Of one that is made only for that, they are
@@ -800,7 +1052,7 @@ impl Infer<'_> {
 
     fn missing(&mut self, t: Ty) -> Ty {
         let out = self.view(t);
-        self.mark(out.null);
+        self.sought.push(out.null);
         out
     }
 
@@ -826,12 +1078,17 @@ impl Infer<'_> {
             let to = self.f.locals[&(target.clone(), p.name.clone())];
             let demanded = self.there.demanded.contains(&(target.clone(), i));
             let from = if demanded { self.present(*a) } else { *a };
-            self.flow(from, to);
+            let arrays = [from, to].iter().all(|t| *self.f.shape(*t) == Shape::Array);
+            if arrays && self.lent.contains(&(target.clone(), i)) {
+                self.lend((target.clone(), i), from, to);
+            } else {
+                self.flow(from, to);
+            }
         }
     }
 
     fn call(&mut self, function: Ty, args: &[Ty]) -> Ty {
-        let n = self.node(function).args.len();
+        let n = self.args(function).len();
         if n == 0 {
             return self.new(Shape::Unknown, vec![]);
         }
@@ -856,7 +1113,7 @@ impl Infer<'_> {
             ExprKind::Local(n) => self.known.contains(n),
             ExprKind::Op(op, _) => op.ends_with(".new"),
             ExprKind::Cast(inner) => inner.ty.is_prim(),
-            _ => false,
+            _ => self.there.sure.contains(&e.id) || self.there.values.contains(&e.id),
         };
         if there && !e.ty.is_prim() {
             self.known.insert(name.to_string());
@@ -896,7 +1153,8 @@ impl Infer<'_> {
                 let to = self.declare(name, ty);
                 if let Some(e) = init {
                     let from = self.expr(e);
-                    let sure = self.there.locals.contains(&(self.method.clone(), name.clone()));
+                    let sure = self.there.turns.contains(&e.id)
+                        || self.there.locals.contains(&(self.method.clone(), name.clone()));
                     self.flow(if sure { Ty { null: 0, ..from } } else { from }, to);
                     self.holds(name, e);
                 }
@@ -922,7 +1180,7 @@ impl Infer<'_> {
                 }
                 ends && otherwise && !e.is_empty()
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop { cond, update, body, after, .. } => {
                 let names: Vec<String> = self.known.iter().cloned().collect();
                 for n in names {
                     let one = Stmt { line: 0, kind: s.kind.clone() };
@@ -933,7 +1191,9 @@ impl Infer<'_> {
                 let mut inside = Vec::new();
                 if let Some(c) = cond {
                     self.expr(c);
-                    inside = narrows(c, true);
+                    if !after {
+                        inside = narrows(c, true);
+                    }
                 }
                 self.scope(body, &inside);
                 // The steps run where the test held and the body has not changed what it showed.
@@ -962,6 +1222,15 @@ impl Infer<'_> {
                         self.node(list).ordered = true;
                         self.order_of_views(over);
                     }
+                }
+                // The loop goes on over what the array was, and sees what is written there before.
+                if let ExprKind::Local(n) = &over.kind
+                    && matches!(over.ty, Type::Array(_))
+                    && crate::specialize::assigns(body, n)
+                    && sets_part(body, n)
+                {
+                    let what = "a loop over an array that it both changes and replaces".to_string();
+                    self.refuse(what.clone(), what, over.line);
                 }
                 self.known.retain(|n| !crate::specialize::assigns(body, n));
                 self.scope(body, &[]);
@@ -1039,18 +1308,29 @@ impl Infer<'_> {
         if e.line > 0 {
             self.line = e.line;
         }
-        let t = self.typed(e);
+        let mut t = self.typed(e);
+        let parts = !matches!(e.ty, Type::Class(..) | Type::Boxed(_)) && !e.ty.parts().is_empty();
+        let place = matches!(e.kind, ExprKind::Local(_) | ExprKind::Field { .. });
+        if parts && place && self.f.nodes[t.node as usize].args.is_empty() {
+            // A place for values of any kind, where a test has said that this one has parts.
+            let own = self.fresh(&e.ty);
+            self.unify(t.node, own.node);
+            t.node = own.node;
+        }
         self.f.exprs[e.id as usize] = Some(t);
         match &e.kind {
             _ if !self.there.values.contains(&e.id) => t,
             // What a map or a queue holds can be a missing value in its place.
             ExprKind::Op(name, args)
-                if matches!(name.as_str(), "map.get" | "map.known")
+                if matches!(name.as_str(), "map.get" | "map.known" | "map.remove")
                     || name.starts_with("deque.p") && !name.starts_with("deque.push") =>
             {
-                let held =
-                    self.arg(self.f.of(&args[0]), usize::from(name == "map.get" || name == "map.known"));
-                self.view(held)
+                let held = self.arg(self.f.of(&args[0]), usize::from(name.starts_with("map.")));
+                let held = self.view(held);
+                if name == "map.get" {
+                    self.f.exprs[e.id as usize] = Some(held);
+                }
+                held
             }
             _ => self.present(t),
         }
@@ -1112,7 +1392,12 @@ impl Infer<'_> {
             ExprKind::Assign { target, value } => {
                 let from = self.expr(value);
                 let to = self.place(target);
-                self.flow(from, to);
+                let sure = self.there.turns.contains(&value.id);
+                match &target.kind {
+                    _ if sure => self.flow(Ty { null: 0, ..from }, to),
+                    ExprKind::Index { .. } => self.keep(from, to),
+                    _ => self.flow(from, to),
+                }
                 if let ExprKind::Local(n) = &target.kind {
                     self.holds(n, value);
                 }
@@ -1142,6 +1427,7 @@ impl Infer<'_> {
                 let (a, b) = (self.expr(l), self.expr(r));
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     if matches!(l.kind, ExprKind::Null) || matches!(r.kind, ExprKind::Null) {
+                        self.asked.extend([a.null, b.null]);
                         self.unify(a.node, b.node);
                     } else {
                         for t in [a, b] {
@@ -1171,8 +1457,10 @@ impl Infer<'_> {
                 let b = self.expr(other);
                 self.known = before;
                 let out = self.fresh(&e.ty);
-                self.flow(a, out);
-                self.flow(b, out);
+                for (side, from) in [(t, a), (other, b)] {
+                    let sure = self.there.turns.contains(&side.id);
+                    self.flow(if sure { Ty { null: 0, ..from } } else { from }, out);
+                }
                 out
             }
             ExprKind::Cast(inner) => {
@@ -1308,7 +1596,7 @@ impl Infer<'_> {
                 let element = self.arg(out, 0);
                 for i in items {
                     let t = self.expr(i);
-                    self.flow(t, element);
+                    self.keep(t, element);
                 }
                 out
             }
@@ -1330,7 +1618,21 @@ impl Infer<'_> {
                         tys.push(self.expr(a));
                     }
                 }
+                // Containers hold what they get, and all else can look at it.
+                let holds =
+                    ["list.", "deque.", "map.", "set.", "array.", "heap.", "stream.", "iter.", "each."];
+                let looks = !holds.iter().any(|k| name.starts_with(k));
+                if looks
+                    && !matches!(name.as_str(), "len" | "is_empty" | "has" | "stream" | "iter" | "add_all")
+                {
+                    self.asked.extend(tys.iter().map(|t| t.null));
+                }
                 let out = self.operation(e, name, args, &tys);
+                if matches!(name.as_str(), "is_null" | "non_null_test")
+                    && let Some(tested) = self.node(out).args.first().copied()
+                {
+                    self.asked.push(tested.null);
+                }
                 for s in sources {
                     // A number or a truth has no order to give away.
                     if matches!(e.ty, Type::Set(_)) {
@@ -1359,6 +1661,20 @@ impl Infer<'_> {
                 }
                 if name.starts_with("input.next") {
                     self.mark(out.wide);
+                }
+                // The failure says what it could not read.
+                if name.ends_with(".parse")
+                    && let Some(from) = tys.first().filter(|t| *self.f.shape(**t) == Shape::Str).copied()
+                {
+                    let number = "java.lang.NumberFormatException";
+                    let told: Vec<Q> = self
+                        .f
+                        .messages
+                        .iter()
+                        .filter(|(k, _)| self.p.extends(number, k))
+                        .map(|m| m.1.wide)
+                        .collect();
+                    told.into_iter().for_each(|to| self.edge(from.wide, to));
                 }
                 out
             }
@@ -1425,6 +1741,10 @@ impl Infer<'_> {
                 self.expr(index);
                 self.arg(a, 0)
             }
+            ExprKind::Op(name, args) if name == crate::guards::LOCK => {
+                let of = self.expr(&args[0]);
+                self.arg(of, 0)
+            }
             _ => self.expr(target),
         };
         self.f.exprs[target.id as usize] = Some(t);
@@ -1472,6 +1792,7 @@ impl Infer<'_> {
     }
 
     fn show(&mut self, t: Ty, depth: u32) {
+        self.asked.push(t.null);
         let n = self.node(t);
         n.ordered = true;
         if depth < 6 {
@@ -1558,6 +1879,39 @@ impl Infer<'_> {
                 self.call(t[1], &[a]);
                 out(self)
             }
+            crate::guards::NEW => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                self.flow(t[0], to);
+                r
+            }
+            crate::guards::LOCK | crate::guards::OPEN => {
+                let of = self.arg(t[0], 0);
+                self.view(of)
+            }
+            "atomic.update" | "atomic.updated" => {
+                let r = out(self);
+                self.call(t[1], &[r]);
+                r
+            }
+            "task.spawn" => {
+                let r = out(self);
+                let made = self.call(t[0], &[]);
+                let to = self.arg(r, 0);
+                self.flow(made, to);
+                r
+            }
+            "task.join" => {
+                let of = self.arg(t[0], 0);
+                self.view(of)
+            }
+            "task.join_all" => {
+                let r = out(self);
+                let of = self.arg(t[0], 0);
+                let (from, to) = (self.arg(of, 0), self.arg(r, 0));
+                self.flow(from, to);
+                r
+            }
             "for_each" | "iter.for_each" | "stream.for_each" => {
                 let a = self.arg(t[0], 0);
                 self.call(t[1], &[a]);
@@ -1597,7 +1951,9 @@ impl Infer<'_> {
                 r
             }
             // ---- lists, arrays, queues
-            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" => out(self),
+            "list.new" | "deque.new" | "sb.new" | "list.sized" | "array.empty" | crate::made::PLACE => {
+                out(self)
+            }
             "heap.new" => {
                 let r = out(self);
                 self.made(r, Made::Heap)
@@ -1643,7 +1999,7 @@ impl Infer<'_> {
                     self.flow(from, to);
                 } else {
                     for a in t {
-                        self.flow(*a, to);
+                        self.keep(*a, to);
                     }
                 }
                 if name == "set.of" {
@@ -1668,7 +2024,7 @@ impl Infer<'_> {
                 if name.starts_with("deque") {
                     self.put(t[1], to, t[0]);
                 } else {
-                    self.flow(t[1], to);
+                    self.keep(t[1], to);
                 }
                 out(self)
             }
@@ -1689,7 +2045,7 @@ impl Infer<'_> {
             "list.insert" | "list.set" => {
                 self.write(&args[0], t[0]);
                 let to = self.arg(t[0], 0);
-                self.flow(t[2], to);
+                self.keep(t[2], to);
                 if name == "list.set" { self.view(to) } else { out(self) }
             }
             "array.fill" | "list.fill" => {
@@ -1875,8 +2231,8 @@ impl Infer<'_> {
             "map.put" | "map.put_if_absent" => {
                 self.write(&args[0], t[0]);
                 let (k, v) = (self.arg(t[0], 0), self.arg(t[0], 1));
-                self.flow(t[1], k);
-                self.flow(t[2], v);
+                self.keep(t[1], k);
+                self.keep(t[2], v);
                 self.missing(v)
             }
             "map.compute_if_absent" => {
@@ -2132,6 +2488,14 @@ impl Infer<'_> {
                 self.flow(made, to);
                 r
             }
+            "stream.until_none" => {
+                let r = out(self);
+                let made = self.call(t[0], &[]);
+                let there = self.present(made);
+                let to = self.arg(r, 0);
+                self.flow(there, to);
+                r
+            }
             "stream.fold" => {
                 let a = self.arg(t[0], 0);
                 let r = self.view(t[1]);
@@ -2181,7 +2545,7 @@ impl Infer<'_> {
                 let key = t.get(usize::from(name.starts_with("cmp.then"))).copied();
                 if let Some(key) = key {
                     // `then` takes a key or another order.
-                    if self.node(key).args.len() == 3 {
+                    if self.args(key).len() == 3 {
                         self.call(key, &[a, a]);
                     } else {
                         let k = self.call(key, &[a]);
@@ -2329,6 +2693,11 @@ impl Infer<'_> {
                 }
                 r
             }
+            "sys.known" => {
+                let r = out(self);
+                self.mark(r.dynamic);
+                r
+            }
             "found.text" | "match.text" | "match.maybe" => {
                 let r = out(self);
                 self.edge(t[0].wide, r.wide);
@@ -2387,7 +2756,7 @@ impl Infer<'_> {
     /// What collecting elements `a` with the collector `c` gives.
     fn collected(&mut self, c: &Expr, a: Ty) -> Ty {
         let ExprKind::Op(name, args) = &c.kind else {
-            let place = self.p.place(&self.method.0, c.line);
+            let place = self.p.place_in(&self.method, c.line);
             let what = "a collector that is not named where it is used".to_string();
             self.refuse(format!("{place}: {what}"), what, c.line);
             return self.fresh(&Type::Any);
@@ -2557,6 +2926,20 @@ pub fn breaks(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether `body` assigns an element of the local `name`.
+fn sets_part(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    let mut look = |e: &Expr| {
+        if let ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } = &e.kind
+            && let ExprKind::Index { array, .. } = &target.kind
+        {
+            found |= matches!(&array.kind, ExprKind::Local(n) if n == name);
+        }
+    };
+    walk(body, &mut look, &mut |_| {});
+    found
+}
+
 fn labelled_breaks(body: &[Stmt]) -> bool {
     let mut found = false;
     walk(body, &mut |_| {}, &mut |s| found |= matches!(&s.kind, StmtKind::Break(Some(_))));
@@ -2608,6 +2991,7 @@ pub fn pure(e: &Expr) -> bool {
             matches!(
                 name.as_str(),
                 "len"
+                    | crate::guards::LOCK
                     | "map.known"
                     | "is_empty"
                     | "array.len"

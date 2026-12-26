@@ -1,61 +1,98 @@
 //! Writes the closed program as Rust, by the plan. Only what `main` leads to is written: a function
 //! is written when code that is written calls it.
 
+pub mod added;
 pub mod alike;
 mod arguments;
 pub mod arms;
 mod bindings;
 mod body;
+pub mod cases;
+pub mod certain;
 mod chains;
-mod edits;
+pub mod changed;
+mod compared;
+pub mod direct;
+pub mod edits;
+mod ends;
 mod exceptions;
 mod expr;
+pub mod fields;
 pub mod first;
+pub mod flat;
+pub mod function_names;
 mod given;
+pub mod guards;
 pub mod hashes;
+mod hidden;
 pub mod holders;
 pub mod ids;
 mod items;
+pub mod iterated;
 mod known;
 mod lasting;
 mod lent;
 mod library;
 mod literal;
+pub mod locks;
+pub mod looked;
+pub mod lookups;
 mod made;
 pub mod maker;
 mod matches;
+pub mod maybe;
 pub mod methods;
 mod moves;
 pub mod named;
 pub mod narrowed;
 mod numbers;
+pub mod one_name;
 mod opened;
 mod ops;
 mod orders;
+pub mod otherwise;
+pub mod outright;
+pub mod parted;
 pub mod parts;
+pub mod plainly;
 mod present;
+
 mod queues;
 mod regexes;
 mod renewed;
 pub mod root;
 mod scopes;
+pub mod shorter;
 mod shown;
 mod signed;
+mod signs;
 pub mod stacks;
+pub mod steady;
+pub mod steps;
 mod streams;
+pub mod stripped;
 pub mod syntax;
 mod tables;
+pub mod tails;
 mod text;
+mod threads;
 pub mod together;
 mod tries;
-mod typed;
+pub mod twins;
+pub mod typed;
 mod types;
+mod unchanged;
 pub mod unfolded;
+pub mod unlocked;
+pub mod usual;
+pub mod whole;
 
 pub use body::frozen;
 pub use expr::mentions;
 pub use given::{closing, split};
+pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
+pub use signs::orderly;
 pub use text::{Separator, separator, whole_match};
 use tries::{Exit, Exits};
 
@@ -120,6 +157,8 @@ pub struct Local {
     pub fields: Option<HashMap<String, Local>>,
     /// The parameter it is.
     pub param: Option<usize>,
+    /// The parameter it is of a function that is a value, with the kind of that.
+    pub given: Option<(u32, usize)>,
     /// A parameter that its callers give away.
     pub owned: bool,
     /// It is a `usize`.
@@ -138,6 +177,12 @@ pub struct Local {
     pub vec: bool,
     /// It lends an object of a pool: it is not the place of one.
     pub object: bool,
+    /// It stands for an element, up to where its container changes.
+    pub part: bool,
+    /// It is a closure that is only called here and lent to others: nobody keeps it.
+    pub closure: bool,
+    /// Its name is a loan of the whole `Option`.
+    pub lent: bool,
 }
 
 impl Local {
@@ -152,6 +197,7 @@ impl Local {
             parts: Vec::new(),
             fields: None,
             param: None,
+            given: None,
             owned: false,
             size: false,
             natural: false,
@@ -161,6 +207,9 @@ impl Local {
             string: None,
             vec: false,
             object: false,
+            part: false,
+            closure: false,
+            lent: false,
         }
     }
 }
@@ -219,6 +268,14 @@ pub enum MapKind {
     Linked,
 }
 
+/// The names of the functions of a type, or of those that are in none.
+#[derive(Default)]
+struct Names {
+    taken: HashSet<String>,
+    /// The names, by what has them.
+    of: HashMap<String, String>,
+}
+
 pub struct Gen<'a> {
     pub p: &'a Closed,
     pub f: &'a Facts,
@@ -236,7 +293,12 @@ pub struct Gen<'a> {
     mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
     names: HashMap<usize, String>,
-    taken: HashMap<String, HashMap<String, String>>,
+    /// The statics that are in a part of what the program shares: the field for that, and what they are
+    /// called there.
+    shares: HashMap<(String, String), (String, String)>,
+    /// The types of those parts, by the fields.
+    share_types: BTreeMap<String, String>,
+    taken: HashMap<String, Names>,
     /// The functions, by where they go and where they were in the program.
     written: BTreeMap<(items::Section, u32, u32, MethodKey), String>,
     functions: BTreeMap<MethodKey, String>,
@@ -257,10 +319,19 @@ pub struct Gen<'a> {
     pub statics_used: BTreeSet<(String, String)>,
     /// Whether the constant tables that were looked at can be arrays of arrays.
     pub tables: std::cell::RefCell<HashMap<(String, String), bool>>,
+    /// Whether a static is a constant, where that has been asked.
+    pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
+    pub held: std::cell::RefCell<HashMap<(String, String), Option<unchanged::Held>>>,
+    /// The names of the statics that are worked out when something first asks for them.
+    late: HashSet<String>,
     /// Enums whose constants are listed somewhere.
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
     pub kinds: BTreeSet<String>,
+    /// Names for what a comparison found, as an `Ordering`.
+    pub signs: HashMap<String, String>,
+    /// The text of the next container is that of what is in it from its end.
+    pub from_end: bool,
     /// The builder that the next statement empties.
     pub cleared: Option<String>,
     /// The value that the next statement gives all elements of the array that this one makes: the
@@ -271,6 +342,10 @@ pub struct Gen<'a> {
     /// The names that the messages of caught failures have where they were taken out of them, and
     /// whether the message can be missing.
     pub messages: HashMap<String, (String, bool)>,
+    /// The kinds of failures that the variable of a `catch` can hold.
+    pub caught: HashMap<String, Vec<String>>,
+    /// Those of these variables that the program has one use for, and once at the most.
+    pub asked_once: HashSet<String>,
     /// The program shows the text of a failure, which begins with its class.
     pub errors_shown: bool,
     /// The expressions being written, and which failures of each have a form that was chosen for
@@ -307,6 +382,8 @@ pub struct Gen<'a> {
     this_class: String,
     ret: body::Ret,
     around: Vec<Around>,
+    /// The locals of the scope of threads that is being written.
+    inside: HashSet<String>,
     /// The matches around that give a value: the label, whether it is used, the type, and how much
     /// is around the match.
     yields: Vec<(String, bool, Ty, usize)>,
@@ -322,6 +399,8 @@ pub struct Gen<'a> {
     this_changed: bool,
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
+    /// Whether the program compares exceptions.
+    kinds_compared: bool,
     names_used: HashSet<String>,
     /// The parameters that lend what the method made itself, each with the local that keeps it, and
     /// whether that one gets several values.
@@ -334,6 +413,10 @@ pub struct Gen<'a> {
     handed: usize,
     /// Whether a new function has to say its type, as nothing around it does.
     names_functions: bool,
+    /// The next function that is written is what a local begins with: nothing else says its type.
+    alone: bool,
+    /// The function that is written next goes straight to a call, which says what it takes.
+    given_away: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -352,8 +435,12 @@ pub struct Gen<'a> {
     top: bool,
     /// Those statements.
     pre: String,
+    /// What comes after the statement, where something can.
+    post: Option<String>,
     /// The locals that the method reads, and how often it assigns each.
     reads: HashSet<String>,
+    /// The functions that it calls: what a pattern names is not called the same.
+    called: HashSet<String>,
     assignments: HashMap<String, usize>,
     /// The kind of function value whose body is being written.
     function: Option<u32>,
@@ -364,6 +451,10 @@ pub struct Gen<'a> {
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
+    /// The new arrays that something is asked of at once: no place says their type.
+    untold: HashSet<u32>,
+    /// The array that the copy at hand is of, if it is given up right after that.
+    given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
@@ -419,12 +510,18 @@ pub fn snake(name: &str) -> String {
         "" => "unnamed".into(),
         "type" => "kind".into(),
         "move" => "mv".into(),
+        "in" => "input".into(),
+        "ref" => "reference".into(),
+        "match" => "matched".into(),
+        "mod" => "module".into(),
+        "fn" => "function".into(),
+        "use" => "usage".into(),
         "self" => "this_".into(),
-        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "fn"
-        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "mut" | "pub" | "ref"
-        | "return" | "static" | "struct" | "super" | "trait" | "true" | "unsafe" | "use" | "where"
-        | "while" | "async" | "await" | "dyn" | "box" | "final" | "macro" | "override" | "priv"
-        | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen" | "world" => format!("{out}_"),
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern" | "false" | "for"
+        | "if" | "impl" | "let" | "loop" | "mut" | "pub" | "return" | "static" | "struct" | "super"
+        | "trait" | "true" | "unsafe" | "where" | "while" | "async" | "await" | "dyn" | "box" | "final"
+        | "macro" | "override" | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try" | "gen"
+        | "world" => format!("{out}_"),
         _ if out.starts_with(|c: char| c.is_ascii_digit()) => format!("n{out}"),
         _ => out,
     }
@@ -436,12 +533,33 @@ fn words_of(ty: &str) -> String {
     words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
 }
 
+/// The words for what the type variables of a class stand for: `StringInt` for `Table<Str,I32>`.
+pub fn arguments(name: &str) -> String {
+    let inside = name.split_once('<').map_or("", |x| x.1);
+    inside
+        .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
+        .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
+        .filter(|w| w.len() > 1 && *w != "Boxed")
+        .map(|w| match w {
+            "Str" => "String".to_string(),
+            "I32" => "Int".to_string(),
+            "I64" => "Long".to_string(),
+            "F64" => "Double".to_string(),
+            _ => camel(w),
+        })
+        .collect()
+}
+
 pub fn camel(name: &str) -> String {
     let shouted = name.chars().all(|c| !c.is_lowercase());
     let mut out = String::new();
     for word in name.split(|c: char| !c.is_alphanumeric()) {
         let mut chars = word.chars();
         if let Some(c) = chars.next() {
+            // `JDK1_2` is no `JDK12`.
+            if c.is_ascii_digit() && out.ends_with(|c: char| c.is_ascii_digit()) {
+                out.push('_');
+            }
             out.extend(c.to_uppercase());
             if shouted {
                 out.extend(chars.flat_map(char::to_lowercase));
@@ -450,7 +568,12 @@ pub fn camel(name: &str) -> String {
             }
         }
     }
-    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) { format!("N{out}") } else { out }
+    match out.as_str() {
+        // A word of Rust's own.
+        "Self" => "Itself".to_string(),
+        text if text.is_empty() || text.starts_with(|c: char| c.is_ascii_digit()) => format!("N{out}"),
+        _ => out,
+    }
 }
 
 pub fn shout(name: &str) -> String {
@@ -461,10 +584,12 @@ pub fn shout(name: &str) -> String {
     }
 }
 
-/// Names of types that Rust programs take for granted.
-pub const TAKEN: [&str; 21] = [
+/// Names of types that Rust programs take for granted, and of traits: where a type is called like one
+/// of these, its methods are not found.
+pub const TAKEN: [&str; 32] = [
     "Box", "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Rc", "HashMap", "HashSet",
     "BTreeMap", "BTreeSet", "VecDeque", "World", "Error", "Self", "Ordering", "Default", "Iterator",
+    "ToString", "Clone", "Eq", "Ord", "From", "Into", "Extend", "Drop", "Fn", "FnMut", "FnOnce",
 ];
 
 impl<'a> Gen<'a> {
@@ -488,6 +613,8 @@ impl<'a> Gen<'a> {
             mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
             names: HashMap::new(),
+            shares: HashMap::new(),
+            share_types: BTreeMap::new(),
             taken: HashMap::new(),
             written: BTreeMap::new(),
             functions: BTreeMap::new(),
@@ -502,13 +629,20 @@ impl<'a> Gen<'a> {
             derives: BTreeMap::new(),
             statics_used: BTreeSet::new(),
             tables: Default::default(),
+            constants: Default::default(),
+            held: Default::default(),
+            late: HashSet::new(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
+            signs: HashMap::new(),
+            from_end: false,
             cleared: None,
             even: None,
             error_names: BTreeSet::new(),
             errors_shown: false,
             messages: HashMap::new(),
+            caught: HashMap::new(),
+            asked_once: HashSet::new(),
             doing: Vec::new(),
             chosen: Default::default(),
             sources: Default::default(),
@@ -529,6 +663,7 @@ impl<'a> Gen<'a> {
             this_class: String::new(),
             ret: body::Ret::Nothing,
             around: Vec::new(),
+            inside: HashSet::new(),
             yields: Vec::new(),
             chars: Vec::new(),
             limits: Vec::new(),
@@ -541,7 +676,10 @@ impl<'a> Gen<'a> {
             without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
+            kinds_compared: false,
             handed: 0,
+            alone: false,
+            given_away: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),
@@ -552,7 +690,9 @@ impl<'a> Gen<'a> {
             beside: false,
             top: false,
             pre: String::new(),
+            post: None,
             reads: HashSet::new(),
+            called: HashSet::new(),
             assignments: HashMap::new(),
             function: None,
             pair: false,
@@ -562,10 +702,35 @@ impl<'a> Gen<'a> {
             worth: None,
             offered: None,
             emptied: Vec::new(),
+            untold: HashSet::new(),
+            given_up: None,
             parting: HashSet::new(),
         };
         g.name_families();
+        g.name_shares();
         g
+    }
+
+    /// Names the parts of what the program shares after the objects that they were.
+    fn name_shares(&mut self) {
+        let mut parts: Vec<_> = crate::only::parts(self.p).into_iter().collect();
+        parts.sort();
+        let left = crate::only::left(self.p);
+        for (key, (of, field)) in parts {
+            let short = self.p.classes[&of].short.clone();
+            let part = self.function_name("statics", &of, &snake(&short), "part");
+            let own = self.function_name(&format!("in {part}"), &format!("{key:?}"), &snake(&field), "other");
+            if !self.share_types.contains_key(&part) {
+                let family = self.plan.family_of.get(&of).and_then(|i| self.names.get(i));
+                let mut name = family.cloned().unwrap_or_else(|| camel(&short));
+                let other = TAKEN.contains(&name.as_str()) || self.names.values().any(|n| *n == name);
+                if family.is_none() && other || left.contains(&of) {
+                    name.push_str("State");
+                }
+                self.share_types.insert(part.clone(), name);
+            }
+            self.shares.insert(key, (part, own));
+        }
     }
 
     fn name_families(&mut self) {
@@ -584,18 +749,9 @@ impl<'a> Gen<'a> {
             let class = &self.p.classes[&family.name];
             let base = camel(&class.short);
             let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
-            let arguments = || -> String {
-                let inside = family.name.split_once('<').map_or("", |x| x.1);
-                inside
-                    .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
-                    .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
-                    .filter(|w| w.len() > 1)
-                    .map(camel)
-                    .collect()
-            };
             let mut name = base.clone();
             if taken(&name) || used.contains_key(&name) {
-                name = format!("{base}{}", arguments());
+                name = format!("{base}{}", arguments(&family.name));
             }
             if taken(&name) || used.contains_key(&name) {
                 // The class around it tells two of the same name apart.
@@ -622,7 +778,7 @@ impl<'a> Gen<'a> {
 
     pub fn error(&mut self, what: impl Into<String>) -> String {
         let place = if self.line > 0 {
-            format!("{}: ", self.p.place(&self.method.0, self.line))
+            format!("{}: ", self.p.place_in(&self.method, self.line))
         } else {
             String::new()
         };
@@ -678,7 +834,24 @@ impl<'a> Gen<'a> {
 
     /// A name for a local that hides nothing.
     pub fn local_name(&mut self, core: &str) -> String {
-        snake(core.split('#').next().unwrap_or(core))
+        let name = snake(core.split('#').next().unwrap_or(core));
+        if name == "it" && self.is_sought(core) { "x".to_string() } else { name }
+    }
+
+    /// Whether something looks for what the local has: Rust's `|it| *it == x` has an `it` of its own.
+    fn is_sought(&self, core: &str) -> bool {
+        const LOOKS: [&str; 7] = ["has", "index_of", "position", "remove", "retain", "frequency", "map.get"];
+        let Some(body) = self.p.methods.get(&self.method).and_then(|m| m.body.as_ref()) else { return false };
+        let mut found = false;
+        let mut see = |e: &Expr| {
+            if let ExprKind::Op(name, args) = &e.kind
+                && LOOKS.iter().any(|l| name.contains(l))
+            {
+                found |= args.iter().skip(1).any(|a| body::mentions_local(a, core));
+            }
+        };
+        walk(body, &mut see, &mut |_| {});
+        found
     }
 
     pub fn is_copy(&self, t: Ty) -> bool {
@@ -927,6 +1100,9 @@ impl<'a> Gen<'a> {
             Shape::Str => if self.f.dynamic(t) { "String" } else { "&'static str" }.to_string(),
             Shape::Builder => "String".to_string(),
             Shape::Lib(name) => match crate::kinds::kind(name) {
+                Some(kind) if self.d.has(&Repair::Several(self.f.root(t.node))) => {
+                    format!("Arc<{}>", kind.owned)
+                }
                 Some(kind) => kind.owned.to_string(),
                 None => self.error(format!("the type {name}")),
             },
@@ -959,8 +1135,16 @@ impl<'a> Gen<'a> {
                 if let [one] = &parts[..] { format!("({one},)") } else { format!("({})", parts.join(", ")) }
             }
             Shape::Opt => format!("Option<{}>", self.ty_there(n.args[0])),
+            Shape::Fn if self.f.is_pointer(t) => self.function_ty(t).replacen("dyn Fn(", "fn(", 1),
             Shape::Fn => format!("Rc<{}>", self.function_ty(t)),
             Shape::Iter => "usize".to_string(),
+            Shape::Guarded => {
+                let guarded = format!("Mutex<{}>", self.ty(n.args[0]));
+                let several = self.d.has(&Repair::Several(self.f.root(t.node)));
+                if several { format!("Arc<{guarded}>") } else { guarded }
+            }
+            // Only what is in a scope has one, and its type goes without saying.
+            Shape::Task => "_".to_string(),
             Shape::Stream | Shape::Collector => self.error("a stream kept in a variable"),
         }
     }
@@ -973,9 +1157,20 @@ impl<'a> Gen<'a> {
     pub fn function_ty(&mut self, t: Ty) -> String {
         let args = self.f.node(t).args.clone();
         let (ret, params) = args.split_last().expect("a function has a result");
-        let params: Vec<String> = params.iter().map(|p| self.param_ty(*p, false)).collect();
-        let ret =
-            if *self.f.shape(*ret) == Shape::Void { String::new() } else { format!(" -> {}", self.ty(*ret)) };
+        let node = self.f.root(t.node);
+        let changed = |i| self.d.mutable_given.contains(&(node, i));
+        let changed: Vec<bool> = (0..params.len()).map(changed).collect();
+        let params: Vec<String> = params.iter().zip(changed).map(|(p, c)| self.param_ty(*p, c)).collect();
+        let nothing = *self.f.shape(*ret) == Shape::Void;
+        let ret = if nothing { "()".to_string() } else { self.ty(*ret) };
+        let ret = if self.function_fails(self.f.root(t.node)) {
+            self.helpers.insert("Error");
+            format!(" -> Result<{ret}, {}>", self.error_type())
+        } else if nothing {
+            String::new()
+        } else {
+            format!(" -> {ret}")
+        };
         let mut params = params;
         if let Some(level) = self.d.fn_world.get(&self.f.root(t.node)) {
             params.push(if *level == 2 { "&mut World" } else { "&World" }.to_string());
@@ -1020,7 +1215,7 @@ impl<'a> Gen<'a> {
         if null { format!("Option<{inner}>") } else { inner }
     }
 
-    pub fn repr_of_field(&mut self, class: &str, name: &str) -> (Ty, bool) {
+    pub fn repr_of_field(&self, class: &str, name: &str) -> (Ty, bool) {
         let t = self.f.fields[&(class.to_string(), name.to_string())];
         let null = self.f.null(t) || self.plan.optional.contains(&(class.to_string(), name.to_string()));
         (t, null)
@@ -1037,29 +1232,29 @@ impl<'a> Gen<'a> {
     /// The name of a function, unique in the type (or the module) that it is written in.
     pub fn function_name(&mut self, scope: &str, key: &str, base: &str, more: &str) -> String {
         let names = self.taken.entry(scope.to_string()).or_default();
-        if let Some((n, _)) = names.iter().find(|(_, k)| *k == key) {
-            return n.clone();
+        if let Some(name) = names.of.get(key) {
+            return name.clone();
         }
         let mut name = base.to_string();
-        if names.contains_key(&name) {
+        if names.taken.contains(&name) {
             name = format!("{}_{more}", base.trim_end_matches('_'));
         }
         let mut n = 2;
-        while names.contains_key(&name) {
+        while names.taken.contains(&name) {
             name = format!("{base}_{n}");
             n += 1;
         }
-        names.insert(name.clone(), key.to_string());
+        names.taken.insert(name.clone());
+        names.of.insert(key.to_string(), name.clone());
         name
     }
 
     pub fn finish(mut self) -> Result<Written, Refusal> {
         let entry = self.p.entry.clone();
         self.name_pools();
-        self.taken
-            .entry(String::new())
-            .or_default()
-            .insert("main".into(), format!("{}.{}", entry.0, entry.1));
+        let free = self.taken.entry(String::new()).or_default();
+        free.taken.insert("main".into());
+        free.of.insert(format!("{}.{}", entry.0, entry.1), "main".into());
         self.want(Wanted::Method(entry));
         crate::passed_step("    planned");
         let main;
@@ -1073,7 +1268,8 @@ impl<'a> Gen<'a> {
             if self.work.is_empty() {
                 let before = self.written.clone();
                 self.name_objects();
-                main = if self.written == before { text } else { self.assemble() };
+                let text = if self.written == before { text } else { self.assemble() };
+                main = unchanged::asked_directly(&text, &self.late);
                 break;
             }
         }
@@ -1111,6 +1307,8 @@ impl<'a> Gen<'a> {
         texts.push((self.p.entry.clone(), entry));
         let flat = |(i, f): (usize, &Family)| self.names.get(&i).filter(|_| f.form == Form::Flat).cloned();
         let kinds: Vec<String> = self.plan.families.iter().enumerate().filter_map(flat).collect();
+        let apart = self.plan.families.iter().enumerate().filter(|(_, f)| f.storage == Storage::Owned);
+        let single = apart.filter_map(|(i, f)| Some((self.names.get(&i)?.clone(), f.name.clone()))).collect();
         let mut written = Written {
             functions: self.functions,
             main,
@@ -1119,6 +1317,7 @@ impl<'a> Gen<'a> {
             texts,
             fields,
             pools,
+            single,
         };
         written.one_for_all_kinds(&kinds);
         Ok(written)
@@ -1138,6 +1337,8 @@ pub struct Written {
     pub fields: HashMap<(String, String), Vec<(String, String)>>,
     /// The lists of the objects that others know by an id.
     pub pools: Vec<ids::Pool>,
+    /// The structs whose objects cannot be copied, by their names, and the families that they are of.
+    pub single: HashMap<String, String>,
 }
 
 pub fn group_of(p: &Closed, plan: &Plan, k: &MethodKey) -> MethodKey {

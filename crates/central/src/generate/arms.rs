@@ -3,10 +3,11 @@
 //! like it one after the other, are the arms of one `match n`.
 
 mod plain;
+pub mod unpacked;
 mod walk;
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, bare, is_name, names_in, type_name};
+use super::syntax::{all_functions, bare, is_name, names_in, parsed, type_name};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
 use std::ops::Range;
@@ -29,6 +30,8 @@ struct Accessor {
     variants: Vec<String>,
     field: String,
     copies: bool,
+    /// The method that makes a loan of what is in the field: `as_ref`, or none.
+    how: &'static str,
 }
 
 pub struct Kinds {
@@ -52,7 +55,7 @@ pub enum Less {
 /// The program with patterns for its tests, and the functions that are new, with less for those of
 /// `refused`.
 pub fn armed(text: &str, refused: &HashMap<String, Less>) -> Option<(String, HashSet<String>)> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let kinds = Kinds::new(text, &file);
     let mut edits = Edits::new(text);
     let mut changed = HashSet::new();
@@ -89,11 +92,40 @@ pub struct Functions(Vec<(Range<usize>, String)>);
 
 impl Functions {
     pub fn of(text: &str) -> Functions {
-        let Ok(file) = syn::parse_file(text) else { return Functions(Vec::new()) };
+        let Some(file) = parsed(text) else { return Functions(Vec::new()) };
         let all = all_functions(&file);
         let all =
             all.map(|(of, _, sig, block)| (at(sig).start..at(block).end, format!("{of}::{}", sig.ident)));
         Functions(all.collect())
+    }
+
+    /// The program `new` with the functions of `old` that have the names.
+    pub fn kept(old: &str, new: &str, names: &HashSet<String>) -> String {
+        if names.is_empty() {
+            return new.to_string();
+        }
+        let from = Functions::of(old);
+        let each: Vec<(&String, Vec<&str>)> =
+            names.iter().map(|name| (name, from.named(name).map(|at| &old[at]).collect())).collect();
+        Functions::with(new, &each.iter().map(|(name, texts)| (name.as_str(), &texts[..])).collect())
+    }
+
+    /// The program with other texts for some functions, where there are as many as it has of the name.
+    pub fn with(text: &str, others: &HashMap<&str, &[&str]>) -> String {
+        let all = Functions::of(text);
+        let mut edits = Edits::new(text);
+        for (name, others) in others {
+            let here: Vec<At> = all.named(name).collect();
+            if here.len() == others.len() {
+                here.into_iter().zip(*others).for_each(|(at, other)| edits.put(at, *other));
+            }
+        }
+        edits.rendered(&(0..text.len()))
+    }
+
+    /// Where the functions with the name are.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = At> {
+        self.0.iter().filter(move |(_, n)| n == name).map(|(at, _)| at.clone())
     }
 
     /// The function that has the place in it.
@@ -109,6 +141,8 @@ struct Bind {
     field: String,
     name: String,
     by_ref: bool,
+    /// `ref mut`.
+    changes: bool,
 }
 
 /// One of the kinds in a pattern.
@@ -314,8 +348,13 @@ impl Kinds {
         if subject != if by_kind.is_some() { "self.kind" } else { "self" } {
             return None;
         }
-        let [one, other] = &m.arms[..] else { return None };
-        if !matches!(other.pat, Pat::Wild(_)) || !leaves_expr(&other.body) || one.guard.is_some() {
+        let one = match &m.arms[..] {
+            [one, other] if matches!(other.pat, Pat::Wild(_)) && leaves_expr(&other.body) => one,
+            // All kinds have it.
+            [one] if !matches!(one.pat, Pat::Wild(_)) => one,
+            _ => return None,
+        };
+        if one.guard.is_some() {
             return None;
         }
         let pattern = self.pattern(&one.pat, of)?;
@@ -324,13 +363,18 @@ impl Kinds {
             return None;
         }
         let given = plain(&one.body);
+        let how = ["as_ref", "as_deref"].into_iter().find(|h| given == format!("{}.{h}()", bind.name));
+        let given = if how.is_some() { bind.name.clone() } else { given };
         let given = given.trim_start_matches(['&', '*', '(']).trim_end_matches(')');
         if given != bind.name {
             return None;
         }
         let variants: Vec<String> = pattern.alts.iter().map(|a| a.name.clone()).collect();
         let copies = variants.iter().all(|v| self.field(of, v, &bind.field).is_some_and(|f| f.2));
-        Some((of.to_string(), Accessor { variants, field: bind.field.clone(), copies }))
+        Some((
+            of.to_string(),
+            Accessor { variants, field: bind.field.clone(), copies, how: how.unwrap_or("") },
+        ))
     }
 
     fn variant(&self, of: &str, name: &str) -> Option<&Variant> {
@@ -362,13 +406,14 @@ impl Kinds {
                         let (syn::Member::Named(field), Pat::Ident(i)) = (&f.member, &*f.pat) else {
                             return None;
                         };
-                        if i.mutability.is_some() || i.subpat.is_some() {
+                        if i.mutability.is_some() && i.by_ref.is_none() || i.subpat.is_some() {
                             return None;
                         }
                         binds.push(Bind {
                             field: field.to_string(),
                             name: i.ident.to_string(),
                             by_ref: i.by_ref.is_some(),
+                            changes: i.mutability.is_some(),
                         });
                     }
                     (&s.path, binds)
@@ -376,11 +421,16 @@ impl Kinds {
                 Pat::TupleStruct(t) => {
                     let binds = match t.elems.iter().collect::<Vec<_>>()[..] {
                         [Pat::Rest(_) | Pat::Wild(_)] => Vec::new(),
-                        [Pat::Ident(i)] if i.mutability.is_none() && i.subpat.is_none() => vec![Bind {
-                            field: "0".into(),
-                            name: i.ident.to_string(),
-                            by_ref: i.by_ref.is_some(),
-                        }],
+                        [Pat::Ident(i)]
+                            if (i.mutability.is_none() || i.by_ref.is_some()) && i.subpat.is_none() =>
+                        {
+                            vec![Bind {
+                                field: "0".into(),
+                                name: i.ident.to_string(),
+                                by_ref: i.by_ref.is_some(),
+                                changes: i.mutability.is_some(),
+                            }]
+                        }
                         _ => return None,
                     };
                     (&t.path, binds)
@@ -409,7 +459,11 @@ impl Kinds {
             }
             let mut parts: Vec<String> = Vec::new();
             for b in &a.binds {
-                let by = if b.by_ref { "ref " } else { "" };
+                let by = match (b.by_ref, b.changes) {
+                    (true, true) => "ref mut ",
+                    (true, false) => "ref ",
+                    _ => "",
+                };
                 let whole = v.tuple || b.field == b.name;
                 parts.push(if whole {
                     format!("{by}{}", b.name)
@@ -519,6 +573,7 @@ impl Function<'_> {
         self.copied(item)
             .or_else(|| self.chain(item))
             .or_else(|| self.else_chain(item))
+            .or_else(|| self.goes_on(item))
             .or_else(|| self.taken_apart(item))
             .or_else(|| self.tested(item))
             .or_else(|| self.guarded(item))
@@ -528,7 +583,7 @@ impl Function<'_> {
             .or_else(|| self.plainer(item).filter(|_| self.more))
     }
 
-    fn at<'t>(&'t self, node: &impl syn::spanned::Spanned) -> &'t str {
+    fn at<'t>(&'t self, node: &(impl syn::spanned::Spanned + 'static)) -> &'t str {
         &self.text[at(node)]
     }
 
@@ -569,10 +624,10 @@ impl Function<'_> {
                 if let (Pat::Ident(i), Some(init)) = (&l.pat, &l.init)
                     && i.ident == self.name
                 {
-                    self.found = Some(!matches!(
-                        &*init.expr,
-                        Expr::Index(_) | Expr::Field(_) | Expr::Call(_) | Expr::Struct(_)
-                    ));
+                    self.found = Some(match &*init.expr {
+                        Expr::MethodCall(c) => c.method != "clone",
+                        e => !matches!(e, Expr::Index(_) | Expr::Field(_) | Expr::Call(_) | Expr::Struct(_)),
+                    });
                 }
                 visit::visit_local(self, l);
             }
@@ -757,28 +812,78 @@ impl Function<'_> {
         None
     }
 
+    /// The tests of an `if` and of those in its `else`, where each of them leaves if it holds.
+    fn leaving(&self, i: &'static syn::ExprIf) -> Option<Vec<(Test<'static>, &'static syn::Block)>> {
+        let test = self.test(&i.cond).filter(|_| leaves(&i.then_branch))?;
+        let Some((_, other)) = &i.else_branch else { return Some(vec![(test, &i.then_branch)]) };
+        let Expr::If(other) = &**other else { return None };
+        let mut all = vec![(test, &i.then_branch)];
+        all.extend(self.leaving(other)?);
+        (!all.iter().any(|(t, _)| t.negative)).then_some(all)
+    }
+
+    /// `match kind { A => return 1, _ => {} } 0`: what comes after the match belongs to the one arm
+    /// that goes on.
+    fn goes_on(&self, item: Item) -> Option<String> {
+        for (block, tail) in self.blocks(item) {
+            if !tail {
+                continue;
+            }
+            for (i, s) in block.stmts.iter().enumerate() {
+                let (Stmt::Expr(Expr::Match(m), _), Some(next)) = (s, block.stmts.get(i + 1)) else {
+                    continue;
+                };
+                let nothing = |e: &Expr| matches!(e, Expr::Block(b) if b.block.stmts.is_empty());
+                let (on, left): (Vec<_>, Vec<_>) = m.arms.iter().partition(|a| nothing(&a.body));
+                let [on] = &on[..] else { continue };
+                let end = at(block.stmts.last()?).end;
+                let rest = &self.text[at(next).start..end];
+                if left.is_empty()
+                    || !left.iter().all(|a| leaves_expr(&a.body))
+                    || rest.lines().count() > REST
+                {
+                    continue;
+                }
+                let mut edits = Edits::new(&self.text);
+                for a in left {
+                    if let Expr::Return(r) = &*a.body {
+                        let value = r.expr.as_ref().map_or("{}", |e| self.at(&**e));
+                        edits.instead(at(&*a.body), value);
+                    }
+                }
+                let returned = match block.stmts.last() {
+                    Some(last @ Stmt::Expr(Expr::Return(r), _)) => {
+                        let value = r.expr.as_ref().map_or("", |e| self.at(&**e));
+                        format!("{}{value}", &self.text[at(next).start..at(last).start])
+                    }
+                    _ => rest.to_string(),
+                };
+                edits.instead(at(&*on.body), format!("{{\n{returned}\n}}"));
+                edits.instead(at(s).end..end, "");
+                return Some(edits.rendered(&(0..self.text.len())));
+            }
+        }
+        None
+    }
+
     fn chain_at(&self, block: &'static syn::Block, from: usize, tail: bool) -> Option<String> {
         let mut tests: Vec<(Test, &syn::Block)> = Vec::new();
         let mut rest = from;
         let mut last = None;
         for s in &block.stmts[from..] {
             let Stmt::Expr(Expr::If(i), _) = s else { break };
-            if i.else_branch.is_some() || !leaves(&i.then_branch) {
-                break;
-            }
-            let Some(test) = self.test(&i.cond) else { break };
-            if tests
-                .first()
-                .is_some_and(|(t, _)| t.subject != test.subject || t.pattern.of != test.pattern.of)
-            {
+            let Some(mut found) = self.leaving(i) else { break };
+            let first = tests.first().map_or(&found[0].0, |t| &t.0);
+            let same = |t: &Test| t.subject == first.subject && t.pattern.of == first.pattern.of;
+            if !found.iter().all(|(t, _)| same(t)) {
                 break;
             }
             rest += 1;
-            if test.negative {
-                last = Some((test, &i.then_branch));
+            if found[0].0.negative {
+                last = found.pop();
                 break;
             }
-            tests.push((test, &i.then_branch));
+            tests.append(&mut found);
         }
         if tests.is_empty() || tests.len() + usize::from(last.is_some()) < 2 {
             return None;
@@ -1092,7 +1197,8 @@ impl Function<'_> {
                 let Some(accessor) = self.kinds.accessors.get(&(pattern.of.clone(), name.clone())) else {
                     return;
                 };
-                let all = pattern.alts.iter().all(|a| accessor.variants.contains(&a.name));
+                let all = accessor.how.is_empty()
+                    && pattern.alts.iter().all(|a| accessor.variants.contains(&a.name));
                 if all && c.args.is_empty() && plain(place(&c.receiver)) == subject.base {
                     out.push((name, at(e), parent.clone()));
                 }
@@ -1106,14 +1212,16 @@ impl Function<'_> {
     fn name_for(&self, of: &str, alt: &str, field: &str, words: &HashSet<String>) -> Option<String> {
         let (name, ty, _) = self.kinds.field(of, alt, field)?;
         let base = if name == "0" {
-            super::snake(ty.rsplit("::").next()?.trim_end_matches("Id"))
+            let plain = ty.starts_with(|c: char| !c.is_uppercase()) || ty.contains('<') || ty == "String";
+            let of = if plain { "value" } else { ty.rsplit("::").next()?.trim_end_matches("Id") };
+            super::snake(of)
         } else {
             name.clone()
         };
         if !words.contains(&base) {
             return Some(base);
         }
-        let short = base.chars().next()?.to_string();
+        let short = if base == "value" { "it".to_string() } else { base.chars().next()?.to_string() };
         (!words.contains(&short)).then_some(short)
     }
 
@@ -1157,6 +1265,12 @@ impl Function<'_> {
             Parent::Shorthand if copies && borrowed => format!("{name}: *{name}"),
             Parent::Receiver(method) if boxed && method == "clone" => format!("(**{name})"),
             Parent::Looked if boxed && borrowed => format!("**{name}"),
+            // These are there for what lends, too, and want another one of that.
+            Parent::Receiver(method)
+                if copies && borrowed && matches!(method.as_str(), "max" | "min" | "clamp") =>
+            {
+                format!("(*{name})")
+            }
             Parent::Receiver(_) | Parent::Field | Parent::Shown | Parent::Shorthand => name.to_string(),
             _ if copies && borrowed => format!("*{name}"),
             _ => name.to_string(),
@@ -1183,12 +1297,24 @@ impl Function<'_> {
             let bind = match &known {
                 Some(b) => b.clone(),
                 None => {
-                    let Some(name) = self.name_for(&of, &pattern.alts[0].name, &accessor.field, &words)
-                    else {
+                    // Where the names of the whole function leave none, only those that see it count.
+                    let mut near = HashSet::new();
+                    for part in &site.parts {
+                        match part {
+                            Part::Stmts(all) => {
+                                all.iter().for_each(|s| names_in(s.to_token_stream(), &mut near))
+                            }
+                            Part::Expr(e) => names_in(e.to_token_stream(), &mut near),
+                        }
+                    }
+                    let own = &pattern.alts[0];
+                    near.extend(own.binds.iter().map(|b| b.name.clone()));
+                    let named = |words| self.name_for(&of, &own.name, &accessor.field, words);
+                    let Some(name) = named(&words).or_else(|| named(&near)) else {
                         continue;
                     };
                     let by_ref = !lends && !(accessor.copies && self.steady(item, site.head));
-                    Bind { field: accessor.field.clone(), name, by_ref }
+                    Bind { field: accessor.field.clone(), name, by_ref, changes: false }
                 }
             };
             let mut edits = Edits::new(&self.text);
@@ -1337,7 +1463,11 @@ impl Function<'_> {
                 continue;
             }
             let mut edits = Edits::new(&self.text);
-            edits.put(at(site.head), self.new_head(item, site.head));
+            let mut head = self.new_head(item, site.head);
+            if let Some(place) = head.strip_prefix('&').filter(|_| binds().any(|b| b.changes)) {
+                head = format!("&mut {place}");
+            }
+            edits.put(at(site.head), head);
             let mut fine = true;
             for s in all {
                 let mut pattern = s.pattern.clone();
@@ -1354,7 +1484,7 @@ impl Function<'_> {
                     );
                 }
                 let binds = pattern.alts.iter_mut().flat_map(|a| &mut a.binds);
-                binds.for_each(|b| b.by_ref = false);
+                binds.for_each(|b| (b.by_ref, b.changes) = (false, false));
                 fine &= !pattern.alts.is_empty();
                 edits.put(s.pat_at.clone(), self.kinds.written(&pattern));
             }

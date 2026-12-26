@@ -5,13 +5,14 @@ import com.sun.tools.javac.tree.TreeInfo;
 import java.util.*;
 
 /**
- * The iterators of a program that has some of its own beside the library's. Core knows the library's
- * as places in what they go through, which no variable can hold beside an object of the program.
+ * The iterators of a program that has some of its own beside the library's, or hands them on. Core
+ * knows the library's as places in what they go through, which no variable can hold beside an object
+ * of the program.
  *
  * <p>An anonymous {@code Iterator} that only asks another one, so that nothing can be removed through
- * it, is that iterator. If the program has others still, a variable that is only asked for the next
- * element keeps the library's iterator, and one that goes elsewhere is a {@code ListWalk}, a class
- * in {@code library}.
+ * it, is that iterator. If the program has others still, or hands iterators on, a variable that is
+ * only asked for the next element keeps the library's iterator, and one that goes elsewhere is a
+ * {@code ListWalk}, a class in {@code library}.
  */
 final class Iterators {
     private static final String WALK = Library.PREFIX + "java.util.ListWalk";
@@ -29,6 +30,14 @@ final class Iterators {
                     public void visitClassDef(JCClassDecl c) {
                         own[0] |= c.implementing.stream().anyMatch(Iterators::isIterator);
                         super.visitClassDef(c);
+                    }
+
+                    @Override
+                    public void visitMethodDef(JCMethodDecl m) {
+                        // What `iterator` gives is mostly the one of a list that the object has.
+                        own[0] |= m.restype != null && isIterator(m.restype) && !m.name.contentEquals("iterator")
+                                || m.params.stream().anyMatch(p -> isIterator(p.vartype));
+                        super.visitMethodDef(m);
                     }
 
                     @Override
@@ -67,6 +76,8 @@ final class Iterators {
     private static final class Walks extends com.sun.tools.javac.tree.TreeTranslator {
         /** The bodies around, the innermost first. */
         private final Deque<JCTree> around = new ArrayDeque<>();
+        /** What gives something that is more than an {@code Iterator}. */
+        private final Set<JCTree> exact = Collections.newSetFromMap(new IdentityHashMap<>());
 
         @Override
         public void visitMethodDef(JCMethodDecl m) {
@@ -78,25 +89,68 @@ final class Iterators {
         @Override
         public void visitVarDef(JCVariableDecl v) {
             JCExpression items = calls(v.init, "iterator");
-            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super")) && v.vartype != null
-                    && isIterator(v.vartype) && !around.isEmpty() && (v.mods.flags & Flags.PARAMETER) == 0 && onlyAsked(around.peek(), v)) {
+            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))
+                    && (v.vartype == null || isIterator(v.vartype)) && !around.isEmpty() && (v.mods.flags & Flags.PARAMETER) == 0 && onlyAsked(around.peek(), v)) {
                 items = translate(items);
                 infer(v);
                 v.init = walk("walk", items);
                 result = v;
                 return;
             }
+            if (items != null && v.vartype != null && !isIterator(v.vartype)) {
+                // One of a class of the program's own.
+                exact.add(TreeInfo.skipParens(v.init));
+            }
             super.visitVarDef(v);
         }
 
         @Override
+        public void visitReturn(JCReturn r) {
+            if (r.expr != null && around.peek() instanceof JCMethodDecl m && m.restype != null && !isIterator(m.restype)) {
+                exact.add(TreeInfo.skipParens(r.expr));
+            }
+            super.visitReturn(r);
+        }
+
+        @Override
+        public void visitLambda(JCLambda l) {
+            around.push(l);
+            super.visitLambda(l);
+            around.pop();
+        }
+
+        @Override
         public void visitApply(JCMethodInvocation m) {
+            JCExpression asked = calls(m, "next") != null ? calls(m, "next") : calls(m, "hasNext");
+            if (calls(asked, "iterator") != null) {
+                // `things.iterator().next()`: nothing is left of the iterator.
+                exact.add(TreeInfo.skipParens(asked));
+            }
             super.visitApply(m);
-            JCExpression items = calls(m, "iterator");
-            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super"))) {
+            JCExpression items = exact.contains(m) ? null : calls(m, "iterator");
+            if (items != null && !(items instanceof JCIdent i && i.name.contentEquals("super")) && !endless(items)) {
                 result = walk("of", items);
+            } else if (m.args.isEmpty() && m.meth instanceof JCFieldAccess of && of.name.contentEquals("emptyIterator")
+                    && of.selected.toString().endsWith("Collections")) {
+                var tree = JavaFrontend.maker.at(m.pos);
+                result = walk("of", tree.Apply(com.sun.tools.javac.util.List.nil(), Library.qualified(tree, "java.util.List.of", m.pos),
+                        com.sun.tools.javac.util.List.nil()));
             }
         }
+    }
+
+    /** Whether the expression makes a stream that may have no end. */
+    private static boolean endless(JCExpression e) {
+        boolean[] found = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitApply(JCMethodInvocation m) {
+                String name = String.valueOf(TreeInfo.name(m.meth));
+                found[0] |= name.equals("generate") || name.equals("iterate") && m.args.size() == 2;
+                super.visitApply(m);
+            }
+        }.scan(e);
+        return found[0];
     }
 
     /** Leaves the type of the variable to what it gets, as {@code var} does. */
@@ -158,6 +212,16 @@ final class Iterators {
             JCExpression other = n.def == null || !n.args.isEmpty() || !isIterator(n.clazz) ? null : asked(n);
             if (other != null) {
                 result = other;
+            }
+        }
+
+        /** {@code things.spliterator().forEachRemaining(use)} is a loop over the things. */
+        @Override
+        public void visitApply(JCMethodInvocation m) {
+            super.visitApply(m);
+            JCExpression things = m.meth instanceof JCFieldAccess f && f.name.contentEquals("forEachRemaining") ? calls(f.selected, "spliterator") : null;
+            if (things != null) {
+                m.meth = JavaFrontend.maker.at(m.meth.pos).Select(things, JavaFrontend.table.fromString("forEach"));
             }
         }
 

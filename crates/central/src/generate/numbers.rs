@@ -276,6 +276,10 @@ impl Gen<'_> {
             ExprKind::Binary { op, l, r } => {
                 let level = expr::level(*op);
                 let part = |g: &mut Self, e: &Expr| {
+                    // `(n + 1) & -2` keeps what `!1` keeps.
+                    if let ExprKind::Int(n @ ..0) = e.kind {
+                        return (format!("!{}", !n), UNARY);
+                    }
                     if *op != BinOp::And || g.indexes(e) || g.wraps(e) {
                         return g.in_size(e);
                     }
@@ -283,6 +287,11 @@ impl Gen<'_> {
                     (format!("{} as usize", tight(&v.0, v.1, AS)), AS)
                 };
                 let (a, b) = (part(self, l), part(self, r));
+                // A literal does not say what kind of number a method is called on.
+                let kind = if matches!(l.kind, ExprKind::Int(_)) { "_usize" } else { "" };
+                if let Some(code) = self.divided(*op, &(format!("{}{kind}", a.0), a.1), &b, r) {
+                    return (code, ATOM);
+                }
                 let code =
                     format!("{} {} {}", tight(&a.0, a.1, level), sign(*op), tight(&b.0, b.1, level + 1));
                 (code, level)
@@ -464,12 +473,17 @@ impl Gen<'_> {
             let v = self.index_code(e);
             return if by == 0 { v } else { (format!("{} + {by}", tight(&v.0, v.1, 75)), 75) };
         }
+        // One less than the number, and one more again.
+        if let ExprKind::Binary { op: BinOp::Sub, l, r } = &e.kind
+            && matches!(r.kind, ExprKind::Int(n) if n == by)
+        {
+            return self.end(l, 0);
+        }
         let v = self.prim(e);
-        let place = super::expr::compared(&v.0, v.1);
         if by == 0 {
-            (format!("{place}.max(0) as usize"), AS)
+            (format!("{}.max(0) as usize", super::expr::compared(&v.0, v.1)), AS)
         } else {
-            (format!("({place}.max(-{by}) + {by}) as usize"), AS)
+            (format!("({} + {by}).max(0) as usize", tight(&v.0, v.1, 75)), AS)
         }
     }
 

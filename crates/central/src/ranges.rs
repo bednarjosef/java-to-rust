@@ -55,6 +55,9 @@ impl Count {
                 _ => {}
             }
             inner.into_iter().for_each(|b| self.stmts(b));
+            if let StmtKind::Block(parts) = &mut s.kind {
+                alone(parts);
+            }
             if let Some(kind) = self.counted(s) {
                 s.kind = kind;
             }
@@ -174,6 +177,47 @@ impl Count {
             _ => false,
         }
     }
+}
+
+/// `for (int i = 0, n = size(); i < n; i++)`: what else the loop begins with stands before it, so that
+/// the counter is alone with its loop.
+fn alone(parts: &mut Vec<Stmt>) {
+    let [firsts @ .., Stmt { kind: StmtKind::Loop { cond: Some(cond), after: false, .. }, .. }] = &parts[..]
+    else {
+        return;
+    };
+    let ExprKind::Binary { l, .. } = &cond.kind else { return };
+    let ExprKind::Local(counter) = &l.kind else { return };
+    let value = |s: &Stmt| match &s.kind {
+        StmtKind::Let { init: Some(e), .. } => {
+            let mut e = e.clone();
+            rewrite(&mut e, &mut |x| {
+                if let ExprKind::Op(name, args) = &mut x.kind
+                    && name == "needed"
+                {
+                    *x = args.remove(0);
+                }
+            });
+            crate::infer::pure(&e).then_some(e)
+        }
+        _ => None,
+    };
+    let is_counter = |s: &Stmt| matches!(&s.kind, StmtKind::Let { name, .. } if name == counter);
+    let (Some(at), true) = (firsts.iter().position(is_counter), firsts.len() > 1) else { return };
+    let after = &firsts[at + 1..];
+    if value(&firsts[at]).is_none() || after.iter().any(|s| value(s).is_none_or(|e| names(&e, counter))) {
+        return;
+    }
+    let line = firsts[at].line;
+    let first = parts.remove(at);
+    let own = vec![first, parts.pop().unwrap()];
+    parts.push(Stmt { line, kind: StmtKind::Block(own) });
+}
+
+fn names(e: &Expr, local: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| found |= matches!(&x.kind, ExprKind::Local(n) if n == local), &mut |_| {});
+    found
 }
 
 /// Whether something in `body` can change what the place holds: an operation on it, or anything

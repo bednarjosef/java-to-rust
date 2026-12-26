@@ -1,9 +1,9 @@
 //! What a program shares is made by a function of its own, where the code of `main` first makes it with
-//! nothing in it and then has a method fill it in.
+//! nothing in it and then has a method fill it in, or where making it takes long.
 
 use super::edits::{At, at};
 use super::snake;
-use super::syntax::{is_name, names_in};
+use super::syntax::{is_name, names_in, parsed};
 use hashbrown::{HashMap, HashSet};
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
@@ -25,17 +25,16 @@ struct Filled<'a> {
 /// The program with a function that makes what it shares. `fold`: what the function begins with goes
 /// into the new object right away.
 pub fn made(text: &str, fold: bool) -> Option<String> {
-    let file = syn::parse_file(text).ok()?;
+    let file = parsed(text)?;
     let main = file.items.iter().find_map(|i| match i {
         syn::Item::Fn(f) if f.sig.ident == "main" => Some(f),
         _ => None,
     })?;
     let (made, name, empty) = empty(&main.block)?;
-    let Some(filled) = filled(&main.block, made, name, empty) else {
-        return if fold { begun(text, &main.block, made, name, empty) } else { None };
-    };
+    let filled = filled(&main.block, made, name, empty);
+    let of = empty.path.get_ident()?.to_string();
     let functions = file.items.iter().filter_map(|i| match i {
-        syn::Item::Impl(i) if i.trait_.is_none() && named_type(&i.self_ty, &filled.of) => Some(&i.items),
+        syn::Item::Impl(i) if i.trait_.is_none() && named_type(&i.self_ty, &of) => Some(&i.items),
         _ => None,
     });
     let methods: Vec<&syn::ImplItemFn> = functions
@@ -45,6 +44,14 @@ pub fn made(text: &str, fold: bool) -> Option<String> {
             _ => None,
         })
         .collect();
+    let Some(filled) = filled else {
+        if !fold {
+            return None;
+        }
+        let new = methods.iter().all(|f| f.sig.ident != "new");
+        let apart = if new { long(text, &file, main, made, name, empty) } else { None };
+        return apart.or_else(|| begun(text, &main.block, made, name, empty));
+    };
     if methods.iter().any(|f| f.sig.ident == "new") {
         return None;
     }
@@ -70,7 +77,7 @@ pub fn made(text: &str, fold: bool) -> Option<String> {
     let call = &text[filled.statement.clone()];
     let method = at(&filled.call.method).end - filled.statement.start;
     let rest = &call[method..];
-    let (binding, others) = held(text, main, &filled);
+    let (binding, others) = held(text, main, &filled.name, filled.statement.end);
     edits.push((filled.statement.clone(), format!("{binding}{}::new{rest}", filled.of)));
     edits.extend(others);
     edits.sort_by_key(|(at, _)| at.start);
@@ -96,6 +103,137 @@ fn empty(main: &syn::Block) -> Option<(usize, &syn::Ident, &syn::ExprStruct)> {
         let Expr::Struct(empty) = value else { return None };
         empty.rest.is_none().then_some((i, &name.ident, empty))
     })
+}
+
+/// How many fields a struct has whose making is a function of its own, or how many statements more it
+/// takes to give them their values.
+const LONG: usize = 12;
+
+/// The program with a function for making what is shared, where that takes many lines: the struct, and
+/// the statements after it that give its fields their first values, as long as they need nothing else.
+fn long(
+    text: &str,
+    file: &syn::File,
+    main: &syn::ItemFn,
+    made: usize,
+    name: &syn::Ident,
+    empty: &syn::ExprStruct,
+) -> Option<String> {
+    let name = name.to_string();
+    let stmts = &main.block.stmts;
+    let mut others = HashSet::new();
+    let mut end = made + 1;
+    struct Names(HashSet<String>);
+    impl<'a> Visit<'a> for Names {
+        fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+            self.0.insert(p.ident.to_string());
+        }
+    }
+    let locals = |s: &Stmt| {
+        let mut names = Names(HashSet::new());
+        if let Stmt::Local(l) = s {
+            names.visit_pat(&l.pat);
+        }
+        names.0
+    };
+    stmts[..made].iter().for_each(|s| others.extend(locals(s)));
+    if !words_in(empty).is_disjoint(&others) {
+        return None;
+    }
+    for (i, s) in stmts.iter().enumerate().skip(made + 1) {
+        let mut leaves = Leaves(false);
+        leaves.visit_stmt(s);
+        let words = words_in(s);
+        if !words.contains(&name) || !words.is_disjoint(&others) || leaves.0 || matches!(s, Stmt::Local(_)) {
+            break;
+        }
+        if given(s, &name).is_some() {
+            end = i + 1;
+        }
+    }
+    if values_in(empty) + end - made <= LONG {
+        return None;
+    }
+    let first = First::of(text, &stmts[made + 1..end], &name, &changing(&main.block));
+    let literal = format!("Self {{ {} }}", first.fields(text, empty)?);
+    let of = &text[at(&empty.path)];
+    let left = end - first.rest.len();
+    let body = if left == end {
+        literal
+    } else {
+        let all = snake(of);
+        let short = all.rsplit('_').next().unwrap_or(&all).to_string();
+        let known = words_in(&main.block);
+        let free = |n: &String| !known.contains(n) && !super::named::is_keyword(n);
+        let own = [short, all].into_iter().find(|n| *n == name || free(n)).unwrap_or(name.clone());
+        let code = &text[at(&stmts[left]).start..at(&stmts[end - 1]).end];
+        let mut uses = Uses { name: &name, lent: Vec::new(), direct: 0 };
+        stmts[left..end].iter().for_each(|s| uses.visit_stmt(s));
+        let start = at(&stmts[left]).start;
+        let (mut out, mut from) = (String::new(), 0);
+        let mut named = 0;
+        words(code.parse().ok()?, &mut |place, word| {
+            if word == name {
+                named += 1;
+                out.push_str(&code[from..place.start]);
+                if uses.lent.iter().any(|l| l.start == start + place.start) {
+                    out.push_str("&mut ");
+                }
+                out.push_str(&own);
+                from = place.end;
+            }
+        });
+        if named != uses.direct + uses.lent.len() {
+            return None;
+        }
+        out.push_str(&code[from..]);
+        format!("let mut {own} = {literal};\n{}{out}\n{own}", first.before)
+    };
+    let new = format!("fn new() -> Self {{\n{body}\n}}\n");
+    // With the type's other functions, or after the type.
+    let own = file.items.iter().find_map(|i| match i {
+        syn::Item::Impl(i) if i.trait_.is_none() && named_type(&i.self_ty, of) => {
+            Some((i.brace_token.span.open().byte_range().end, format!("\n{new}\n")))
+        }
+        _ => None,
+    });
+    let after = file.items.iter().find_map(|i| match i {
+        syn::Item::Struct(s) if s.ident == of => Some((at(s).end, format!("\n\nimpl {of} {{\n{new}}}"))),
+        _ => None,
+    });
+    let (place, new) = own.or(after)?;
+    let whole = at(&stmts[made]).start..at(&stmts[end - 1]).end;
+    if place > whole.start {
+        return None;
+    }
+    let (binding, others) = held(text, main, &name, whole.end);
+    let mut out = format!("{}{new}{}", &text[..place], &text[place..whole.start]);
+    out.push_str(&format!("{binding}{of}::new();"));
+    let mut from = whole.end;
+    for (place, with) in others {
+        out.push_str(&text[from..place.start]);
+        out.push_str(&with);
+        from = place.end;
+    }
+    out.push_str(&text[from..]);
+    Some(out)
+}
+
+/// Whether the code leaves the function around it, or shows something.
+struct Leaves(bool);
+
+impl<'a> Visit<'a> for Leaves {
+    fn visit_expr_try(&mut self, _: &'a syn::ExprTry) {
+        self.0 = true;
+    }
+
+    fn visit_expr_return(&mut self, _: &'a syn::ExprReturn) {
+        self.0 = true;
+    }
+
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        self.0 |= ["print", "println", "eprint", "eprintln"].iter().any(|n| m.path.is_ident(n));
+    }
 }
 
 /// The program whose `main` makes what is shared with what it gives it right after that.
@@ -144,7 +282,7 @@ impl<'a> First<'a> {
                 && let words = words_in(value)
                 && !words.contains(name)
                 && words.is_disjoint(changing)
-                && !values.contains_key(&field)
+                && !values.keys().any(|k| within(k, &field) || within(&field, k))
             {
                 values.insert(field, text[at(value)].to_string());
             } else {
@@ -156,14 +294,39 @@ impl<'a> First<'a> {
     }
 
     fn fields(&self, text: &str, empty: &syn::ExprStruct) -> Option<String> {
+        self.fields_of(text, empty, "")
+    }
+
+    /// The fields of the part `of`, or of all.
+    fn fields_of(&self, text: &str, empty: &syn::ExprStruct, of: &str) -> Option<String> {
         let one = |field: &syn::FieldValue| {
             let syn::Member::Named(n) = &field.member else { return None };
             let n = n.to_string();
-            let value = self.values.get(&n).map_or(&text[at(&field.expr)], String::as_str);
+            let start = format!("{of}{n}.");
+            if self.values.keys().any(|k| k.starts_with(&start)) {
+                let Expr::Struct(part) = &field.expr else { return None };
+                let fields = self.fields_of(text, part, &start)?;
+                return Some(format!("{n}: {} {{ {fields} }}", &text[at(&part.path)]));
+            }
+            let value = self.values.get(&format!("{of}{n}")).map_or(&text[at(&field.expr)], String::as_str);
             Some(if value == n { n } else { format!("{n}: {value}") })
         };
         Some(empty.fields.iter().map(one).collect::<Option<Vec<_>>>()?.join(", "))
     }
+}
+
+/// Whether the one place is the other, or in it.
+fn within(place: &str, other: &str) -> bool {
+    place.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// How many values there are to an object and its parts.
+fn values_in(made: &syn::ExprStruct) -> usize {
+    let in_field = |f: &syn::FieldValue| match &f.expr {
+        Expr::Struct(part) => values_in(part),
+        _ => 1,
+    };
+    made.fields.iter().map(in_field).sum()
 }
 
 fn words_in(node: &impl quote::ToTokens) -> HashSet<String> {
@@ -185,7 +348,9 @@ fn filled<'a>(
     let mut inner = e;
     while let Expr::MethodCall(c) = inner {
         if is_name(&c.receiver, &name) {
-            return (!words_in(&c.args).contains(&name)).then(|| Filled {
+            // What was its constructor, or its static code. Any other method does something with it.
+            let begins = ["init", "prepare"].iter().any(|w| c.method.to_string().starts_with(w));
+            return (begins && !words_in(&c.args).contains(&name)).then(|| Filled {
                 of: empty.path.get_ident().map(ToString::to_string).unwrap_or_default(),
                 name: name.clone(),
                 made: at(&main.stmts[i]),
@@ -202,14 +367,13 @@ fn filled<'a>(
     None
 }
 
-/// How `main` holds the object, and what it writes in places that take it as a loan.
-fn held(text: &str, main: &syn::ItemFn, filled: &Filled) -> (String, Vec<(At, String)>) {
-    let name = &filled.name;
+/// How `main` holds the object that it has from there on, and what it writes in places that take it as a loan.
+fn held(text: &str, main: &syn::ItemFn, name: &str, from: usize) -> (String, Vec<(At, String)>) {
     let mut uses = Uses { name, lent: Vec::new(), direct: 0 };
-    let after = |s: &&Stmt| at(*s).start > filled.statement.start;
+    let after = |s: &&Stmt| at(*s).start >= from;
     main.block.stmts.iter().filter(after).for_each(|s| uses.visit_stmt(s));
     let mut all = 0;
-    let after = &text[filled.statement.end..at(&main.block).end - 1];
+    let after = &text[from..at(&main.block).end - 1];
     if let Ok(tokens) = after.parse::<TokenStream>() {
         words(tokens, &mut |_, word| all += usize::from(word == name));
     }
@@ -312,11 +476,18 @@ fn written(
     Some(format!("fn new({}) -> {result} {{\n{}{rest}\n}}", params.join(", "), start.before))
 }
 
-/// The field of the object that the statement gives a value, and the value.
+/// The field of the object that the statement gives a value, `clock.minute` for one of a part of it,
+/// and the value.
 fn given<'a>(s: &'a Stmt, name: &str) -> Option<(String, &'a Expr)> {
     let Stmt::Expr(Expr::Assign(a), Some(_)) = s else { return None };
     let Expr::Field(f) = &*a.left else { return None };
     let syn::Member::Named(n) = &f.member else { return None };
+    if let Expr::Field(part) = &*f.base
+        && is_name(&part.base, name)
+        && let syn::Member::Named(of) = &part.member
+    {
+        return Some((format!("{of}.{n}"), &*a.right));
+    }
     is_name(&f.base, name).then(|| (n.to_string(), &*a.right))
 }
 
@@ -370,5 +541,6 @@ mod tests {
         assert!(
             out.contains("let n = 3;\nlet mut state = Game::new(n);\nstate.add(4);\nshow(&mut state);\n")
         );
+        assert_eq!(made(&TEXT.replace("init_game", "run"), true), None);
     }
 }

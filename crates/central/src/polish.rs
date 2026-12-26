@@ -1,12 +1,15 @@
 //! The last look at the program: what clippy knows how to say more simply is said that way, if
 //! clippy is there. A change stays only if the program still builds with it.
 
+mod elements;
 mod functions;
 mod inferred;
+mod leftover;
 mod lifetimes;
 
 use crate::generate::{closing, split};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -45,32 +48,90 @@ const MORE: &[&str] = &[
     "use_self",
 ];
 
+/// How often clippy looks at what came of its advice.
+const ROUNDS: usize = 6;
+
 /// What it proposes against what the program needs, or what is a matter of taste.
 const LESS: &[&str] = &["needless_range_loop", "too_many_arguments"];
 
 /// What clippy proposes without being sure of it, and what the build settles.
-const MAYBE: &[&str] = &["ptr_arg"];
+const MAYBE: &[&str] = &["ptr_arg", "question_mark"];
+
+/// Names stand in the text that they fill in, also where other parts of it are more than names.
+const SETTINGS: &str = "allow-mixed-uninlined-format-args = false\n";
 
 pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
-    let mut maybe = Vec::new();
-    for _ in 0..6 {
-        let Some(seen) = look(directory, &texts, externs).filter(|s| s.builds) else { return texts };
-        maybe = seen.maybe;
-        let changes = apart(seen.changes);
+    let looked = |texts: &Texts| look(directory, texts, externs).filter(|s| s.builds);
+    let Some(mut seen) = looked(&texts) else { return texts };
+    // What clippy says again after it was tried is what the program does not build with.
+    let mut asked: BTreeSet<(String, String)> = BTreeSet::new();
+    for _ in 0..ROUNDS {
+        let mut changes = std::mem::take(&mut seen.changes);
+        changes.extend(elements::lent(&texts.main));
+        changes.retain(|c| !asked.contains(&shown(&texts, c)));
+        let changes = apart(changes);
+        asked.extend(changes.iter().map(|c| shown(&texts, c)));
         if changes.is_empty() {
             break;
         }
-        let Some(better) = tried(directory, &texts, externs, &changes) else { return texts };
-        texts = better;
+        crate::passed_step(&format!("  clippy knows better in {} places", changes.len()));
+        // Most of the time all of them are fine, and clippy has already seen what comes next.
+        let better = changed(&texts, &changes);
+        if let Some(next) = looked(&better) {
+            (texts, seen) = (better, next);
+            continue;
+        }
+        // Where none of them can stay, clippy has nothing more to say.
+        let Some(better) = tried(directory, &texts, externs, &changes) else { break };
+        let Some(next) = looked(&better) else { break };
+        (texts, seen) = (better, next);
     }
+    crate::passed_step("  what clippy is sure of");
+    let mut maybe = seen.maybe;
     maybe.extend(arrays(&texts.main));
     let maybe = apart(maybe);
     if !maybe.is_empty() {
         texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
     }
+    crate::passed_step("  what clippy proposes");
     let texts = functions::written_out(directory, texts, externs);
+    crate::passed_step("  functions written out");
     let texts = inferred::fewer(directory, texts, externs);
-    lifetimes::shorter(directory, texts, externs)
+    crate::passed_step("  types that rustc knows");
+    let texts = lifetimes::shorter(directory, texts, externs);
+    // What came of all that can be said more simply, too.
+    let last = looked(&texts).map(|seen| apart(seen.changes)).unwrap_or_default();
+    if last.is_empty() { texts } else { tried(directory, &texts, externs, &last).unwrap_or(texts) }
+}
+
+/// The lines that a change is in, and what it puts there.
+fn shown(texts: &Texts, change: &Change) -> (String, String) {
+    let (mut lines, mut new) = (String::new(), String::new());
+    for (main, start, end, with) in &change.0 {
+        let text = if *main { &texts.main } else { texts.support.as_deref().unwrap_or_default() };
+        let from = text[..*start].rfind('\n').map_or(0, |n| n + 1);
+        let to = text[*end..].find('\n').map_or(text.len(), |n| end + n);
+        lines.push_str(&text[from..to]);
+        new.push_str(with);
+        new.push('\n');
+    }
+    (lines, new)
+}
+
+/// The code without the ways to what every program knows by its name, or `main` does.
+fn known_names(code: &str, main: &str) -> String {
+    let mut code = code.to_string();
+    for (module, name) in [("string", "String"), ("string", "ToString"), ("vec", "Vec"), ("option", "Option")]
+    {
+        code = code.replace(&format!("std::{module}::{name}::"), &format!("{name}::"));
+    }
+    if let Some((_, rest)) = code.split_once("support::")
+        && let Some((name, _)) = rest.split_once("::")
+        && main.lines().any(|l| l.starts_with("use support::") && crate::generate::mentions(l, name))
+    {
+        code = code.replace(&format!("support::{name}::"), &format!("{name}::"));
+    }
+    code
 }
 
 /// Where in the program each error of a report is, the place itself first, and what is said of it.
@@ -128,7 +189,10 @@ const OF_SLICES: [&str; 20] = [
 /// `let costs = vec![3, 1, 2];` as an array, where the program only looks into it and lends it.
 fn arrays(main: &str) -> Vec<Change> {
     let is_name = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = Vec::new();
+    // `count(&[])` for `count(&Vec::new())`
+    let empty = main.match_indices("&Vec::new()").map(|(at, new)| (at + 1, at + new.len()));
+    let mut out: Vec<Change> =
+        empty.map(|(from, to)| Change(vec![(true, from, to, "[]".to_string())])).collect();
     for (at, _) in main.match_indices(" = vec![") {
         let line = main[..at].rfind('\n').map_or(0, |n| n + 1);
         let Some(name) = main[line..at].trim_start().strip_prefix("let ") else { continue };
@@ -194,6 +258,10 @@ fn better(lint: &str, text: &str, part: std::ops::Range<usize>, new: &str) -> bo
     match lint {
         // `x = x + next(..)` reads `x` first, and `x += next(..)` last.
         "assign_op_pattern" => settled(new),
+        // `|a, b| a.max(b)` says more than `std::cmp::Ord::max`.
+        "redundant_closure" | "redundant_closure_for_method_calls" => !new.contains("std::cmp::"),
+        // `x; list; i;` for a test that nothing is done with: it can still fail.
+        "unnecessary_operation" => !new.trim_end_matches(';').contains(';'),
         // `if a != b` is as good as `if a == b`.
         "if_not_else" => text[part].starts_with("if !"),
         // The type of a field has its name.
@@ -239,17 +307,111 @@ struct Seen {
 /// The texts with the changes that they still build with.
 fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]) -> Option<Texts> {
     let better = changed(texts, changes);
-    if look(directory, &better, externs)?.builds {
+    let wrong = errors(&built(directory, &better, externs)?);
+    if wrong.is_empty() {
         return Some(better);
     }
     if changes.len() == 1 {
         return None;
+    }
+    if let Some(better) = by_function(directory, texts, externs, changes, &wrong) {
+        return Some(better);
     }
     // The later ones first: the places of those before them stay.
     let (a, b) = changes.split_at(changes.len() / 2);
     let half = tried(directory, texts, externs, b);
     let texts = half.as_ref().unwrap_or(texts);
     tried(directory, texts, externs, a).or(half)
+}
+
+/// The same, where each error is in a function that is changed: what is wrong is looked for in all of
+/// those functions at once. `None` if that does not lead anywhere.
+fn by_function(
+    directory: &Path,
+    texts: &Texts,
+    externs: &[String],
+    changes: &[Change],
+    wrong: &[Vec<(usize, String)>],
+) -> Option<Texts> {
+    let functions = functions_of(&texts.main);
+    let around = |at: usize| functions.partition_point(|f| *f <= at);
+    // The functions that the errors are in, in the text before the changes.
+    let faulty = |changes: &[Change], wrong: &[Vec<(usize, String)>]| -> Option<BTreeSet<usize>> {
+        wrong.iter().map(|spans| Some(around(before(changes, spans.first()?.0)))).collect()
+    };
+    let of = |c: &Change| c.0.iter().find(|p| p.0).map(|p| around(p.1));
+    let bad = faulty(changes, wrong)?;
+    let mut fine: Vec<Change> = Vec::new();
+    let mut open: BTreeMap<usize, Vec<Vec<Change>>> = BTreeMap::new();
+    for c in changes {
+        match of(c).filter(|f| bad.contains(f)) {
+            Some(f) => open.entry(f).or_insert_with(|| vec![Vec::new()])[0].push(c.clone()),
+            None => fine.push(c.clone()),
+        }
+    }
+    if open.len() < bad.len() {
+        return None;
+    }
+    // Those of a function that are wrong together are looked at in halves.
+    let halves = |sets: &mut Vec<Vec<Change>>| {
+        let Some(mut set) = sets.pop().filter(|s| s.len() > 1) else { return };
+        let other = set.split_off(set.len() / 2);
+        sets.extend([other, set]);
+    };
+    open.values_mut().for_each(halves);
+    loop {
+        let mut trial = fine.clone();
+        trial.extend(open.values().filter_map(|sets| sets.last()).flatten().cloned());
+        let better = changed(texts, &trial);
+        let wrong = errors(&built(directory, &better, externs)?);
+        if wrong.is_empty() && open.values().all(|sets| sets.len() < 2) {
+            return Some(better);
+        }
+        let bad = faulty(&trial, &wrong)?;
+        if bad.iter().any(|f| open.get(f).is_none_or(Vec::is_empty)) {
+            return None;
+        }
+        for (f, sets) in &mut open {
+            if bad.contains(f) { halves(sets) } else { fine.extend(sets.pop().into_iter().flatten()) }
+        }
+    }
+}
+
+/// Where the functions of a program start, as rustfmt writes them.
+fn functions_of(main: &str) -> Vec<usize> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for line in main.split_inclusive('\n') {
+        let bare = line.trim_start();
+        let words = bare.strip_prefix("pub ").unwrap_or(bare);
+        let words = words.strip_prefix("const ").unwrap_or(words);
+        // What comes after a function on the outside is not in it.
+        if line.len() - bare.len() <= 4 && words.starts_with("fn ")
+            || !line.starts_with([' ', '}', ')', '\n'])
+        {
+            out.push(at);
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// The place in the text before the changes that `at` in the text with them comes from.
+fn before(changes: &[Change], at: usize) -> usize {
+    let mut parts: Vec<&Part> = changes.iter().flat_map(|c| &c.0).filter(|p| p.0).collect();
+    parts.sort_by_key(|p| (p.1, p.2));
+    let mut more = 0isize;
+    for (_, start, end, new) in parts {
+        let from = start.wrapping_add_signed(more);
+        if at < from {
+            break;
+        }
+        if at < from + new.len() {
+            return *start;
+        }
+        more += new.len() as isize - (end - start) as isize;
+    }
+    at.wrapping_add_signed(-more)
 }
 
 fn changed(texts: &Texts, changes: &[Change]) -> Texts {
@@ -287,30 +449,43 @@ fn apart(mut changes: Vec<Change>) -> Vec<Change> {
 
 /// What clippy has to say, a line of JSON for each thing. `None` where there is no clippy.
 fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
+    let mut lints = vec!["--cap-lints".to_string(), "warn".into()];
+    lints.extend(MORE.iter().flat_map(|l| ["-W".to_string(), format!("clippy::{l}")]));
+    lints.extend(LESS.iter().flat_map(|l| ["-A".to_string(), format!("clippy::{l}")]));
+    said("clippy-driver", directory, texts, externs, &lints)
+}
+
+/// The same for whether the program builds, which rustc knows sooner.
+fn built(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
+    said("rustc", directory, texts, externs, &["--cap-lints".to_string(), "allow".into()])
+}
+
+fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: &[String]) -> Option<String> {
     let directory = directory.join("polish");
     std::fs::create_dir_all(&directory).ok()?;
-    std::fs::write(directory.join("main.rs"), &texts.main).ok()?;
+    let laid = crate::pieces::write(&directory, &texts.main).ok()?;
     std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
-    let mut run = Command::new("clippy-driver");
+    std::fs::write(directory.join("clippy.toml"), SETTINGS).ok()?;
+    let mut run = Command::new(tool);
+    run.env("CLIPPY_CONF_DIR", &directory);
+    crate::oracle::with_threads(&mut run, texts.main.len());
+    crate::oracle::remembers(&mut run, texts.main.len(), &directory.join(tool));
     run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
-    run.arg(&directory).arg(directory.join("main.rs")).stdin(Stdio::null()).stdout(Stdio::null());
-    MORE.iter().for_each(|l| {
-        run.args(["-W", &format!("clippy::{l}")]);
-    });
-    LESS.iter().for_each(|l| {
-        run.args(["-A", &format!("clippy::{l}")]);
-    });
+    // What clippy takes for a mistake, such as `x == x`, is one of the program, which still builds.
+    run.arg(&directory).arg(directory.join("main.rs")).args(lints);
+    run.stdin(Stdio::null()).stdout(Stdio::null());
     // Checks of the translator look at the same texts again and again.
     let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
         let mut h = std::hash::DefaultHasher::new();
-        (&texts.main, &texts.support, MORE, LESS).hash(&mut h);
-        std::path::PathBuf::from(d).join(format!("clippy-{:016x}", h.finish()))
+        (tool, &texts.main, &texts.support, lints, SETTINGS).hash(&mut h);
+        std::path::PathBuf::from(d).join(format!("{tool}-{:016x}", h.finish()))
     });
     Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
         Some(report) => report,
         None => {
             let run = run.output().ok()?;
-            let mut report = String::from_utf8_lossy(&run.stderr).into_owned();
+            crate::passed_step(&format!("    {tool}"));
+            let mut report = laid.back(&String::from_utf8_lossy(&run.stderr));
             if !run.status.success() {
                 report.push_str("{\"level\": \"error\"}\n");
             }
@@ -327,12 +502,21 @@ fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String>
 fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
     let report = report(directory, texts, externs)?;
     let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new() };
+    // An `else` after a `return` can go, and so can the `return` before an `else`, but not both.
+    let mut elses = Vec::new();
+    let mut returns = false;
     for line in report.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
         if d["level"] == "error" {
+            let said = d["rendered"].as_str().unwrap_or("clippy fails");
+            crate::explained(&format!("clippy does not get through: {said}"));
             return Some(Seen { builds: false, changes: Vec::new(), maybe: Vec::new() });
         }
         let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
+        if let Some(change) = leftover::change(lint, &d, &texts.main) {
+            out.changes.push(change);
+            continue;
+        }
         for child in d["children"].as_array().into_iter().flatten() {
             let spans: Vec<&Value> = child["spans"].as_array().into_iter().flatten().collect();
             let sure = |s: &&Value| s["suggestion_applicability"] == "MachineApplicable";
@@ -347,7 +531,7 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                 let at = |k: &str| s[k].as_u64().map(|n| n as usize);
                 let main = file.ends_with("main.rs");
                 let known = main || file.ends_with("support.rs");
-                let text = s["suggested_replacement"].as_str()?.to_string();
+                let text = known_names(s["suggested_replacement"].as_str()?, &texts.main);
                 known.then_some((main, at("byte_start")?, at("byte_end")?, text))
             };
             let Some(mut parts) = spans.into_iter().map(part).collect::<Option<Vec<_>>>() else { continue };
@@ -358,6 +542,14 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
             if !parts.iter().all(whole) {
                 continue;
             }
+            // A name that nothing uses is only a test.
+            if lint == "unused_variables"
+                && let [(main, start, ..)] = &parts[..]
+                && let text = if *main { &texts.main } else { texts.support.as_ref()? }
+                && let Some((from, to, test)) = crate::trim::without_name(text, *start)
+            {
+                parts = vec![(*main, from, to, test)];
+            }
             // `0..=(n as usize)`: nothing binds less than a range does.
             parts.iter_mut().filter(|p| lint == "range_plus_one" && p.3.ends_with(')')).for_each(|p| {
                 if let Some(at) = p.3.find("..=(").map(|at| at + "..=".len())
@@ -367,9 +559,22 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
                     p.3.remove(at);
                 }
             });
+            // What a function takes is known where it goes.
+            parts.iter_mut().filter(|_| lint == "manual_is_ascii_check").for_each(|p| {
+                for kind in [": char", ": &char"] {
+                    p.3 = p.3.strip_suffix(kind).unwrap_or(&p.3).to_string();
+                }
+            });
             changes.push(Change(parts));
+            returns |= lint == "needless_return";
+            if lint == "redundant_else" {
+                elses.push(out.changes.len() - 1);
+            }
             break;
         }
+    }
+    for i in elses.into_iter().rev().filter(|_| returns) {
+        out.changes.remove(i);
     }
     Some(out)
 }

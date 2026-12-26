@@ -5,7 +5,7 @@ use super::body::{Ret, Tail, diverges};
 use super::exceptions::Fate;
 use super::expr::*;
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// A way out of a part of a function, but with a value or a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +279,13 @@ impl Gen<'_> {
             self.names_used.insert(name.clone());
             self.messages.insert(c.name.clone(), (name.clone(), *null));
         }
+        self.caught.insert(c.name.clone(), mine.to_vec());
+        if asked_once(&c.body, &c.name) {
+            self.asked_once.insert(c.name.clone());
+        }
         let handler = self.block(&c.body, tail);
+        self.asked_once.remove(&c.name);
+        self.caught.remove(&c.name);
         self.messages.remove(&c.name);
         self.locals = locals;
         if let Some((name, _, pattern)) = alone {
@@ -459,7 +465,7 @@ impl Gen<'_> {
         let closing = matches!(last, [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Op(n, _), .. }), .. }] if n == "close");
         let last = &self.closing(last);
         let any = Classes::from([crate::failures::ANY.to_string()]);
-        let catches = if crate::failures::shows(last) { any.clone() } else { Classes::new() };
+        let catches = if crate::failures::shows(self.p, last) { any.clone() } else { Classes::new() };
         let (raised, panics) = self.leaving(inner, &catches);
         if raised.is_empty() && panics.is_empty() {
             return self.finally_calm(inner, last, tail);
@@ -654,16 +660,22 @@ impl Gen<'_> {
             _ => {
                 let next = if exits.next { Tail::Next } else { Tail::None };
                 code.push_str(&self.stmts(body, &next));
+                let mut now = Vec::new();
                 for core in &exits.first {
                     let l = self.locals[core].clone();
                     if l.mode != Mode::Own && !self.is_copy(l.ty) {
                         self.d.repair(Repair::Own(self.method.clone(), core.clone()));
                     }
+                    // The code knows by now that it is there.
+                    now.push(match self.narrow.get(core) {
+                        Some(there) if l.null && !there.null => format!("Some({})", there.rust),
+                        _ => l.rust.clone(),
+                    });
                     first.push((l.rust, self.ty(l.ty)));
                 }
-                let given = match &first[..] {
+                let given = match &now[..] {
                     [] => exits.other(&Exit::On),
-                    names => one_or_all(names.iter().map(|n| n.0.as_str())),
+                    now => one_or_all(now.iter().map(String::as_str)),
                 };
                 code.push_str(&format!("Ok({given})\n"));
             }
@@ -899,7 +911,8 @@ impl Gen<'_> {
         let it = crate::failures::Program { p: self.p, f: self.f, group: &group };
         let mut around = self.catches().1;
         around.extend(catches.iter().cloned());
-        crate::failures::leaving(&it, &self.failures, &self.method, body, &around)
+        let method = if self.function.is_some() { self.failing() } else { self.method.clone() };
+        crate::failures::leaving(&it, &self.failures, &method, body, &around)
     }
 
     /// `try (R r = ..) { .. }`: the resource is closed after the body, however that ends.
@@ -924,28 +937,38 @@ impl Gen<'_> {
                 last: Vec::new(),
             })]
         };
-        let close = match &first.close.kind {
-            ExprKind::Op(name, _) if name == "close" => first.close.clone(),
-            _ => {
-                let op = ExprKind::Op("close".into(), vec![first.close.clone()]);
-                Expr { id: 0, ty: Type::Void, line, kind: op }
-            }
-        };
-        let close = s(StmtKind::Expr(close));
-        let whole = vec![
-            s(StmtKind::Let {
-                name: first.name.clone(),
-                ty: first.ty.clone(),
-                init: Some(first.init.clone()),
-            }),
-            s(StmtKind::Try { resources: Vec::new(), body: inner, catches: Vec::new(), last: vec![close] }),
-        ];
+        let whole = first.around(inner, line);
         if catches.is_empty() && last.is_empty() {
             let code = self.block(&whole, tail);
             return format!("{{\n{code}}}");
         }
         self.try_(&[], &whole, catches, last, tail)
     }
+}
+
+/// Whether `body` names the exception once, where it runs once at the most: it can be moved then.
+fn asked_once(body: &[Stmt], name: &str) -> bool {
+    let times = |body: &[Stmt]| {
+        let mut n = 0;
+        let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(m) if m == name);
+        walk(body, &mut |e| n += usize::from(is(e)), &mut |_| {});
+        n
+    };
+    let again = Cell::new(false);
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Lambda { body, .. } = &e.kind {
+                again.set(again.get() || times(body) > 0);
+            }
+        },
+        &mut |s| {
+            if let StmtKind::Loop { body, .. } | StmtKind::Each { body, .. } = &s.kind {
+                again.set(again.get() || times(body) > 0);
+            }
+        },
+    );
+    times(body) == 1 && !again.get()
 }
 
 /// Whether all that `body` does with the exception `name` is to ask for its message.
@@ -1075,7 +1098,7 @@ fn without_return(code: String) -> String {
 }
 
 /// An arm of a `match`, in braces only if it is more than one expression.
-fn arm(pattern: &str, code: &str) -> String {
+pub fn arm(pattern: &str, code: &str) -> String {
     let code = code.trim_end();
     let bare = code.strip_suffix(';').unwrap_or(code);
     let leaves = ["return", "break", "continue", "panic!"]
@@ -1161,6 +1184,15 @@ fn without_error(result: String) -> (String, bool) {
         if let Some(inner) = result[..start].strip_suffix(name) {
             return (inner.to_string(), option);
         }
+    }
+    // What is made of something that has to be there: `x.and_then(|x| x.parse().ok())`.
+    if let Some(there) = result[..start].strip_suffix(".and_then")
+        && let (there, true) = without_error(there.to_string())
+        && let Some((param, made)) = result[start + 1..result.len() - 1].split_once("| ")
+        && let (made, false) = without_error(made.to_string())
+        && made.len() < result.len() - start - param.len() - 4
+    {
+        return (format!("{there}.and_then({param}| {made}.ok())"), true);
     }
     (result, false)
 }
