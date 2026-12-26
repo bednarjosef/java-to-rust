@@ -34,7 +34,6 @@ pub const THIS: &str = "this";
 
 pub fn improve(p: &mut Closed) {
     let touches = Touches::find(p);
-    let tested = tested(p);
     let parts = for_subclasses(p);
     let stores = RefCell::default();
     let mut bodies = Vec::new();
@@ -51,7 +50,7 @@ pub fn improve(p: &mut Closed) {
             if kept { &[(true, false), (true, true), (false, false)] } else { &[(false, false)] };
         for (kept, alone) in ways.iter().copied() {
             let (class, fields, stores) = (&k.0, first.fields.clone(), &stores);
-            let of = Order { p, touches: &touches, tested: &tested, class, fields, kept, alone, stores };
+            let of = Order { p, touches: &touches, class, fields, kept, alone, stores };
             let Some((rest, first, placed)) = of.sorted(&body[at..]) else { continue };
             let mut all: Vec<Stmt> = body[..at].iter().cloned().chain(rest).collect();
             if let Some(ty) = placed {
@@ -119,28 +118,9 @@ fn makes_another(p: &Closed, touches: &Touches, class: &str, s: &Stmt) -> bool {
     touches.makes(p, std::slice::from_ref(s), &related)
 }
 
-/// The fields that something asks whether they are there.
-fn tested(p: &Closed) -> HashSet<(String, String)> {
-    let mut out = HashSet::new();
-    let mut look = |e: &Expr| {
-        if let ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, l, r } = &e.kind {
-            for (a, b) in [(l, r), (r, l)] {
-                if let (ExprKind::Field { class, name, .. }, ExprKind::Null) = (&a.kind, &b.kind) {
-                    out.insert((class.clone(), name.clone()));
-                }
-            }
-        }
-    };
-    for m in p.methods.values() {
-        walk(m.body.as_deref().unwrap_or_default(), &mut look, &mut |_| {});
-    }
-    out
-}
-
 struct Order<'a> {
     p: &'a Closed,
     touches: &'a Touches,
-    tested: &'a HashSet<(String, String)>,
     class: &'a str,
     /// The fields that have a value before all this.
     fields: Vec<String>,
@@ -191,7 +171,7 @@ impl Order<'_> {
         for s in &mut out {
             // What reads fields that have their value stays; what keeps the object gets its place.
             if gives(s).is_some_and(|(_, _, value)| names_whole(value)) {
-                ty = ty.or_else(|| by_place(s));
+                ty = by_place(s).or(ty);
             }
         }
         if ty.is_none() && first.iter().enumerate().all(|(i, at)| i == *at) {
@@ -238,13 +218,7 @@ impl Order<'_> {
                 }
                 continue;
             }
-            let mut bare = s.clone();
-            rewrite_stmt(&mut bare, &mut |e| {
-                if let ExprKind::Lambda { body, .. } = &mut e.kind {
-                    body.clear();
-                }
-            });
-            behind.push((s, bare));
+            behind.push((s, self.touches.at_once(self.p, s)));
         }
         out
     }
@@ -276,11 +250,7 @@ impl Order<'_> {
 
     /// Whether the statements cannot find the field missing.
     fn unseen(&self, behind: &[(&Stmt, Stmt)], field: &(String, String)) -> bool {
-        behind.iter().all(|(s, bare)| {
-            !self.touches.touched(self.p, std::slice::from_ref(bare), field)
-                && (!self.tested.contains(field)
-                    || !self.touches.touched(self.p, std::slice::from_ref(*s), field))
-        })
+        behind.iter().all(|(_, s)| !self.touches.touched(self.p, std::slice::from_ref(s), field))
     }
 
     /// Whether working out `e` does no more with the object than to keep it, but for reading `fields`.

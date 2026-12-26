@@ -1549,6 +1549,13 @@ fn remedy(
     if e.borrows {
         found.retain(|r| !matches!(r, Repair::Typed(..)));
     }
+    // A loan that what is called gives back can start at what the call is given.
+    if found.is_empty() && e.borrows {
+        let given = |m: &&Mark| !m.3 && e.spans.iter().any(|(start, _)| is_argument(text, m.1, *start));
+        let some = marks.iter().filter(given).filter_map(|m| new(m.2));
+        found =
+            some.filter(|r| matches!(r, Repair::Own(..) | Repair::Return(_) | Repair::Clone(_))).collect();
+    }
     if found.is_empty() && e.borrows {
         let start = e.spans.first()?.0;
         let part = innermost(places, start).map(|(range, _)| (range.start, range.end));
@@ -1658,6 +1665,30 @@ fn declared<'a>(
     }
     let named = |name: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
     lists.iter().rev().find(|(name, _)| named(name)).or(lists.last()).map(|(_, r)| *r)
+}
+
+/// Whether a call starts at `from`, behind other marks at most, that has an argument at `at`.
+fn is_argument(text: &str, from: usize, at: usize) -> bool {
+    if from >= at || at - from > 400 {
+        return false;
+    }
+    let mut call = &text[from..at];
+    while let Some((_, rest)) = call.strip_prefix("/*~").and_then(|c| c.split_once("~*/")) {
+        call = rest;
+    }
+    let name = call.find(|c: char| !c.is_alphanumeric() && !"_.:".contains(c)).unwrap_or(call.len());
+    let mut depth = 0;
+    name > 0
+        && call[name..].starts_with('(')
+        && call[name..].bytes().enumerate().all(|(i, c)| {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            depth > 0 || i == 0
+        })
+        && depth == 1
 }
 
 /// The numbers of the marks in a line.

@@ -171,9 +171,10 @@ impl Found {
     }
 }
 
-/// What each method does.
+/// What each method does, and which of the functions that it is given it runs itself, by their places.
+/// What those do is not part of what it does: that is up to who gives them to it.
 #[derive(Default)]
-pub struct Touches(HashMap<MethodKey, Deeds>);
+pub struct Touches(HashMap<MethodKey, Deeds>, HashSet<(MethodKey, usize)>);
 
 impl Touches {
     pub fn find(p: &Closed) -> Touches {
@@ -193,7 +194,7 @@ impl Touches {
         };
         for (k, m) in &p.methods {
             let body = m.body.as_deref().unwrap_or_default();
-            let mut found = look(p, body);
+            let mut found = look_in(p, body, &functions_given(m));
             // Nobody has seen the object before.
             if m.kind == MethodKind::Ctor && !parts.contains(k) {
                 found.deeds.given = given_to_others(body);
@@ -216,12 +217,61 @@ impl Touches {
         }
         add(unsaid(), Found { calls: p.unsaid().cloned().collect(), ..Found::default() });
         spread(&mut does, &calls, Deeds::join);
-        Touches(does)
+        Touches(does, run_at_once(p))
+    }
+
+    /// Whether the call can run the function that it gives as its argument `i` before it is over.
+    fn runs(&self, p: &Closed, call: &Expr, i: usize) -> bool {
+        match &call.kind {
+            ExprKind::Call { class, method, direct, .. } => {
+                let runs = |of: String| self.1.contains(&(((of), method.clone()), i));
+                match direct {
+                    true => runs(p.implementation(class, method).unwrap_or_else(|| class.clone())),
+                    false => p.targets(class, method).into_iter().any(|(_, o)| runs(o)),
+                }
+            }
+            ExprKind::New { ctor, .. } => match &call.ty {
+                Type::Class(c, _) => self.1.contains(&((c.clone(), ctor.clone()), i)),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// The statement without the functions in it that only something later runs.
+    pub fn at_once(&self, p: &Closed, s: &Stmt) -> Stmt {
+        let mut out = s.clone();
+        rewrite_stmt(&mut out, &mut |e| match &e.kind {
+            ExprKind::Call { .. } | ExprKind::New { .. } => {
+                let of = e.clone();
+                let (ExprKind::Call { args, .. } | ExprKind::New { args, .. }) = &mut e.kind else { return };
+                let later = args.iter_mut().enumerate().filter(|(i, _)| !self.runs(p, &of, *i));
+                later.for_each(|(_, a)| without_body(a));
+            }
+            ExprKind::Assign { .. } => {
+                let ExprKind::Assign { value, .. } = &mut e.kind else { return };
+                without_body(value);
+            }
+            _ => {}
+        });
+        out
     }
 
     /// What the method does.
     pub fn of(&self, method: &MethodKey) -> Option<&Deeds> {
         self.0.get(method)
+    }
+
+    /// What functions do that a call is given, but for those that are written there.
+    pub fn handed(&self, args: &[Expr]) -> Vec<&Deeds> {
+        let mut out = Vec::new();
+        args.iter().for_each(|a| handed(a, &HashSet::new(), &mut |t| out.extend(self.0.get(&functions(t)))));
+        out
+    }
+
+    /// Whether the method runs a function that it is given.
+    pub fn runs_given(&self, method: &MethodKey) -> bool {
+        self.1.iter().any(|(k, _)| k == method)
     }
 
     /// Whether the method prints something.
@@ -385,10 +435,80 @@ pub fn unsaid() -> MethodKey {
     (String::new(), "unsaid".to_string())
 }
 
+/// Takes what the function does away, if it is one.
+fn without_body(e: &mut Expr) {
+    match &mut e.kind {
+        ExprKind::Lambda { body, .. } => body.clear(),
+        ExprKind::Cast(e) => without_body(e),
+        ExprKind::Cond { t, e, .. } => {
+            without_body(t);
+            without_body(e);
+        }
+        _ => {}
+    }
+}
+
+/// The parameters of the method that are functions, and stay those that it was given.
+fn functions_given(m: &Method) -> HashSet<&str> {
+    let body = m.body.as_deref().unwrap_or_default();
+    let of = m.params.iter().filter(|q| matches!(q.ty, Type::Fn(..)));
+    of.map(|q| q.name.as_str()).filter(|n| !crate::specialize::assigns(body, n)).collect()
+}
+
+/// The methods that run a function which they are given, or hand it on to one that does, each with the
+/// place of that parameter.
+fn run_at_once(p: &Closed) -> HashSet<(MethodKey, usize)> {
+    let mut out: HashSet<(MethodKey, usize)> = HashSet::new();
+    // Who gives its own parameter to which one of another method.
+    let mut on: HashMap<(MethodKey, usize), Vec<(MethodKey, usize)>> = HashMap::new();
+    for (k, m) in &p.methods {
+        let body = m.body.as_deref().unwrap_or_default();
+        for (i, q) in m.params.iter().enumerate().filter(|(_, q)| matches!(q.ty, Type::Fn(..))) {
+            let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(n) if *n == q.name);
+            let mut look = |e: &Expr| match &e.kind {
+                ExprKind::Op(_, args) if args.iter().any(is) => {
+                    out.insert((k.clone(), i));
+                }
+                ExprKind::Call { .. } | ExprKind::New { .. } => {
+                    let (ExprKind::Call { args, .. } | ExprKind::New { args, .. }) = &e.kind else { return };
+                    for (j, _) in args.iter().enumerate().filter(|(_, a)| is(a)) {
+                        for to in crate::there::targets(p, e) {
+                            on.entry((to, j)).or_default().push((k.clone(), i));
+                        }
+                    }
+                }
+                _ => {}
+            };
+            walk(body, &mut look, &mut |_| {});
+            walk(body, &mut |_| {}, &mut |s| {
+                if let StmtKind::Construct { on: Type::Class(c, _), ctor, args } = &s.kind {
+                    for (j, _) in args.iter().enumerate().filter(|(_, a)| is(a)) {
+                        on.entry(((c.clone(), ctor.clone()), j)).or_default().push((k.clone(), i));
+                    }
+                }
+            });
+        }
+    }
+    let mut work: Vec<(MethodKey, usize)> = out.iter().cloned().collect();
+    while let Some(known) = work.pop() {
+        for from in on.remove(&known).unwrap_or_default() {
+            if out.insert(from.clone()) {
+                work.push(from);
+            }
+        }
+    }
+    out
+}
+
 fn look(p: &Closed, body: &[Stmt]) -> Found {
+    look_in(p, body, &HashSet::new())
+}
+
+/// The same for the body of a method that is `given` functions under these names.
+fn look_in(p: &Closed, body: &[Stmt], given: &HashSet<&str>) -> Found {
     let mut out = Found::default();
     let mut statics: Vec<Place> = Vec::new();
-    look_at(p, body, &mut out, &mut statics);
+    look_at(p, body, given, &mut out, &mut statics);
     // The first use of a static makes its value.
     let mut seen: HashSet<Place> = HashSet::new();
     while let Some(place) = statics.pop() {
@@ -397,19 +517,38 @@ fn look(p: &Closed, body: &[Stmt]) -> Found {
             && let Some(e) = &init.init
         {
             let value = [Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }];
-            look_at(p, &value, &mut out, &mut statics);
+            look_at(p, &value, &HashSet::new(), &mut out, &mut statics);
         }
     }
     out
 }
 
-fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>) {
+/// The functions that `e` hands to a method, by their types, but for those that are written there: what
+/// these do is seen as it is. And but for those that the method itself is `given`.
+fn handed<'a>(e: &'a Expr, given: &HashSet<&str>, f: &mut dyn FnMut(&'a Type)) {
+    match &e.kind {
+        ExprKind::Lambda { .. } | ExprKind::Null => {}
+        ExprKind::Local(n) if given.contains(n.as_str()) => {}
+        ExprKind::Cast(e) => handed(e, given, f),
+        ExprKind::Cond { t, e, .. } => {
+            handed(t, given, f);
+            handed(e, given, f);
+        }
+        _ if matches!(e.ty, Type::Fn(..)) => f(&e.ty),
+        _ => {}
+    }
+}
+
+fn look_at(p: &Closed, body: &[Stmt], given: &HashSet<&str>, out: &mut Found, statics: &mut Vec<Place>) {
     // The containers that it makes itself: nobody else sees what it does to them.
     let mut own: HashSet<&str> = HashSet::new();
     let mut under: Vec<MethodKey> = Vec::new();
     let mut fails = false;
     walk(body, &mut |_| {}, &mut |s| match &s.kind {
-        StmtKind::Construct { on: Type::Class(c, _), ctor, .. } => under.push((c.clone(), ctor.clone())),
+        StmtKind::Construct { on: Type::Class(c, _), ctor, args } => {
+            under.push((c.clone(), ctor.clone()));
+            args.iter().for_each(|a| handed(a, given, &mut |t| _ = out.kept.insert(functions(t))));
+        }
         StmtKind::Let { name, init: Some(e), .. } if fresh(e) => {
             own.insert(name);
         }
@@ -441,14 +580,16 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
                 ExprKind::Local(_) => {}
                 _ => change(target, &own, deeds),
             },
-            ExprKind::Call { class, method, direct, .. } => {
+            ExprKind::Call { class, method, direct, args, .. } => {
+                args.iter().for_each(|a| handed(a, given, &mut |t| _ = out.kept.insert(functions(t))));
                 if *direct {
                     out.calls.insert((class.clone(), method.clone()));
                 } else {
                     out.calls.extend(p.targets(class, method).into_iter().map(|(_, o)| (o, method.clone())));
                 }
             }
-            ExprKind::New { ctor, .. } => {
+            ExprKind::New { ctor, args } => {
+                args.iter().for_each(|a| handed(a, given, &mut |t| _ = out.kept.insert(functions(t))));
                 if let Type::Class(c, _) = &e.ty {
                     out.calls.insert((c.clone(), ctor.clone()));
                     deeds.makes.insert((c.clone(), String::new()));
@@ -456,10 +597,10 @@ fn look_at(p: &Closed, body: &[Stmt], out: &mut Found, statics: &mut Vec<Place>)
             }
             ExprKind::Concat(args) => told.extend(args.iter().map(|a| &a.ty).filter(|t| holds_objects(t))),
             ExprKind::Op(name, args) => {
-                let function =
-                    |a: &Expr| matches!(a.ty, Type::Fn(..)) && !matches!(a.kind, ExprKind::Lambda { .. });
-                out.kept.extend(args.iter().filter(|a| function(a)).map(|a| functions(&a.ty)));
-                if let ("call", Some(f)) = (name.as_str(), args.first()) {
+                args.iter().for_each(|a| handed(a, given, &mut |t| _ = out.kept.insert(functions(t))));
+                if let ("call", Some(f)) = (name.as_str(), args.first())
+                    && !matches!(f.ty, Type::Fn(..))
+                {
                     out.kept.insert(functions(&f.ty));
                 }
                 deeds.looks |= args.iter().fold(0, |all, a| all | within(&a.ty));

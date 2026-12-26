@@ -6047,8 +6047,10 @@ impl Gen<'_> {
             crate::made::MADE => out!("()"),
             crate::made::PLACE => {
                 let class = self.this_class.clone();
+                let family = self.family(&class).name.clone();
+                self.d.changed |= self.d.placed.insert(family.clone());
                 if !self.pooled(&class) {
-                    self.d.repair(Repair::Pool(self.family(&class).name.clone()));
+                    self.d.repair(Repair::Pool(family));
                 }
                 self.world(1);
                 let name = self.type_name(&class);
