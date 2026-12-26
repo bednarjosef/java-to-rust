@@ -323,8 +323,8 @@ fn filled<'a>(
     let mut inner = e;
     while let Expr::MethodCall(c) = inner {
         if is_name(&c.receiver, &name) {
-            // What was its constructor. Any other method does something with it.
-            let begins = c.method.to_string().starts_with("init");
+            // What was its constructor, or its static code. Any other method does something with it.
+            let begins = ["init", "prepare"].iter().any(|w| c.method.to_string().starts_with(w));
             return (begins && !words_in(&c.args).contains(&name)).then(|| Filled {
                 of: empty.path.get_ident().map(ToString::to_string).unwrap_or_default(),
                 name: name.clone(),

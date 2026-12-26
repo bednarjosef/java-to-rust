@@ -147,6 +147,22 @@ impl Known<'_> {
                 }
                 Some(Expr { kind: ExprKind::Concat(out), ..e.clone() })
             }
+            // `"%-" + (12 - INDENT.length()) + "s"`
+            ExprKind::Op(name, args) if name == "str.len" => {
+                let ExprKind::Str(text) = self.written(&args[0], depth + 1)?.kind else { return None };
+                Some(Expr { kind: ExprKind::Int(text.encode_utf16().count() as i64), ..e.clone() })
+            }
+            ExprKind::Binary { op, l, r } if e.ty == Type::I32 => {
+                let (l, r) = (self.written(l, depth + 1)?, self.written(r, depth + 1)?);
+                let (ExprKind::Int(l), ExprKind::Int(r)) = (l.kind, r.kind) else { return None };
+                let n = match op {
+                    BinOp::Add => l + r,
+                    BinOp::Sub => l - r,
+                    BinOp::Mul => l * r,
+                    _ => return None,
+                };
+                i32::try_from(n).is_ok().then(|| Expr { kind: ExprKind::Int(n), ..e.clone() })
+            }
             _ => None,
         }
     }

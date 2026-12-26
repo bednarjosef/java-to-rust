@@ -1492,6 +1492,12 @@ fn remedy(
     {
         return Some(r.clone());
     }
+    // `let big = 4 * 3_000_000_000;`, which nothing says the kind of.
+    if e.message.starts_with("literal out of range") {
+        let start = e.spans.first()?.0;
+        let before = marks.iter().rev().filter(|m| m.1 <= start && !text[m.1..start].contains(";\n"));
+        return before.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Typed(..))).cloned();
+    }
     if e.overflow {
         let all = Repair::Wrap(0);
         return if done.contains(&all) { operation(text, e, marks, &new).cloned() } else { Some(all) };
