@@ -390,6 +390,7 @@ features/OverrideGroupMutation
 features/OverridesThatCannotThrow
 features/OwnEqualsByHand
 features/OwnedTypeArguments
+features/PartsOfALine
 features/PartsOfLines
 features/PartsOfWideTexts
 features/PatternAssignments

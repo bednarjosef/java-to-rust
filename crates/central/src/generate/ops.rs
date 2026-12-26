@@ -143,6 +143,9 @@ impl Gen<'_> {
             return format!("{}.len()", tight(&v.code, v.prec, ATOM));
         }
         let v = self.container(e, false);
+        if let Some(parts) = parts_of_text(e, &v.code) {
+            return format!("{parts}.count()");
+        }
         format!("{}.len()", tight(&v.code, v.prec, ATOM))
     }
 
@@ -2927,6 +2930,9 @@ impl Gen<'_> {
             return format!("{}.len()", tight(text.trim_start_matches('&'), ATOM, ATOM));
         }
         let v = self.container(e, false);
+        if let Some(parts) = parts_of_text(e, &v.code) {
+            return format!("{parts}.count()");
+        }
         format!("{}.len()", tight(&v.code, v.prec, ATOM))
     }
 
@@ -5523,7 +5529,14 @@ impl Gen<'_> {
                 }
                 if *self.f.shape(self.f.of(&args[0])) == Shape::Str {
                     let (a, b) = (self.text_of(&args[0]), self.text_of(&args[1]));
-                    let a = tight(&a, if a.starts_with(['&', '*']) { UNARY } else { ATOM }, ATOM);
+                    let a = match a.strip_prefix('&') {
+                        Some(part) if part.ends_with(']') && part.contains("..") => part.to_string(),
+                        Some(whole) => {
+                            let prec = if whole.starts_with('*') { UNARY } else { ATOM };
+                            format!("{}.as_str()", tight(whole, prec, ATOM))
+                        }
+                        None => tight(&a, if a.starts_with('*') { UNARY } else { ATOM }, ATOM),
+                    };
                     return self.own_val(format!("{a}.cmp({b}) as i32"), AS, ty);
                 }
                 if let Shape::Class(c) = self.f.shape(self.f.of(&args[0])).clone()
@@ -7347,6 +7360,14 @@ pub fn crate_simple(code: &str) -> bool {
     let bare = code.trim_start_matches(['*', '&']);
     bare.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
         || bare.starts_with('"') && bare.matches('"').count() == 2 && bare.ends_with('"')
+}
+
+/// What gives the parts of a text one after the other, for the code of a list of them.
+pub fn parts_of_text<'c>(e: &Expr, code: &'c str) -> Option<&'c str> {
+    let ExprKind::Op(name, _) = &e.kind else { return None };
+    let list = matches!(name.as_str(), "str.split" | "str.split_limit" | "str.words" | "str.split_all");
+    let parts = code.strip_suffix(".collect::<Vec<_>>()").filter(|_| list)?;
+    Some(parts.strip_suffix(".map(String::from)").unwrap_or(parts))
 }
 
 pub fn is_name(code: &str) -> bool {

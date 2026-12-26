@@ -480,6 +480,10 @@ impl Gen<'_> {
                 self.top = top;
                 let v = self.op(e, name, args, write);
                 self.top = false;
+                // A list that is made here goes where its kind lives.
+                if v.mode == Mode::Own && v.code.ends_with(".collect::<Vec<_>>()") && self.pooled_node(v.ty) {
+                    return self.made(v.code, v.ty);
+                }
                 if takes_element(name) && matches!(v.mode, Mode::Own | Mode::Place) && self.f.null(v.ty) {
                     Val { boxed: self.in_box(v.ty, v.null), ..v }
                 } else {
@@ -535,6 +539,9 @@ impl Gen<'_> {
     pub fn element(&mut self, items: &Expr, index: &Expr, fate: Fate, get: &'static str, write: bool) -> Val {
         let a = self.container(items, write);
         let at = self.index(index);
+        if !write && let Some(v) = self.part_of_text(items, &a, index, &at, fate) {
+            return v;
+        }
         let v = if a.code.starts_with("self.") && self.writes_this(index) {
             // `self.rows[self.next()]`: the object changes before anything of it is lent.
             let name = self.free_name("at");
@@ -557,6 +564,35 @@ impl Gen<'_> {
             Mode::Ref => Val { code: format!("*{}", v.code), prec: UNARY, ..v },
             _ => Val { mode: Mode::Ref, ..v },
         }
+    }
+
+    /// `line.split(',').nth(2).unwrap()`, for one of the parts that nobody has a list of.
+    fn part_of_text(&mut self, e: &Expr, a: &Val, index: &Expr, at: &str, fate: Fate) -> Option<Val> {
+        let parts = super::ops::parts_of_text(e, &a.code)?;
+        let elem = self.f.arg(a.ty, 0);
+        let class = self.failure_class("ArrayIndex");
+        let ends = matches!(fate, Fate::Bare | Fate::End);
+        if self.f.null(elem) || !ends && self.is_told(&class) {
+            return None;
+        }
+        let option = if matches!(index.kind, ExprKind::Int(0)) {
+            // The first part is there, whatever is at the end.
+            let whole = parts.rfind(".trim_end_matches(").and_then(|from| {
+                let rest = &parts[from + ".trim_end_matches".len()..];
+                let (mark, rest) = rest.split_at(closing(rest)? + 1);
+                (rest.strip_prefix(".split") == Some(mark)).then(|| format!("{}{rest}", &parts[..from]))
+            });
+            format!("{}.next()", whole.as_deref().unwrap_or(parts))
+        } else {
+            format!("{parts}.nth({at})")
+        };
+        let code = if ends {
+            self.panics = true;
+            format!("{option}.unwrap()")
+        } else {
+            self.or_failure(option, fate, &class, None)
+        };
+        Some(Val { code, prec: ATOM, mode: Mode::Ref, ty: elem, null: false, boxed: false })
     }
 
     fn element_at(&mut self, a: Val, at: String, fate: Fate, get: &'static str, write: bool) -> Val {
