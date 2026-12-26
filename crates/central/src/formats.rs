@@ -414,18 +414,21 @@ fn formatted(p: &Closed, m: &Method, touches: &OnceCell<Touches>) -> Option<(usi
         };
         let v = &m.params[j];
         // What a constructor puts into fields before changes nothing that a value can say.
-        let sets = |s: &&Stmt| match &s.kind {
-            StmtKind::Fields => true,
-            StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
-                let own =
-                    matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This));
-                let value = Stmt { line: s.line, kind: StmtKind::Expr((**value).clone()) };
-                m.kind == MethodKind::Ctor
-                    && own
-                    && uses(std::slice::from_ref(s), &v.name) == 0
-                    && !touches.get_or_init(|| Touches::find(p)).alters(p, &[value])
+        let sets = |s: &&Stmt| {
+            let still = |e: &Expr| {
+                let alone = Stmt { line: s.line, kind: StmtKind::Expr(e.clone()) };
+                uses(std::slice::from_ref(s), &v.name) == 0
+                    && !touches.get_or_init(|| Touches::find(p)).alters(p, &[alone])
+            };
+            match &s.kind {
+                StmtKind::Fields => true,
+                StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) => {
+                    let own = matches!(&target.kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This));
+                    m.kind == MethodKind::Ctor && own && still(value)
+                }
+                StmtKind::Expr(e) => still(e),
+                _ => false,
             }
-            _ => false,
         };
         // Nor does what a method does first, if no text of an object has to do with it.
         let written = |to: &Type| {

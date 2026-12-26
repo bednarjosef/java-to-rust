@@ -369,6 +369,8 @@ struct Short {
     value: Expr,
     /// It is run for what it does, and gives nothing.
     void: bool,
+    /// It asks for fields that can get another value.
+    asks: bool,
 }
 
 /// Gives new numbers to a copy of an expression, which keeps what is known of the original.
@@ -474,7 +476,8 @@ fn inline(p: &mut Closed) -> bool {
         {
             continue;
         }
-        short.insert(k.clone(), Short { params: m.params.clone(), value: value.clone(), void });
+        let asks = asks(p, value);
+        short.insert(k.clone(), Short { params: m.params.clone(), value: value.clone(), void, asks });
     }
     // One that calls another of them waits for that one to be gone.
     let calls_one = |s: &Short| {
@@ -570,7 +573,7 @@ fn filled(
     again: &HashSet<String>,
 ) -> Option<Expr> {
     let mut value = s.value.clone();
-    if !can_replace(&value, &given, again, &numbers.wanted) {
+    if !can_replace(&value, &given, again, &numbers.wanted, s.asks) {
         return None;
     }
     // The copy's own names must not meet those that are around it.
@@ -615,7 +618,7 @@ pub fn all_filled(
     let given = params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
     // All of them together are one value while the arguments are put in.
     let value = Expr { id: 0, ty: Type::Void, line: 0, kind: ExprKind::Items(values) };
-    let s = Short { params: params.to_vec(), value, void: false };
+    let s = Short { params: params.to_vec(), value, void: false, asks: true };
     match filled(&s, given, numbers, again)?.kind {
         ExprKind::Items(values) => Some(values),
         _ => None,
@@ -852,6 +855,28 @@ fn steps<'a>(e: &'a Expr, sure: bool, out: &mut Vec<Step<'a>>) {
     }
 }
 
+/// Whether the value asks for a static, a field of another object, or one that is not final.
+fn asks(p: &Closed, value: &Expr) -> bool {
+    let fixed = |class: &str, name: &str| {
+        let of = p.classes.get(class).and_then(|c| c.fields.iter().find(|f| f.name == name));
+        of.is_some_and(|f| f.is_final && !f.is_static)
+    };
+    let mut found = false;
+    walk_expr(
+        value,
+        &mut |e| match &e.kind {
+            ExprKind::Field { obj, class, name } => {
+                let own = matches!(obj.kind, ExprKind::This | ExprKind::Field { .. });
+                found |= !own || !fixed(class, name);
+            }
+            ExprKind::Static { .. } => found = true,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    found
+}
+
 /// Whether the value divides whole numbers by something: rustc refuses a zero that it sees there.
 fn divides(value: &Expr) -> bool {
     let mut found = false;
@@ -878,8 +903,15 @@ pub fn is_const(a: &Expr) -> bool {
 }
 
 /// Whether the arguments can go where the parameters are in `value`: each is worked out once, or is
-/// a name, and nothing changes places that could tell. `again` are the names that get other values.
-fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, wanted: &Wanted) -> bool {
+/// a name, and nothing changes places that could tell. `again` are the names that get other values;
+/// `asks` says whether a field that the value asks for can get one.
+fn can_replace(
+    value: &Expr,
+    given: &[(String, Expr)],
+    again: &HashSet<String>,
+    wanted: &Wanted,
+    asks: bool,
+) -> bool {
     let mut all = Vec::new();
     steps(value, true, &mut all);
     let quiet = given.iter().all(|(_, a)| only_made(a));
@@ -929,7 +961,7 @@ fn can_replace(value: &Expr, given: &[(String, Expr)], again: &HashSet<String>, 
         } else {
             let mut own = Vec::new();
             steps(a, true, &mut own);
-            let acts = own.iter().any(|s| matches!(s, Step::Acts));
+            let acts = asks && own.iter().any(|s| matches!(s, Step::Acts));
             sure && !before.iter().any(|s| match s {
                 Step::Acts | Step::Reads => true,
                 Step::Looks => acts,
@@ -954,7 +986,7 @@ fn applied(p: &mut Closed) -> bool {
         rewrite_stmts(body, &mut |e| {
             let Some((params, body, args)) = calls_function(e) else { return };
             let [Stmt { kind: StmtKind::Return(Some(value)), .. }] = body else { return };
-            let s = Short { params: params.to_vec(), value: value.clone(), void: false };
+            let s = Short { params: params.to_vec(), value: value.clone(), void: false, asks: true };
             let given: Vec<(String, Expr)> =
                 s.params.iter().map(|q| q.name.clone()).zip(args.iter().cloned()).collect();
             let ok =
@@ -1406,7 +1438,7 @@ fn run_here(
     };
     let first = head.is_some_and(|head| {
         given.iter().all(|(n, a)| steady(a) || uses(n) == 1 && is_named(head, n))
-            && can_replace(head, &given, again, &numbers.wanted)
+            && can_replace(head, &given, again, &numbers.wanted, true)
     });
     let mut out: Vec<Stmt> = Vec::new();
     let mut receiver = None;

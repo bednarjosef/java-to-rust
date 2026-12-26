@@ -995,6 +995,7 @@ whole-program/SmallCollectionMethods
 whole-program/SmallObjectsFilledFirst
 whole-program/SmallResultsAcrossCrates
 whole-program/SmallWords
+whole-program/SoftBuilders
 whole-program/SortedCopies
 whole-program/SortedSubMaps
 whole-program/SoughtBySame
