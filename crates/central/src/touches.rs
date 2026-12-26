@@ -37,6 +37,7 @@ fn kinds(t: &Type) -> Kinds {
         Type::Builder => 1 << 1,
         Type::Random => 1 << 2,
         Type::Input => 1 << 3,
+        Type::Lib(name) if crate::kinds::is_atomic(name) => 1 << 4,
         _ => Kinds::MAX,
     }
 }
@@ -791,12 +792,18 @@ pub fn fresh(e: &Expr) -> bool {
 
 /// Whether the operation changes nothing that it is given, and prints nothing.
 pub fn reads(op: &str) -> bool {
-    const READERS: [&str; 67] = [
+    const READERS: [&str; 73] = [
         "array.copy",
         "array.empty",
         "array.len",
         "array.text",
         "array.to_list",
+        "atomic.load",
+        "atomic.of",
+        crate::guards::LOCK,
+        crate::guards::MARK,
+        crate::guards::NEW,
+        crate::guards::OPEN,
         "big.",
         "char.",
         "class.",

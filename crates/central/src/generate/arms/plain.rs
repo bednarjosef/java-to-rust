@@ -423,6 +423,10 @@ impl Function<'_> {
                 if value && !last {
                     continue;
                 }
+                // The locks that it takes are given back at its end.
+                if !last && b.block.stmts.iter().any(crate::generate::locks::holds) {
+                    continue;
+                }
                 let mut inside = self.inside(&b.block).trim().to_string();
                 if value && semi.is_some() {
                     inside.push(';');

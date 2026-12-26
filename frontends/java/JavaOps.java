@@ -102,6 +102,12 @@ final class JavaOps {
         types("Entry", "java.util.Map.Entry", "java.util.AbstractMap.SimpleEntry",
                 "java.util.AbstractMap.SimpleImmutableEntry");
         types("Opt", "java.util.Optional");
+        // What runs beside the rest, and gives something in the end; and what runs such work.
+        types("Task", "java.lang.Thread", "java.util.concurrent.Future", "java.util.concurrent.CompletableFuture");
+        types("Lib:Pool", "java.util.concurrent.Executor", "java.util.concurrent.ExecutorService", "java.util.concurrent.ForkJoinPool");
+        types("Lib:AtomicI32", "java.util.concurrent.atomic.AtomicInteger");
+        types("Lib:AtomicI64", "java.util.concurrent.atomic.AtomicLong");
+        types("Lib:AtomicBool", "java.util.concurrent.atomic.AtomicBoolean");
         types("Iter", "java.util.Iterator", "java.util.ListIterator", "java.util.Enumeration");
         types("Stream", "java.util.stream.Stream");
         types("Collector", "java.util.stream.Collector");
@@ -298,8 +304,8 @@ final class JavaOps {
             reverseOrder/0=cmp.reverse reverseOrder/1=cmp.reversed emptyMap/0=map.of emptySet/0=set.of
             singletonList/1=list.of addAll/v=list.push_all nCopies/2=list.copies shuffle/2=list.shuffle
             binarySearch/2=list.binary_search binarySearch/3=list.binary_search_by singleton/1=set.of singletonMap/2=map.of
-            synchronizedList/1=list.view synchronizedMap/1=list.view synchronizedSet/1=list.view unmodifiableSortedMap/1=list.view
-            unmodifiableSortedSet/1=list.view enumeration/1=iter rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
+            synchronizedList/1=same_value synchronizedMap/1=same_value synchronizedSet/1=same_value
+            synchronizedCollection/1=same_value unmodifiableSortedMap/1=list.view unmodifiableSortedSet/1=list.view enumeration/1=iter rotate/2=list.rotate fill/2=list.fill disjoint/2=list.disjoint""");
         ops("java.util.Comparator", """
             comparing/1=cmp.by comparingInt/1=cmp.by comparingLong/1=cmp.by comparingDouble/1=cmp.by comparing/2=cmp.by_with
             thenComparing/1=cmp.then thenComparingInt/1=cmp.then thenComparingLong/1=cmp.then thenComparingDouble/1=cmp.then
@@ -321,7 +327,26 @@ final class JavaOps {
         ops("java.util.random.RandomGenerator", """
             nextInt/0=rand.next_i32 nextInt/1=rand.below nextInt/2=rand.between nextDouble/0=rand.next_f64
             nextBoolean/0=rand.next_bool nextLong/0=rand.next_i64 getDefault/0=rand.new""");
-        ops("java.lang.Thread", "sleep/1=time.sleep");
+        ops("java.lang.Thread", "sleep/1=time.sleep start/0=thread.start join/0=thread.join join/1=thread.join");
+        ops("java.util.concurrent.atomic.AtomicInteger java.util.concurrent.atomic.AtomicLong java.util.concurrent.atomic.AtomicBoolean", """
+            get/0=atomic.load getPlain/0=atomic.load getAcquire/0=atomic.load set/1=atomic.store lazySet/1=atomic.store
+            getAndSet/1=atomic.swap compareAndSet/2=atomic.exchange weakCompareAndSet/2=atomic.exchange""");
+        ops("java.util.concurrent.atomic.AtomicInteger java.util.concurrent.atomic.AtomicLong", """
+            getAndIncrement/0=atomic.add+1 getAndAdd/1=atomic.add getAndDecrement/0=atomic.sub+1
+            incrementAndGet/0=atomic.added+1 addAndGet/1=atomic.added decrementAndGet/0=atomic.taken+1
+            getAndUpdate/1=atomic.update updateAndGet/1=atomic.updated getAndAccumulate/2=atomic.join
+            accumulateAndGet/2=atomic.joined""");
+        ops("java.util.concurrent.atomic.AtomicInteger", "intValue/0=atomic.load");
+        ops("java.util.concurrent.atomic.AtomicLong", "longValue/0=atomic.load");
+        ops("java.util.concurrent.Executor java.util.concurrent.ExecutorService java.util.concurrent.ForkJoinPool", """
+            submit/1=pool.submit execute/1=pool.submit invokeAll/1=pool.all shutdown/0=pool.shutdown
+            close/0=pool.wait awaitTermination/2=pool.wait""");
+        ops("java.util.concurrent.Executors", """
+            newFixedThreadPool/1=pool.new newCachedThreadPool/0=pool.new newWorkStealingPool/0=pool.new newWorkStealingPool/1=pool.new
+            newVirtualThreadPerTaskExecutor/0=pool.new""");
+        ops("java.util.concurrent.ForkJoinPool", "commonPool/0=pool.new");
+        ops("java.util.concurrent.Future", "get/0=task.join");
+        ops("java.util.concurrent.CompletableFuture", "supplyAsync/1=task.run runAsync/1=task.run get/0=task.join join/0=task.join");
         ops("java.util.Scanner", """
             nextInt/0=input.next_i32 nextLine/0=input.next_line hasNextLine/0=input.has_line hasNextInt/0=input.has_i32
             next/0=input.next_word hasNext/0=input.has_word nextDouble/0=input.next_f64 close/0=input.close
@@ -449,6 +474,12 @@ final class JavaOps {
 
     static boolean isTool(Type t) {
         return t != null && t.tsym instanceof ClassSymbol c && TOOLS.contains(c.getQualifiedName().toString());
+    }
+
+    /** Whether the class runs what it is given, and does nothing else with it. */
+    static boolean runs(ClassSymbol c) {
+        String type = type(c.getQualifiedName().toString());
+        return type != null && (type.equals("Task") || type.equals("Lib:Pool"));
     }
 
     /** The interface of a library's function type, or null. */

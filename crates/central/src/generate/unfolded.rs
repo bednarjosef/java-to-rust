@@ -583,7 +583,7 @@ impl<'a> Around<'a> {
             && b.attrs.is_empty()
             && b.block.stmts.len() > 1
             && matches!(b.block.stmts.last(), Some(Stmt::Expr(_, None)))
-            && !b.block.stmts.iter().any(|s| matches!(s, Stmt::Item(_)))
+            && !b.block.stmts.iter().any(|s| matches!(s, Stmt::Item(_)) || super::locks::holds(s))
         {
             self.block = Some((e, &b.block));
             return;

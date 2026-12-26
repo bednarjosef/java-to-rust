@@ -179,6 +179,7 @@ features/FieldInitializerMessages
 features/FieldInitializers
 features/FieldQualifiedInnerCreation
 features/FieldReadAndMoveInCall
+features/FieldReadsAcrossBranches
 features/FieldReadsInElementUpdates
 features/FieldReadsInRuns
 features/FieldsNamedOuter
@@ -297,6 +298,7 @@ features/MainArgumentsPlain
 features/MainClassInitializerInTry
 features/MathClampBounds
 features/MathExactOverflow
+features/MathRandom
 features/MethodReferenceNullArguments
 features/MethodReferences
 features/Methods
@@ -328,6 +330,7 @@ features/NullDereferenceUnwrittenBody
 features/NullElements
 features/NullEnumPlaces
 features/NullEnumVariable
+features/NullEnums
 features/NullFieldWritesCaught
 features/NullMessagesAfterTests
 features/NullNarrowing
@@ -398,6 +401,7 @@ features/RustKeywordNames
 features/SealedClassSwitch
 features/SearchLoopsOverNullArrays
 features/SeparateToStringGroups
+features/SharedArrayIncrements
 features/SharedStringsInSwitchesAndConstructors
 features/ShiftDistances
 features/SmallIntegers
@@ -509,6 +513,27 @@ features/WrapperSizes
 features/YieldThroughFinally
 projects/library
 projects/protected_accessors
+threads/CachedBoxIdentity
+threads/ClosureFactoriesAcrossThreads
+threads/ClosureMethodsAcrossThreads
+threads/ClosuresAcrossThreads
+threads/ExceptionInSynchronized
+threads/ExitFromWorker
+threads/LambdaPlacesAcrossThreads
+threads/LentClosuresAcrossThreads
+threads/LocalArraysWithThreads
+threads/LockObject
+threads/MainArgumentsThreads
+threads/MainOnlyStatics
+threads/MonitorsInSharedFamily
+threads/OperatorsAcrossThreads
+threads/SharedArrayRaces
+threads/SharedArraySlices
+threads/SharedChain
+threads/SharedObjectsInText
+threads/StackObjectsKeptByAWorker
+threads/SynchronizedCounter
+threads/ThreadedLoopBoundThroughBorrow
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
 whole-program/AddedLists
@@ -554,6 +579,7 @@ whole-program/Comparators
 whole-program/ComparedByContents
 whole-program/ComparedRows
 whole-program/ConcatOfNeverCast
+whole-program/ConcurrentCounters
 whole-program/ConstantArguments
 whole-program/ConstantBodyFieldLambdas
 whole-program/ConstantBodyObjectFields
@@ -611,6 +637,7 @@ whole-program/FunctionsThatChange
 whole-program/FunctionsThatChangeWhatTheyGet
 whole-program/FunctionsThatFail
 whole-program/FunctionsThatFill
+whole-program/FuturesOfAPool
 whole-program/GatheredByHand
 whole-program/GenericRecordPatterns
 whole-program/GivenBackOrMissing
@@ -663,6 +690,7 @@ whole-program/LookedUpInTables
 whole-program/LoopsAsValues
 whole-program/LoopsBeside
 whole-program/LoopsOverElements
+whole-program/LoopsOverFixedArrayFields
 whole-program/LoopsOverWhatChanges
 whole-program/LoopsThatTestAfterwards
 whole-program/LruOfNodes
@@ -697,6 +725,7 @@ whole-program/NullMessagesOfBoundReferences
 whole-program/NullableToStringInPatternSwitch
 whole-program/NumbersAmong
 whole-program/NumbersAndLetters
+whole-program/NumbersThatThreadsShare
 whole-program/ObjectMethodsOfBoxes
 whole-program/ObjectRowsInTry
 whole-program/ObjectsAsFunctions
@@ -820,6 +849,8 @@ whole-program/ThereForCertain
 whole-program/ThingsBetween
 whole-program/ThingsByKey
 whole-program/ThingsToWalk
+whole-program/ThreadsThatAreJoined
+whole-program/ThreadsThatTakeTurns
 whole-program/TokensThatReset
 whole-program/TreeOfValues
 whole-program/TreesAndPatterns

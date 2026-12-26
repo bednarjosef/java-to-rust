@@ -10,8 +10,8 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     alike, arms, cases, certain, changed, direct, first, flat, function_names, guards, hashes, holders,
-    lookups, maker, methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded,
-    usual, whole,
+    locks, lookups, maker, methods, named, one_name, outright, parted, root, shorter, stacks, steady, syntax,
+    tails, unfolded, unlocked, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -234,6 +234,8 @@ pub fn settle(
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
     passed_step("objects found by their ids");
+    let taken: Step = &|main, support| Some((locks::taken(main)?, support));
+    let main = oracle.but_refused((main, support.clone()), taken)?.0.0;
     let main = oracle.where_fine(main, &support, &unfolded::unfolded)?;
     passed_step("statements of their own");
     let main = oracle.where_fine(main, &support, &arms::unpacked::unpacked)?;
@@ -270,6 +272,9 @@ pub fn settle(
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
     let changed: Step = &|main, support| Some((changed::changed(main)?, support));
     let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
+    let unlocked: Step = &|main, support| Some((unlocked::unlocked(main)?, support));
+    let released: Step = &|main, support| Some((locks::released(main)?, support));
+    let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
     let steps = [
         certain,
         made,
@@ -277,6 +282,7 @@ pub fn settle(
         usual,
         whole,
         steady,
+        unlocked,
         guards,
         elements,
         cases,
@@ -287,6 +293,8 @@ pub fn settle(
         tails,
         lookups,
         names,
+        released,
+        one_name,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);
@@ -334,7 +342,7 @@ impl Oracle<'_> {
         // What a repair needs of the other decisions is found again only where few have to be.
         // Where other objects are shared than before, what the methods need of them is another matter.
         let pools = |repairs: &HashSet<Repair>| {
-            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_));
+            let pools = |r: &&Repair| matches!(r, Repair::Pool(_) | Repair::PoolNode(_) | Repair::Several(_));
             repairs.iter().filter(pools).cloned().collect::<HashSet<_>>()
         };
         let goes_on = |last: &Decisions| self.goes_on.get() && pools(&last.repairs) == pools(&repairs);
@@ -1480,6 +1488,7 @@ fn cost(r: &Repair) -> u32 {
         Repair::Return(_) | Repair::Place(..) => 4,
         Repair::Reload(_) => 5,
         Repair::PoolNode(_) => 7,
+        Repair::Several(_) => 3,
         Repair::Pool(_) => 8,
     }
 }
@@ -1696,7 +1705,8 @@ fn declared<'a>(
         let rest = &text[*to..];
         let head = rest.trim_start_matches("let ").trim_start_matches("mut ");
         let length = head.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(head.len());
-        let end = to + (rest.len() - head.len()) + length;
+        // Its name, or what makes its value.
+        let end = to + (rest.len() - head.len()) + head.find('\n').unwrap_or(length).max(length);
         if e.spans.iter().any(|(s, _)| (*to..=end).contains(s)) {
             return Some(r);
         }

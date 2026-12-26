@@ -61,6 +61,10 @@ pub enum Shape {
     Lines,
     Collector,
     Fn,
+    /// A thread that gives a value in the end.
+    Task,
+    /// What is behind a lock.
+    Guarded,
 }
 
 /// How a map or set was made, or that a queue is a heap.
@@ -489,6 +493,16 @@ impl Facts {
         &self.node(t).shape
     }
 
+    /// Whether it is a number that threads can share.
+    pub fn is_atomic(&self, t: Ty) -> bool {
+        matches!(self.shape(t), Shape::Lib(name) if crate::kinds::is_atomic(name))
+    }
+
+    /// Whether threads can change it that have no more than a loan of it.
+    pub fn takes_turns(&self, t: Ty) -> bool {
+        *self.shape(t) == Shape::Guarded || self.is_atomic(t)
+    }
+
     /// What a value of type `like` holds, where the place can hold values of other kinds, too.
     pub fn args_as(&self, t: Ty, like: &crate::ir::Type) -> Vec<Ty> {
         let n = self.node(t);
@@ -672,6 +686,8 @@ impl Infer<'_> {
             Type::Deque(t) => one(self, Shape::Deque, t),
             Type::Set(t) => one(self, Shape::Set, t),
             Type::Opt(t) => one(self, Shape::Opt, t),
+            Type::Task(t) => one(self, Shape::Task, t),
+            Type::Guarded(t) => one(self, Shape::Guarded, t),
             Type::Iter(t) => one(self, Shape::Iter, t),
             Type::Stream(t) => one(self, Shape::Stream, t),
             Type::Map(k, v) => two(self, Shape::Map, k, v),
@@ -1575,6 +1591,10 @@ impl Infer<'_> {
                 self.expr(index);
                 self.arg(a, 0)
             }
+            ExprKind::Op(name, args) if name == crate::guards::LOCK => {
+                let of = self.expr(&args[0]);
+                self.arg(of, 0)
+            }
             _ => self.expr(target),
         };
         self.f.exprs[target.id as usize] = Some(t);
@@ -1707,6 +1727,39 @@ impl Infer<'_> {
                 let a = self.arg(t[0], 0);
                 self.call(t[1], &[a]);
                 out(self)
+            }
+            crate::guards::NEW => {
+                let r = out(self);
+                let to = self.arg(r, 0);
+                self.flow(t[0], to);
+                r
+            }
+            crate::guards::LOCK | crate::guards::OPEN => {
+                let of = self.arg(t[0], 0);
+                self.view(of)
+            }
+            "atomic.update" | "atomic.updated" => {
+                let r = out(self);
+                self.call(t[1], &[r]);
+                r
+            }
+            "task.spawn" => {
+                let r = out(self);
+                let made = self.call(t[0], &[]);
+                let to = self.arg(r, 0);
+                self.flow(made, to);
+                r
+            }
+            "task.join" => {
+                let of = self.arg(t[0], 0);
+                self.view(of)
+            }
+            "task.join_all" => {
+                let r = out(self);
+                let of = self.arg(t[0], 0);
+                let (from, to) = (self.arg(of, 0), self.arg(r, 0));
+                self.flow(from, to);
+                r
             }
             "for_each" | "iter.for_each" | "stream.for_each" => {
                 let a = self.arg(t[0], 0);
@@ -2787,6 +2840,7 @@ pub fn pure(e: &Expr) -> bool {
             matches!(
                 name.as_str(),
                 "len"
+                    | crate::guards::LOCK
                     | "map.known"
                     | "is_empty"
                     | "array.len"

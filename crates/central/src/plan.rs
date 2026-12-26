@@ -85,6 +85,8 @@ pub enum Repair {
     Parts(String),
     Pool(String),
     PoolNode(u32),
+    /// Several places have what threads share: each has an `Arc` of it.
+    Several(u32),
     /// Reach the objects of pools anew each time in the method, instead of finding them once.
     Reload(MethodKey),
     /// Give the method the place of an object in its pool instead of a loan of it: of the object it
@@ -603,10 +605,11 @@ impl Plan {
                     continue;
                 }
                 let value = family.classes.iter().all(|c| {
-                    p.classes[c]
-                        .fields
-                        .iter()
-                        .all(|x| self.is_value(f, d, f.fields[&(c.clone(), x.name.clone())], 0))
+                    p.classes[c].fields.iter().all(|x| {
+                        let t = f.fields[&(c.clone(), x.name.clone())];
+                        // Nothing copies the number where nothing copies the object.
+                        self.is_value(f, d, t, 0) || family.shared && f.takes_turns(t)
+                    })
                 });
                 if !value && p.classes[&family.classes[0]].kind != ClassKind::Exception {
                     let family = &mut self.families[i];
@@ -665,6 +668,7 @@ impl Plan {
             }
             Shape::Random | Shape::Input | Shape::Lines => d.has(&Repair::PoolNode(f.root(t.node))),
             Shape::Builder | Shape::Iter | Shape::Stream => false,
+            Shape::Lib(_) | Shape::Guarded => !f.takes_turns(t) || d.has(&Repair::Several(f.root(t.node))),
             _ => true,
         }
     }
