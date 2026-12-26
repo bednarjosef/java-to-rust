@@ -306,6 +306,7 @@ features/LoopsInLoopsThatLook
 features/LoopsOverKnownLengths
 features/LoopsOverPossiblyNullArrays
 features/LoopsToTextLength
+features/LoopsWithoutEnd
 features/MainArguments
 features/MainArgumentsPlain
 features/MainClassInitializerInTry
@@ -530,6 +531,7 @@ features/UnrelatedComparisons
 features/UnsignedParseNull
 features/ValuesOfManyKinds
 features/Varargs
+features/VisitorsWithoutFields
 features/WhileNegatedPattern
 features/WideTextInPlace
 features/WidenedAndNarrowed
@@ -568,6 +570,8 @@ threads/SynchronizedCounter
 threads/ThreadedLoopBoundThroughBorrow
 threads/WaitingItsTurn
 threads/WaitsForAll
+threads/WhatComesThen
+threads/WorkInHalves
 threads/WorkersOnOneDepot
 whole-program/AboutTheMachine
 whole-program/AbsentKeysLookedUp
@@ -610,6 +614,7 @@ whole-program/BuiltFromAnother
 whole-program/ByOwner
 whole-program/BytesAsText
 whole-program/BytesOfFiles
+whole-program/CallsInARow
 whole-program/CardsBuilt
 whole-program/CaseInLocaleNullMessages
 whole-program/CastFarFromCatch
@@ -978,6 +983,7 @@ whole-program/StartsWithNullArguments
 whole-program/StaticsMadeOfOthers
 whole-program/StaticsMadeOfStatics
 whole-program/StepsAndTables
+whole-program/StockByPrice
 whole-program/StreamsGiven
 whole-program/StreamsOfIterators
 whole-program/StreamsOfWalks
