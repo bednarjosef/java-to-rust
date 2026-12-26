@@ -292,6 +292,7 @@ pub fn settle(
     });
     let texts = Texts { main: support.0, support: support.1 };
     passed_step("the format");
+    crate::explained(&format!("the passes took, in seconds: {}", crate::left::took()));
     let externs = crate::kinds::externs(&texts.main)?;
     let texts = crate::polish::polished(&oracle.checker.directory, texts, &externs);
     passed_step("the advice of clippy");
@@ -1252,9 +1253,8 @@ impl Checker {
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let mut run = Command::new("rustc");
-            if wide(drafts) {
-                // That is not a part of rustc that is settled, but nothing but the check depends on it.
-                run.env("RUSTC_BOOTSTRAP", "1").arg("-Zthreads=4");
+            if let [one] = drafts {
+                with_threads(&mut run, one.written.main.len());
             }
             let run = run
                 .args(crate::kinds::externs(&draft.written.main)?)
@@ -1311,9 +1311,20 @@ impl Checker {
     }
 }
 
+/// How large a program is that rustc has threads for.
+const WIDE: usize = 500_000;
+
 /// Whether rustc has threads for its check: for one large program at a time.
 fn wide(drafts: &[&Draft]) -> bool {
-    matches!(drafts, [one] if one.written.main.len() > 500_000)
+    matches!(drafts, [one] if one.written.main.len() > WIDE)
+}
+
+/// Has rustc look at a program of the size with several threads, if it is a large one.
+pub(crate) fn with_threads(run: &mut Command, size: usize) {
+    if size > WIDE {
+        // That is not a part of rustc that is settled, but nothing but the check depends on it.
+        run.env("RUSTC_BOOTSTRAP", "1").arg("-Zthreads=4");
+    }
 }
 
 /// The name that what rustc says of a draft is kept under.

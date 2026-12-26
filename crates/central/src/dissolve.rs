@@ -11,10 +11,12 @@ use crate::touches::UNSAID;
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Takes away what the program can do without, once, and says whether there was anything.
-pub fn dissolve(p: &mut Closed) -> bool {
+/// Takes away what the program can do without, once, and says whether there was anything. The steps in
+/// `idle` have found nothing lately: they rest until the others find nothing either. `None` if one of
+/// them fails.
+pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 19] = [
+    let steps: [Step; 20] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
@@ -29,23 +31,30 @@ pub fn dissolve(p: &mut Closed) -> bool {
         ("parameters", parameters),
         ("constants", constants),
         ("fields", fields),
+        ("same", crate::same::same),
         ("results", results),
         ("receivers", receivers),
         ("unread", unread),
         ("quiet", quiet),
         ("stores", stores),
     ];
-    let before = p.clone();
     let mut any = false;
-    for (name, step) in steps.into_iter().filter(|(name, _)| !crate::left::is_skipped(name)) {
-        let Some(changed) = crate::left::tried(name, || step(p)) else {
-            // The others start again from what is known to be whole.
-            *p = before;
-            return true;
-        };
+    let rested = !idle.is_empty();
+    for (name, step) in steps {
+        if idle.contains(name) {
+            continue;
+        }
+        let changed = crate::left::step(name, p, step)?;
+        if !changed {
+            idle.insert(name);
+        }
         any |= changed;
     }
-    any
+    if !any && rested {
+        idle.clear();
+        return dissolve(p, idle);
+    }
+    Some(any)
 }
 
 /// What can be told of a value that nothing takes.

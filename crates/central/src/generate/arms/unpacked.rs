@@ -56,6 +56,8 @@ struct Use<'a> {
     at: At,
     /// Where the object is found, from what the function is given on.
     key: String,
+    /// The same as the code there has it.
+    found: &'static Expr,
     of: String,
     accessor: &'a Accessor,
     parent: Parent,
@@ -171,12 +173,13 @@ impl<'k> Shared<'k> {
             "",
             &mut |e, parent| {
                 let Expr::MethodCall(c) = e else { return };
-                let Some((of, key)) = self.object(place(&c.receiver), &known) else { return };
+                let found = place(&c.receiver);
+                let Some((of, key)) = self.object(found, &known) else { return };
                 let Some(accessor) = self.kinds.accessors.get(&(of.clone(), c.method.to_string())) else {
                     return;
                 };
                 if c.args.is_empty() {
-                    uses.push(Use { at: at(e), key, of, accessor, parent: parent.clone() });
+                    uses.push(Use { at: at(e), key, found, of, accessor, parent: parent.clone() });
                 }
             },
             &mut |_, _| {},
@@ -206,10 +209,15 @@ impl<'k> Shared<'k> {
         Some(without_unused(new, &known))
     }
 
-    /// The enum of the object that a place holds in an `Rc`, and where that is, if it stays there.
+    /// The enum of the object that a place holds in an `Rc`, and where that is, if it stays there. Or
+    /// that of the object that the function is lent.
     fn object(&self, e: &Expr, known: &Names) -> Option<(String, String)> {
         let key = self.steady(e, known, 0)?;
-        let name = key.rsplit('.').next()?;
+        if let Some(ty) = known.given.get(&key) {
+            let of = ty.trim_start_matches('&');
+            return self.kinds.enums.contains_key(of).then(|| (of.to_string(), key));
+        }
+        let (_, name) = key.rsplit_once('.')?;
         Some((self.held.get(name)?.clone(), key))
     }
 
@@ -256,6 +264,9 @@ struct Names {
     all: HashSet<String>,
     /// Those that never get another value.
     fixed: HashSet<String>,
+    /// What the function is given, with the types, and whether it gives something that is lent.
+    given: HashMap<String, String>,
+    lends: bool,
     /// Those of them that stand for a place, `let run = &self.runs[id];`, and where they do.
     stands_for: HashMap<String, Vec<(At, &'static Expr)>>,
     /// The functions that are written there, and the names that they take.
@@ -320,6 +331,15 @@ impl Names {
         let mut all = All::default();
         all.visit_impl_item_fn(item);
         all.names.fixed.retain(|name| !all.changes.contains(name));
+        for input in &item.sig.inputs {
+            if let syn::FnArg::Typed(t) = input
+                && let Pat::Ident(i) = &*t.pat
+            {
+                let ty = t.ty.to_token_stream().to_string().replace(' ', "");
+                all.names.given.insert(i.ident.to_string(), ty);
+            }
+        }
+        all.names.lends = item.sig.output.to_token_stream().to_string().contains('&');
         all.names
     }
 
@@ -438,10 +458,12 @@ impl Work<'_, '_> {
         let key = self.uses[later[0]].key.clone();
         let mut inner = HashSet::new();
         b.stmts[i..].iter().for_each(|s| pats(s, &mut inner));
-        let parts = key.split(|c: char| !c.is_alphanumeric() && c != '_');
-        if parts.clone().any(|w| inner.contains(w)) {
-            return None;
-        }
+        let there =
+            |code: &str| !code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| inner.contains(w));
+        // As the code has it, for it can have a name for where the object is found that changes that.
+        let first = later.iter().min_by_key(|u| self.uses[**u].at.start)?;
+        let code = plain(self.uses[*first].found);
+        let code = [code, key.clone()].into_iter().find(|c| there(c))?;
         // The names for its parts.
         let scope = from..at(b).end;
         let holder = self.holder(&key, &of, &scope)?;
@@ -477,12 +499,17 @@ impl Work<'_, '_> {
             binds.push("..".into());
         }
         let binds = binds.join(", ");
-        let subject = if self.changes(&b.stmts[i..], last) {
+        let subject = if self.known.given.contains_key(&key) {
+            code
+        } else if self.changes(&b.stmts[i..], last) {
+            if self.known.lends {
+                return None;
+            }
             self.given.push((scope, holder.clone()));
-            self.edits.put(from..from, format!("let {holder} = Rc::clone(&{key});\n"));
+            self.edits.put(from..from, format!("let {holder} = Rc::clone(&{code});\n"));
             format!("&*{holder}")
         } else {
-            format!("&*{key}")
+            format!("&*{code}")
         };
         let kind = if of == self.of { "Self" } else { &of };
         self.edits.put(
@@ -515,6 +542,9 @@ impl Work<'_, '_> {
 
     /// The name for the object while its parts are used.
     fn holder(&self, key: &str, of: &str, scope: &At) -> Option<String> {
+        if self.known.given.contains_key(key) {
+            return Some(key.to_string());
+        }
         let field = key.rsplit('.').next()?.to_string();
         let own = [field, snake(of)];
         let vague = ["outer", "inner", "it", "value", "this"];

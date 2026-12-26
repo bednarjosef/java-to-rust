@@ -9,6 +9,7 @@ use crate::spread::{Place, Places, spread};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
 
+mod gives;
 mod turns;
 
 #[derive(Default)]
@@ -32,8 +33,9 @@ pub fn find(p: &Closed) -> There {
     let effects = Effects::new(p, &caught);
     let mut out = There::default();
     let mut found = Vec::new();
+    let gives = gives::Gives::find(p);
     for m in p.methods.values() {
-        let mut w = Walker { p, effects: &effects, known: Vec::new(), out: &mut out };
+        let mut w = Walker { p, effects: &effects, gives: &gives, known: Vec::new(), out: &mut out };
         w.stmts(m.body.as_deref().unwrap_or_default());
     }
     if !caught.contains("Null") {
@@ -342,6 +344,7 @@ fn entry(map: &Expr, key: &Expr) -> Option<Fact> {
 struct Walker<'a> {
     p: &'a Closed,
     effects: &'a Effects<'a>,
+    gives: &'a gives::Gives<'a>,
     known: Vec<Fact>,
     out: &'a mut There,
 }
@@ -540,10 +543,7 @@ impl Walker<'_> {
             ExprKind::Assign { target, value } => {
                 children(target, &mut |x| self.expr(x), &mut |_| {});
                 self.expr(value);
-                let there = matches!(
-                    value.kind,
-                    ExprKind::New { .. } | ExprKind::Str(_) | ExprKind::NewArray(_) | ExprKind::Items(_)
-                );
+                let there = self.gives.something(value);
                 self.forget_after(e);
                 if there {
                     self.learn(place(target));

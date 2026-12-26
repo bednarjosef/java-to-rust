@@ -2432,16 +2432,26 @@ impl Gen<'_> {
         }
     }
 
-    /// The range of the `n` elements of the array that begin at `from`.
-    fn part(&mut self, array: &Expr, from: &Expr, n: &Expr) -> String {
+    /// The range of the `n` elements of the array that begin at `from`, in one piece if it has to be
+    /// `whole`.
+    fn part(&mut self, array: &Expr, from: &Expr, n: &Expr, whole: bool) -> String {
         let first = self.index_code(from);
         let start = if first.0 == "0" { String::new() } else { tight(&first.0, first.1, 36) };
         let end = if start.is_empty() { n.clone() } else { after(from, n) };
         if matches!(&end.kind, ExprKind::Op(name, of) if name == "array.len" && same_place(&of[0], array)) {
             return format!("{start}..");
         }
+        // `cells[row * width..][..width]`
+        if start.contains([' ', '(']) && !whole {
+            let n = self.index_code(n);
+            return format!("{start}..][..{}", tight(&n.0, n.1, 36));
+        }
         let end = match self.sized_index(&end) {
             Some(end) => tight(&end.0, end.1, 36),
+            None if start.is_empty() => {
+                let n = self.index_code(n);
+                tight(&n.0, n.1, 36)
+            }
             None => {
                 let n = self.index_code(n);
                 format!("{} + {}", tight(&first.0, first.1, 75), tight(&n.0, n.1, 76))
@@ -4170,8 +4180,10 @@ impl Gen<'_> {
             "array.copy" => {
                 let same = same_place(&args[0], &args[2]);
                 let (a, t) = base!(&args[0], same);
-                let (from, to) =
-                    (self.part(&args[0], &args[1], &args[4]), self.part(&args[2], &args[3], &args[4]));
+                let (from, to) = (
+                    self.part(&args[0], &args[1], &args[4], same),
+                    self.part(&args[2], &args[3], &args[4], same),
+                );
                 let start = |part: &str| part.split("..").next().unwrap_or_default().to_string();
                 let how = if self.is_copy(self.f.arg(t, 0)) { "copy" } else { "clone" };
                 if same {

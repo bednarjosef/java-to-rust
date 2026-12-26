@@ -170,7 +170,10 @@ fn unneeded(
     for (name, text) in &apart.files {
         std::fs::write(directory.join(format!("{name}.rs")), text).ok()?;
     }
-    let run = Command::new("rustc")
+    let mut run = Command::new("rustc");
+    let size = apart.main.len() + apart.files.iter().map(|(_, text)| text.len()).sum::<usize>();
+    crate::oracle::with_threads(&mut run, size);
+    let run = run
         .args(externs)
         .args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"])
         .arg(directory)

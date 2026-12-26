@@ -153,6 +153,13 @@ public class OrdersWithRuns {
         int time;
     }
 
+    /** What a walk is about, asked for one by one. */
+    static String road(Order order) {
+        Walk walk = (Walk) order;
+        int days = Math.max(walk.distance / walk.speed, 1);
+        return walk.name + " to " + walk.goal + ": " + days + " at " + Math.min(walk.speed, 9);
+    }
+
     public static void main(String[] args) {
         World world = new World();
         Order home = new Walk("home", 3, 9, "the gate");
@@ -178,6 +185,7 @@ public class OrdersWithRuns {
         for (String line : world.lines) {
             System.out.println(line);
         }
+        System.out.println(road(home) + ", " + road(patrol));
         for (Unit unit : world.units) {
             System.out.println(unit.name + " is at " + unit.place + ", tired " + unit.tired + ", left " + unit.runs.size());
         }

@@ -1,0 +1,86 @@
+//! Methods that always give something: each of their returns has a new object, a text that they put
+//! together, or what another one of them gives.
+
+use crate::ir::*;
+use crate::specialize::{Closed, MethodKey, assigns};
+use hashbrown::{HashMap, HashSet};
+
+pub struct Gives<'a> {
+    p: &'a Closed,
+    methods: HashSet<&'a MethodKey>,
+}
+
+/// What a method gives, and the first values of its variables that never get another one.
+struct Returns<'a> {
+    values: Vec<&'a Expr>,
+    locals: HashMap<&'a str, &'a Expr>,
+}
+
+impl<'a> Gives<'a> {
+    pub fn find(p: &'a Closed) -> Gives<'a> {
+        let mut returns: HashMap<&MethodKey, Returns> = HashMap::new();
+        for (k, m) in p.methods.iter().filter(|(_, m)| !m.ret.is_prim() && m.ret != Type::Void) {
+            let Some(body) = m.body.as_deref() else { continue };
+            let mut of = Returns { values: Vec::new(), locals: HashMap::new() };
+            walk(body, &mut |_| {}, &mut |s| {
+                if let StmtKind::Return(Some(e)) = &s.kind {
+                    of.values.push(e);
+                }
+            });
+            let named: HashSet<&str> = of.values.iter().filter_map(|e| local(e)).collect();
+            if !named.is_empty() {
+                walk(body, &mut |_| {}, &mut |s| {
+                    if let StmtKind::Let { name, init: Some(e), .. } = &s.kind
+                        && named.contains(name.as_str())
+                        && !assigns(body, name)
+                    {
+                        of.locals.insert(name, e);
+                    }
+                });
+            }
+            returns.insert(k, of);
+        }
+        let mut out = Gives { p, methods: returns.keys().copied().collect() };
+        loop {
+            let fails = |k: &&&MethodKey| {
+                let of = &returns[**k];
+                !of.values.iter().all(|e| {
+                    let e = local(e).and_then(|n| of.locals.get(n)).unwrap_or(e);
+                    out.something(e)
+                })
+            };
+            let less: Vec<&MethodKey> = out.methods.iter().filter(fails).copied().collect();
+            if less.is_empty() {
+                return out;
+            }
+            less.iter().for_each(|k| _ = out.methods.remove(*k));
+        }
+    }
+
+    /// Whether the value is one that is there.
+    pub fn something(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::New { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Concat(_)
+            | ExprKind::NewArray(_)
+            | ExprKind::Items(_)
+            | ExprKind::Enum { .. }
+            | ExprKind::Lambda { .. } => true,
+            ExprKind::Cast(of) => self.something(of),
+            ExprKind::Cond { t, e, .. } => self.something(t) && self.something(e),
+            ExprKind::Call { .. } => {
+                let to = super::targets(self.p, e);
+                !to.is_empty() && to.iter().all(|k| self.methods.contains(k))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn local(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Local(n) => Some(n),
+        _ => None,
+    }
+}

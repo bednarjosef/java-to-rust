@@ -7,7 +7,8 @@ use crate::Refusal;
 use crate::ir::{Expr, ExprKind, Program, Stmt, StmtKind, Type, children_mut, walk, walk_expr};
 use crate::specialize::{Closed, MethodKey};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 /// A place of the program that stands in the way.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +32,8 @@ thread_local! {
     static AT: RefCell<Option<MethodKey>> = const { RefCell::new(None) };
     /// The passes that failed on the program.
     static SKIPPED: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
+    /// How long each pass has taken so far, those that it runs included.
+    static TOOK: RefCell<BTreeMap<&'static str, Duration>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 pub fn at(method: &MethodKey) {
@@ -80,12 +83,29 @@ pub fn pass<T: Clone, R: Default>(name: &'static str, p: &mut T, run: impl FnOnc
     })
 }
 
+/// Runs a pass as [`pass`] does, for someone who has the program as it was before: `None` if it
+/// panics, now, and what it left is of no use.
+pub fn step<T, R: Default>(name: &'static str, p: &mut T, run: impl FnOnce(&mut T) -> R) -> Option<R> {
+    if is_skipped(name) { Some(R::default()) } else { tried(name, || run(p)) }
+}
+
 /// Runs a pass that only looks at the program, or gives nothing if it panics, now or before.
 pub fn tried<T>(name: &'static str, run: impl FnOnce() -> T) -> Option<T> {
     if is_skipped(name) {
         return None;
     }
-    caught(run).map_err(|says| skip(name, &says)).ok()
+    let start = Instant::now();
+    let done = caught(run).map_err(|says| skip(name, &says)).ok();
+    TOOK.with(|t| *t.borrow_mut().entry(name).or_default() += start.elapsed());
+    done
+}
+
+/// How long the passes have taken in all, those that took the longest first.
+pub fn took() -> String {
+    let mut all: Vec<(Duration, &str)> = TOOK.with(|t| t.take().into_iter().map(|(n, d)| (d, n)).collect());
+    all.sort_by(|a, b| b.cmp(a));
+    let some = all.iter().filter(|(d, _)| d.as_millis() >= 100);
+    some.map(|(d, name)| format!("{name} {:.1}", d.as_secs_f64())).collect::<Vec<_>>().join(", ")
 }
 
 pub fn is_skipped(pass: &str) -> bool {
