@@ -244,7 +244,15 @@ fn part_of(stands: &Stands, calls: &[&Expr], places: &Places) -> Option<At> {
 fn name_for(file: &syn::File, calls: &[&Expr], part: &At) -> String {
     let function = |name: &str| all_functions(file).find(|(_, _, sig, _)| sig.ident == name);
     for c in calls.iter().rev() {
-        let (name, args) = match c {
+        // What is taken out is called after what gives it.
+        let mut from = *c;
+        while let Expr::MethodCall(m) = from
+            && ["unwrap", "expect", "copied", "cloned"].iter().any(|n| m.method == n)
+            && matches!(&*m.receiver, Expr::MethodCall(_) | Expr::Call(_))
+        {
+            from = &m.receiver;
+        }
+        let (name, args) = match from {
             Expr::MethodCall(m) => (m.method.to_string(), &m.args),
             Expr::Call(f) => (called(&f.func), &f.args),
             _ => continue,
