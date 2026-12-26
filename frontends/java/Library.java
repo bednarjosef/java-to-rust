@@ -118,7 +118,8 @@ final class Library {
             });
         }
         flowing.clear();
-        boolean reads = false;
+        // Settings are read from what is read sign by sign.
+        boolean reads = found.contains("Properties");
         for (File f : program) {
             reads |= READS.matcher(Files.readString(f.toPath())).find();
         }

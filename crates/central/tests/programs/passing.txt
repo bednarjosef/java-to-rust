@@ -673,6 +673,7 @@ whole-program/ScannerLooksAhead
 whole-program/Scans
 whole-program/ScopesInTheirOwner
 whole-program/SetsOfTexts
+whole-program/SettingsInLines
 whole-program/SignsOfComparisons
 whole-program/SingletonIteration
 whole-program/SmallResultsAcrossCrates
