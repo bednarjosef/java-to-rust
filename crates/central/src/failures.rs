@@ -26,6 +26,9 @@ const FEW: usize = 12;
 /// machine too. One around more of the program is there for what the program raises itself.
 const NEAR: usize = 40;
 
+/// From how many places on a method that would end the program at each hands their failures on.
+const PLACES: usize = 3;
+
 type Set = BTreeSet<String>;
 
 #[derive(Default)]
@@ -36,6 +39,8 @@ pub struct Failures {
     pub fails: HashSet<MethodKey>,
     /// What each of them can fail with.
     pub thrown: HashMap<MethodKey, Set>,
+    /// Of what nothing catches, what some of them give their callers all the same.
+    pub handed: HashMap<MethodKey, Set>,
     /// The methods that test for the failures of the machine that something around them sees.
     pub tested: HashSet<MethodKey>,
     /// The methods that a handler for all kinds of failures is near.
@@ -296,6 +301,8 @@ struct Site {
 struct Call {
     from: MethodKey,
     to: MethodKey,
+    /// The expression.
+    at: u32,
     around: Set,
     /// Of that the part inside of the function value that the call is in.
     near: Set,
@@ -419,7 +426,7 @@ pub fn find(it: &Program) -> Failures {
         let from = &names[at[i]];
         let tested = s.by == By::Program || out.tested.contains(from);
         // One that nobody is there for ends the program where it happens.
-        let lost = !tested && !out.sees(p, from, &s.class, outside(i));
+        let lost = s.by != By::Program && !out.takes(p, from, &s.class, outside(i));
         let tested = tested || s.by == By::Cast;
         if !lost && !caught(p, &s.class, &s.around) {
             work.push((tested && !s.function && !rigid(from), at[i], &s.class));
@@ -443,8 +450,58 @@ pub fn find(it: &Program) -> Failures {
         set.entry(names[m].clone()).or_default().insert(class.to_string());
     }
     (out.bare, out.seen) = (bare, seen);
+    hand_on(it, &mut out, (&sites, &calls, &handlers));
     out.fails = out.thrown.keys().cloned().collect();
     out
+}
+
+/// A method that reads a row has a failure for each field of the row, and the program ends at each if
+/// nothing catches it. Where there are several such places, and fewer that call the method, it gives the
+/// failure to those.
+fn hand_on(it: &Program, out: &mut Failures, (sites, calls, handlers): (&[Site], &[Call], &[Handler])) {
+    let p = it.p;
+    let mut members: HashMap<MethodKey, usize> = HashMap::new();
+    p.methods.keys().for_each(|k| *members.entry((it.group)(k)).or_default() += 1);
+    let fits =
+        |k: &MethodKey| p.methods.contains_key(k) && *k != p.entry && !rigid(k) && members.get(k) == Some(&1);
+    let with_handlers: HashSet<&MethodKey> = handlers.iter().map(|h| &h.method).collect();
+    // The places that call a method that can fail, by the method that they are in.
+    let mut places: BTreeMap<MethodKey, Vec<&Call>> = BTreeMap::new();
+    let mut callers: HashMap<&MethodKey, Vec<(MethodKey, &Call)>> = HashMap::new();
+    for c in calls {
+        let from = (it.group)(&c.from);
+        callers.entry(&c.to).or_default().push((from.clone(), c));
+        if !c.function && c.around.is_empty() {
+            places.entry(from).or_default().push(c);
+        }
+    }
+    places.retain(|k, all| all.len() >= PLACES && fits(k) && !with_handlers.contains(k));
+    let count = |all: &mut dyn Iterator<Item = &Call>| all.map(|c| c.at).collect::<HashSet<_>>().len();
+    loop {
+        let mut more: Vec<(MethodKey, Set)> = Vec::new();
+        for (k, all) in places.iter().filter(|(k, _)| !out.thrown.contains_key(*k)) {
+            let ends = |c: &&Call| out.thrown.contains_key(&c.to);
+            let failing = count(&mut all.iter().copied().filter(ends));
+            let ends_here = |(from, c): &(MethodKey, &Call)| c.function || !out.handed.contains_key(from);
+            let called = callers.get(k).map_or(0, |all| {
+                count(&mut all.iter().filter(|c| c.0 != *k && ends_here(c)).map(|(_, c)| *c))
+            });
+            if failing >= PLACES && failing > called {
+                let classes = all.iter().filter_map(|c| out.thrown.get(&c.to)).flatten().cloned();
+                more.push((k.clone(), classes.collect()));
+            }
+        }
+        if more.is_empty() {
+            return;
+        }
+        for (k, mut classes) in more {
+            let own = sites.iter().filter(|s| s.by == By::Program && !s.function && s.method == k);
+            let own: Set = own.map(|s| s.class.clone()).filter(|c| observes(p, c, &classes)).collect();
+            out.handed.insert(k.clone(), classes.clone());
+            classes.extend(own);
+            out.thrown.insert(k, classes);
+        }
+    }
 }
 
 /// What is caught around some call of each method, the calls of its callers included.
@@ -568,7 +625,7 @@ fn tested(
         let mut stuck = false;
         let mut count = 0;
         for (class, function) in &h.sites {
-            if *known.entry(class).or_insert_with(|| observes(p, class, &h.catches)) {
+            if *known.entry(class).or_insert_with(|| minds(p, class, &h.catches)) {
                 count += 1;
                 stuck |= *function;
             }
@@ -587,7 +644,7 @@ fn tested(
         while let Some(m) = work.pop() {
             let mine: usize = own[m]
                 .iter()
-                .filter(|(class, _)| *known.entry(class).or_insert_with(|| observes(p, class, &h.catches)))
+                .filter(|(class, _)| *known.entry(class).or_insert_with(|| minds(p, class, &h.catches)))
                 .map(|(_, n)| n)
                 .sum();
             if mine > 0 {
@@ -616,12 +673,17 @@ fn tested(
 impl Failures {
     /// Whether something around the method takes a failure of the machine that stays a panic.
     pub fn sees(&self, p: &Closed, method: &MethodKey, class: &str, around: &Set) -> bool {
-        if self.near.contains(method) { observes(p, class, around) } else { meant(p, class, around) }
+        if self.near.contains(method) { minds(p, class, around) } else { meant(p, class, around) }
+    }
+
+    /// Whether the method gives a failure of the class to its callers, although nothing catches it.
+    pub fn hands_on(&self, p: &Closed, method: &MethodKey, class: &str) -> bool {
+        self.handed.get(method).is_some_and(|h| observes(p, class, h))
     }
 
     /// Whether something around the method takes a failure of the machine or of a cast.
     pub fn takes(&self, p: &Closed, method: &MethodKey, class: &str, around: &Set) -> bool {
-        self.tested.contains(method) && observes(p, class, around) || self.sees(p, method, class, around)
+        self.tested.contains(method) && minds(p, class, around) || self.sees(p, method, class, around)
     }
 }
 
@@ -641,6 +703,7 @@ pub fn leaving(
     for s in v.sites.iter().filter(|s| s.method == *method && !caught(it.p, &s.class, &s.around)) {
         let sees = match s.by != By::Program && !tested {
             true => known.sees(it.p, &(it.group)(method), &s.class, around),
+            false if s.by != By::Program => minds(it.p, &s.class, around),
             false => observes(it.p, &s.class, around),
         };
         if !sees {
@@ -651,7 +714,12 @@ pub fn leaving(
     }
     for c in v.calls.iter().filter(|c| c.from == *method) {
         for (value, set) in [(true, &known.thrown), (false, &known.panics)] {
-            for class in set.get(&c.to).into_iter().flatten().filter(|k| !caught(it.p, k, &c.around)) {
+            let Some(set) = set.get(&c.to) else { continue };
+            // The program ends there if nothing sees any of them.
+            if value && !set.iter().any(|k| observes(it.p, k, around)) {
+                continue;
+            }
+            for class in set.iter().filter(|k| !caught(it.p, k, &c.around)) {
                 if value && !c.function { &mut values } else { &mut panics }.insert(class.clone());
             }
         }
@@ -667,6 +735,13 @@ pub fn caught(p: &Closed, class: &str, around: &Set) -> bool {
 /// Whether one of the catches can take a failure of the class.
 pub fn observes(p: &Closed, class: &str, around: &Set) -> bool {
     around.iter().any(|k| k == ANY || p.extends(class, k) || p.extends(k, class))
+}
+
+/// The same for a failure of the machine. A value that is missing against all expectation is a mistake:
+/// what has to run whatever is raised is not there for it, and it ends the program.
+pub fn minds(p: &Closed, class: &str, around: &Set) -> bool {
+    let missing = p.failures.get("Null").is_some_and(|n| n == class);
+    around.iter().any(|k| if k == ANY { !missing } else { p.extends(class, k) || p.extends(k, class) })
 }
 
 /// Whether one of the catches is there for failures of the class. One for all kinds of failures is
@@ -705,7 +780,7 @@ fn seen(p: &Closed) -> BTreeSet<&'static str> {
             let class = |k: &str| p.failures.get(k).map_or("", String::as_str);
             out.extend(MACHINE.into_iter().filter(|k| meant(p, class(k), &around)));
             let left: Vec<&'static str> =
-                MACHINE.into_iter().filter(|k| !out.contains(*k) && observes(p, class(k), &around)).collect();
+                MACHINE.into_iter().filter(|k| !out.contains(*k) && minds(p, class(k), &around)).collect();
             if left.is_empty() {
                 return;
             }
@@ -944,6 +1019,7 @@ impl<'a> Visit<'a> {
         let call = |from: MethodKey, around: Set| Call {
             from,
             to: to.clone(),
+            at: self.at.0,
             around,
             near: set(&self.around[self.outside..]),
             function: self.function.is_some(),

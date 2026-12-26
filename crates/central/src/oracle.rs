@@ -14,11 +14,11 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
-    first, flat, function_names, gathered, guards, hashes, holders, iterated, itself, locks, lone, looked,
-    lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces,
-    placed, plainly, repeated, root, shorter, spared, stacks, steady, stripped, sure, syntax, tails, through,
-    twins, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
+    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct,
+    displayed, fields, first, flat, function_names, gathered, guards, hashes, holders, iterated, itself,
+    locks, lone, looked, lookups, maker, matched, maybe, methods, named, one_name, otherwise, outright,
+    parted, peeks, pieces, placed, plainly, repeated, root, shorter, spared, stacks, steady, stripped, sure,
+    syntax, tails, through, twins, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -921,7 +921,11 @@ impl Oracle<'_> {
         let (main, support) = self.stepped(main, support, &[(&steps, false), (&singly, true)])?;
         // What a step has written in the place of something else can be there several times.
         let main = self.outright(main, &support)?;
-        let (main, support) = self.stepped(main, support, &[(&last, false)])?;
+        let (mut main, support) = self.stepped(main, support, &[(&last, false)])?;
+        for step in [displayed::shown, displayed::displayed, displayed::by_name] {
+            main = self.where_fine(main, &support, &step)?;
+        }
+        passed_step("what failures say");
         let main = self.where_fine(main, &support, &itself::itself)?;
         let main = self.used(main, &support)?;
         let main = self.apart(main, &support)?;

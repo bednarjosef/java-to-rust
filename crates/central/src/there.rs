@@ -251,7 +251,7 @@ struct Sees {
 impl Sees {
     fn new(p: &Closed, classes: BTreeSet<String>, caught: &BTreeSet<&'static str>) -> Sees {
         let class = |kind: &str| p.failures.get(kind).map_or("", String::as_str);
-        let seen = |kind: &&&'static str| crate::failures::observes(p, class(kind), &classes);
+        let seen = |kind: &&&'static str| crate::failures::minds(p, class(kind), &classes);
         let machine: BTreeSet<&'static str> = caught.iter().filter(seen).copied().collect();
         Sees { missing: machine.contains("Null"), machine, classes }
     }
@@ -636,6 +636,11 @@ fn place(e: &Expr) -> Option<Fact> {
             of.fields.push((class.clone(), name.clone()));
             of
         }
+        // The cause of a failure can be given to it later, but not taken away.
+        ExprKind::Op(name, args) if name == "exc.cause" => {
+            let of = place(args.first()?)?;
+            Fact { name: format!("{}.cause", of.name), ..of }
+        }
         _ => return None,
     })
 }
@@ -925,6 +930,7 @@ impl Walker<'_> {
                 parts.into_iter().for_each(|x| self.expr(x));
                 let known = match &e.kind {
                     ExprKind::Field { .. } | ExprKind::Static { .. } => self.knows(&place(e)),
+                    ExprKind::Op(op, _) if op == "exc.cause" => self.knows(&place(e)),
                     ExprKind::Op(op, args) if matches!(op.as_str(), "map.get" | "map.remove") => {
                         self.knows(&entry(self.p, &args[0], &args[1]))
                     }

@@ -191,6 +191,14 @@ Tests for what is always there, or never, go ([`asked.rs`](../crates/central/src
 of an object that is asked for again and again gets a name
 ([`parts.rs`](../crates/central/src/parts.rs)): `let zone = entity.zone.unwrap();`.
 
+**A failure that something catches is a `Result`**, from the place that raises it to the one that catches
+it, and `?` in between. One that nothing catches ends the program where it happens, with the program's own
+words: `assert!(charge > 0, "{name} is empty")`. A method that calls three or more others that can fail
+where nothing catches it, such as one that reads the fields of a row, gives the failure to its callers
+instead, if there are fewer of them than of those places. A value that is missing against all
+expectation is a mistake and ends the program, too, also where a `finally` is around: that is there for
+what the program raises itself.
+
 **Objects get the leanest home that holds** ([`plan.rs`](../crates/central/src/plan.rs)). A class with
 subclasses is an `enum`, and what all kinds of a thing have stands beside the kind
 ([`common.rs`](../crates/central/src/common.rs)): `Step { row, kind }`. Kinds that the program mostly works
@@ -333,6 +341,9 @@ where it is fine, if its places have nothing to do with each other
 not Rust at all does without that step at once. At the end, each long arm of a `match` in a
 function of a hundred lines or more becomes a function, `Step::Wait { time } => self.run_wait(*time, clock)`;
 the types of what it is given are asked of rustc ([`apart.rs`](../crates/central/src/generate/apart.rs)).
+What a function tries before it looks at how that went is a function, too: `match self.try_transfer(sum)`.
+A failure holds what its message is made of, and its `Display` has the words
+([`displayed.rs`](../crates/central/src/generate/displayed.rs)): `Err(Error::Missing { field })`.
 rustfmt and clippy's own suggestions come after that, if they are installed. A suggestion that the program
 does not build with is found by the function that the error is in, all such functions at once. Some of the
 steps come once more at the end, for what the suggestions have made simpler. Of a large program, clippy

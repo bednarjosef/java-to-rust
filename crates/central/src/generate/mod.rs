@@ -21,6 +21,7 @@ pub mod changed;
 mod compared;
 mod cursors;
 pub mod direct;
+pub mod displayed;
 pub mod edits;
 mod ends;
 mod exceptions;
