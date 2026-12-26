@@ -54,6 +54,8 @@ pub struct Closed {
     /// The parameters whose arrays have to be kept in the same way as those that they are given,
     /// though the methods only look at them.
     pub tied: BTreeSet<(MethodKey, usize)>,
+    /// The methods after which nobody uses their object any more, and that hand on a part of it.
+    pub takes: BTreeSet<MethodKey>,
     /// Whether the two questions that iterators are asked have been made one.
     pub asked: bool,
     /// What a method calls a value of a kind that it tests for: `instanceof Integer count`.

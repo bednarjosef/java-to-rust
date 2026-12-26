@@ -96,6 +96,8 @@ pub enum Repair {
     Place(MethodKey, Option<usize>),
     /// Lend the value of a local to the name that a test gives it, instead of moving it there.
     Lend(MethodKey, String),
+    /// The method looks at its object, and does not take it from its caller.
+    Keep(MethodKey),
     /// Read the place each time instead of giving what a test finds there a name.
     Unnamed(MethodKey, String),
     /// Start the local with an empty value: not every way to its first use gives it one.

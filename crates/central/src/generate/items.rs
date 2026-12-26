@@ -500,6 +500,9 @@ impl Gen<'_> {
         } else if family.copy {
             self.this = This::Copied;
             "self"
+        } else if self.takes_object(class, &self.group) {
+            self.this = This::Taken;
+            if self.d.mutable_self.contains(&self.group) { "mut self" } else { "self" }
         } else {
             self.this = This::Borrowed;
             match self.d.mutable_self.contains(&self.group) {

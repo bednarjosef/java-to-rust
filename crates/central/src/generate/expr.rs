@@ -760,6 +760,12 @@ impl Gen<'_> {
                 ("self", if self.d.mutable_self.contains(&self.group) { Mode::Mut } else { Mode::Ref })
             }
             This::Copied => ("self", Mode::Place),
+            This::Taken => {
+                if write {
+                    self.d.changed |= self.d.mutable_self.insert(self.group.clone());
+                }
+                ("self", Mode::Place)
+            }
             This::Lent => {
                 return Val {
                     code: "*self".into(),
@@ -3515,6 +3521,11 @@ impl Gen<'_> {
                 let mark = self.mark(Repair::Place(group.clone(), None));
                 format!("{mark}{place}.{name}")
             }
+            Some(r) if self.takes_object(class, &group) => {
+                let (object, prec) = self.own_in(r, false, false, false);
+                let mark = self.mark(Repair::Keep(group.clone()));
+                format!("{mark}{}.{name}", tight(&object, prec, ATOM))
+            }
             Some(r) => {
                 if self.by_count(class, &group) && self.is_bare_loan(r) {
                     match &r.kind {
@@ -3602,6 +3613,17 @@ impl Gen<'_> {
         Val { code, prec, mode, ty: ret, null, boxed }
     }
 
+    /// Whether the method takes its object, which nobody uses after it, instead of a loan of it.
+    pub fn takes_object(&self, class: &str, group: &MethodKey) -> bool {
+        self.p.takes.contains(&(class.to_string(), group.1.clone()))
+            && !self.d.has(&Repair::Keep(group.clone()))
+            && !self.is_exception(class)
+            && !self.pooled(class)
+            && !self.is_shared(class)
+            && !self.family(class).copy
+            && self.family(class).form == Form::Struct
+    }
+
     /// Whether a method gives its caller a loan of something it already has.
     pub fn lends(&self, k: &MethodKey) -> bool {
         let ret = self.f.returns[k];
@@ -3611,6 +3633,7 @@ impl Gen<'_> {
         kind != MethodKind::Ctor
             && !self.p.methods[k].body.as_ref().is_some_and(|b| b.first().is_some_and(open))
             && !self.is_copy(ret)
+            && !self.takes_object(&k.0, &self.group_of(k))
             && !matches!(self.f.shape(ret), Shape::Fn | Shape::Void)
             && !self.d.has(&Repair::Return(self.group_of(k)))
     }

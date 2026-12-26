@@ -6,6 +6,7 @@ pub mod alike;
 pub mod apart;
 mod arguments;
 pub mod arms;
+pub mod asides;
 pub mod assured;
 pub mod attempted;
 mod bindings;
@@ -244,6 +245,8 @@ pub enum This {
     Borrowed,
     /// `self`, copied.
     Copied,
+    /// `self`, which the method takes from its caller.
+    Taken,
     /// `&self`, of a type that is copied elsewhere.
     Lent,
     /// `self` is an index into the pool.

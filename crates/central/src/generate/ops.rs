@@ -6847,6 +6847,15 @@ impl Gen<'_> {
                 if self.pooled_node(ty) {
                     return self.val(&args[0], false);
                 }
+                let here = matches!(&args[0].kind, ExprKind::Field { obj, .. } if matches!(obj.kind, ExprKind::This));
+                if here && self.this == This::Taken {
+                    let v = self.val(&args[0], false);
+                    let mark = self.mark(Repair::Keep(self.group.clone()));
+                    return Val { code: format!("{mark}{}", v.code), mode: Mode::Own, ..v };
+                }
+                if matches!(self.f.shape(ty), Shape::Class(_)) {
+                    return self.val(&args[0], false);
+                }
                 // The object may be lent here, and only once all is there is it known who can give it away.
                 let copies = self.is_value(self.f.arg(ty, 0)) && *self.f.shape(ty) != Shape::Map
                     || *self.f.shape(ty) == Shape::Map

@@ -130,8 +130,9 @@ What an object is given right after it was made, by one call after the other, it
 ([`outset.rs`](../crates/central/src/outset.rs)): `View::new(name, side)`.
 A chain of calls that each give the object back is a step at a time
 ([`built.rs`](../crates/central/src/built.rs)), `builder.stop("Mill"); builder.fare(3);`, and what a
-builder, or any other object, hands on when nobody uses it any more goes over to the next holder
-([`spent.rs`](../crates/central/src/spent.rs)): `fn build(self) -> Route { Route { stops: self.stops } }`.
+builder, or any other object, hands on when nobody uses it any more, a list or an object of the
+program, goes over to the next holder ([`spent.rs`](../crates/central/src/spent.rs)):
+`fn build(self) -> Machine { Machine { engine: self.engine, stops: self.stops } }`.
 What an object works out when it is asked for the first time and then remembers, its text or its hash
 code, it works out each time ([`remembered.rs`](../crates/central/src/remembered.rs)), and an exception
 whose `getMessage` puts its message together has it from its constructor

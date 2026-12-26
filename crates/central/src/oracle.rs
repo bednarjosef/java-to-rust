@@ -13,11 +13,11 @@ use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    added, alike, arms, assured, attempted, cases, caught, certain, chained, changed, direct, fields, first,
-    flat, function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups, maker,
-    matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly, repeated,
-    root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied, unfolded,
-    unlocked, unused, usual, walked, which, whole,
+    added, alike, arms, asides, assured, attempted, cases, caught, certain, chained, changed, direct, fields,
+    first, flat, function_names, gathered, guards, hashes, holders, iterated, locks, lone, looked, lookups,
+    maker, matched, maybe, methods, named, one_name, otherwise, outright, parted, peeks, pieces, plainly,
+    repeated, root, shorter, spared, stacks, steady, stripped, syntax, tails, through, twins, uncopied,
+    unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -290,6 +290,7 @@ pub fn settle(
     let unlocked: Step = &|main, support| Some((unlocked::unlocked(main)?, support));
     let released: Step = &|main, support| Some((locks::released(main)?, support));
     let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
+    let asides: Step = &|main, support| Some((asides::asides(main)?, support));
     let lone: Step = &|main, support| Some((lone::lone(main)?, support));
     let plain: Step = &|main, support| Some((plainly::plainly(main)?, support));
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
@@ -349,8 +350,9 @@ pub fn settle(
     ];
     // Each place that these change is a matter of its own.
     let singly = [ways_to, ways_lent, which, maybe];
-    let last =
-        [pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name, lone];
+    let last = [
+        pieces, names, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name, asides, lone,
+    ];
     let (main, support) =
         oracle.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;
     let main = used(main, &support)?;
@@ -1607,7 +1609,7 @@ const POOL: u32 = 7;
 fn cost(r: &Repair) -> u32 {
     match r {
         Repair::Start(..) | Repair::Typed(..) | Repair::Wrap(_) | Repair::Here(_) => 0,
-        Repair::Lend(..) | Repair::Unnamed(..) => 1,
+        Repair::Lend(..) | Repair::Unnamed(..) | Repair::Keep(_) => 1,
         Repair::Clone(_) | Repair::Changing(_) => 1,
         Repair::Lift(_) | Repair::ByIndex(_) | Repair::Loop(_) | Repair::Level(..) | Repair::Parts(_) => 2,
         Repair::Own(..) | Repair::Take(..) => 3,

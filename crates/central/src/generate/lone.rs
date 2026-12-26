@@ -1,8 +1,9 @@
 //! A name for a part of something that only the next statement uses, and once, says no more than the
-//! part does: `self.units[id].step()` for `let unit = &self.units[id]; unit.step()`.
+//! part does: `self.units[id].step()` for `let unit = &self.units[id]; unit.step()`, and
+//! `all.entry(key).or_default().push(x)` for `let list = all.entry(key).or_default(); list.push(x)`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, parsed, times};
+use super::syntax::{all_functions, arguments, bare, goes_first, is_assignment, is_name, parsed, times};
 use crate::visit::{self, Visit};
 use hashbrown::HashSet;
 use quote::ToTokens;
@@ -42,7 +43,11 @@ impl Names<'_> {
         let (Pat::Ident(name), Some(init), Some(next)) = (&l.pat, &l.init, then.first()) else {
             return false;
         };
-        let Expr::Reference(lent) = &*init.expr else { return false };
+        let (lent, entry) = match &*init.expr {
+            Expr::Reference(lent) => (&*lent.expr, false),
+            Expr::MethodCall(m) if m.method.to_string().starts_with("or_") => (&*init.expr, true),
+            _ => return false,
+        };
         if name.by_ref.is_some()
             || name.mutability.is_some()
             || name.subpat.is_some()
@@ -51,7 +56,7 @@ impl Names<'_> {
         {
             return false;
         }
-        let Some(deep) = depth(&lent.expr) else { return false };
+        let Some(deep) = (if entry { Some(0) } else { depth(lent) }) else { return false };
         // Up to where the name is one of something else.
         let until = then.iter().position(|s| gives(s, &name.ident)).unwrap_or(then.len());
         let uses = |s: &Stmt| times(s.to_token_stream(), &name.ident);
@@ -62,14 +67,17 @@ impl Names<'_> {
         let mut seen = Uses { name: &word, found: None, within: 0, later: false };
         seen.visit_stmt(next);
         let Some(Use { part, whole, within }) = seen.found else { return false };
-        let place = self.edits.text(&at(&*lent.expr));
+        if entry && (whole || !goes_first(next, &part)) {
+            return false;
+        }
+        let place = self.edits.text(&at(lent));
         let line = self.whole[..part.start].rfind('\n').map_or(0, |i| i + 1);
         let end = self.whole[part.end..].find('\n').map_or(self.whole.len(), |i| part.end + i);
         let of = if whole { self.edits.text(&at(&*init.expr)) } else { place };
         if within + deep > DEPTH
             || place.contains('\n')
             || end - line + of.len() > WIDTH + word.len()
-            || Changes::finds(next, &lent.expr, self.whole)
+            || !entry && Changes::finds(next, lent, self.whole)
         {
             return false;
         }
@@ -264,6 +272,8 @@ mod tests {
         assert_eq!(text.unwrap(), "step(&mut self.units[id]);\n}");
         let text = of("let a = &self.units[id];\nlet b = &self.views[a.view];\nshow(b);");
         assert_eq!(text.unwrap(), "show(&self.views[self.units[id].view]);\n}");
+        let text = of("let all = self.by_start.entry(None).or_default();\nall.push(Rule { name, limit });");
+        assert_eq!(text.unwrap(), "self.by_start.entry(None).or_default().push(Rule { name, limit });\n}");
     }
 
     #[test]
@@ -272,6 +282,7 @@ mod tests {
         assert_eq!(of("let unit = &self.units[id];\nunit.step(unit.x);"), None);
         assert_eq!(of("let unit = &self.units[id];\nif id > 0 {\nid += 1;\nunit.step();\n}"), None);
         assert_eq!(of("let unit = &self.units[id];\ngo();\nunit.step();"), None);
+        assert_eq!(of("let all = self.by_start.entry(1).or_default();\nshow(2, all);"), None);
         assert_eq!(of("let unit = &self.units[id];\nprintln!(\"{unit}\");"), None);
         assert_eq!(of("let unit = &self.units[id];\nlet all = Pair { unit };"), None);
         let deep = "let a = &self.views[self.units[id].view];\nlet b = &self.kinds[a.kind];\nb.go(b.x);";
