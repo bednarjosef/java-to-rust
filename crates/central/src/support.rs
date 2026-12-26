@@ -113,6 +113,8 @@ const SIGNED: &[Part] = &[
     part("heap_list", &["heap_push", "heap_pop", "heap_make"], &[], file!("heap_list")),
     part("stepping", &["stepping"], &[], file!("stepping")),
     part("in_base", &["in_base"], &[], file!("in_base")),
+    part("scientific", &["scientific"], &[], file!("scientific")),
+    part("significant", &["significant"], &["scientific"], file!("significant")),
 ];
 
 fn parts() -> impl Iterator<Item = &'static Part> {

@@ -1596,9 +1596,25 @@ impl<'a> Visit<'a> for Look<'_> {
             },
             _ => None,
         };
-        match new {
-            Some(new) => self.found.push((at(e), new)),
-            None => visit::visit_expr(self, e),
+        if let Some(new) = new {
+            self.found.push((at(e), new));
+            return;
+        }
+        let before = self.found.len();
+        visit::visit_expr(self, e);
+        // `!(*it == 4)`: what comes in the place of a call can hold together less than the call did.
+        let tight = match e {
+            Expr::Unary(u) => &*u.expr,
+            Expr::MethodCall(m) => &*m.receiver,
+            Expr::Cast(c) => &*c.expr,
+            _ => return,
+        };
+        let place = at(tight);
+        let new = self.found[before..].iter_mut().find(|(at, _)| *at == place);
+        if let Some((_, new)) = new
+            && syn::parse_str::<Expr>(new).is_ok_and(|e| tightness(&e) < 3)
+        {
+            *new = format!("({new})");
         }
     }
 
@@ -1722,6 +1738,13 @@ mod tests {
         let new = "use std::fmt;\n\n/// It.\nstruct A;\n\nimpl A {}\n\nstruct B;\n\nimpl B {}\n";
         assert_eq!(super::defined_first(text).as_deref(), Some(new));
         assert_eq!(super::defined_first(new), None);
+    }
+
+    #[test]
+    fn a_comparison_for_a_call_stays_together() {
+        becomes("!HashSet::from([4]).contains(&x)", "!(x == 4)");
+        becomes("if !HashSet::from([4, 5]).contains(&x) { g(); }", "if !matches!(x, 4 | 5) { g(); }");
+        becomes("HashSet::from([4]).contains(&x).then(g)", "(x == 4).then(g)");
     }
 
     #[test]

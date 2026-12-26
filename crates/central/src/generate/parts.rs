@@ -357,7 +357,10 @@ impl Gen<'_> {
         if by_copy {
             let whole = Items { code: iterator(&code), ..items };
             let elem = whole.elem;
-            code = format!("{}.collect::<Vec<_>>()", self.owned_items(whole, elem));
+            let all = self.owned_items(whole, elem);
+            // It can be a list that is made for the loop already.
+            let made = all.ends_with(".collect::<Vec<_>>()");
+            code = if made { all } else { format!("{all}.collect::<Vec<_>>()") };
         } else {
             marks = format!("{}{marks}", self.mark(Repair::ByIndex(over.id)));
         }

@@ -74,12 +74,15 @@ def label(file):
 
 
 def sources(file):
+    """The files of the program; `Name.py` can have modules in the directory `name`."""
+    if file.suffix == ".py":
+        return [file, *sorted(file.with_name(file.stem.lower()).rglob("*.py"))]
     return sorted(file.rglob("*.java")) if file.is_dir() else [file]
 
 
 def inputs(file):
-    """What decides what Java prints: the sources, and what else a program of many files has."""
-    return sorted(f for f in file.rglob("*") if f.is_file()) if file.is_dir() else [file]
+    """What decides what the original prints: the sources, and what else a program of many files has."""
+    return sorted(f for f in file.rglob("*") if f.is_file()) if file.is_dir() else sources(file)
 
 
 def digest(*parts):
@@ -188,7 +191,8 @@ def printed(file, work):
     if expected.exists():
         code = file.with_suffix(".exitcode")
         return expected.read_bytes(), int(code.read_text()) if code.exists() else 0
-    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in inputs(file))).hexdigest()[:32]
+    told = [t for t in (file.with_suffix(".args"), file.with_suffix(".input")) if t.exists()]
+    key = CACHE / hashlib.sha256(b"".join(f.read_bytes() for f in (*inputs(file), *told))).hexdigest()[:32]
     if not key.exists():
         command = [sys.executable, file] if language(file) == "Python" else java(file, work)
         if command is None:

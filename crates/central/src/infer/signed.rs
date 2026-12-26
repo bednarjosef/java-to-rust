@@ -134,6 +134,54 @@ impl Infer<'_> {
             }
             "stream.reversed" => self.view(t[0]),
             "stream.range_by" => plain(self),
+            // ---- what the program is given from outside
+            "input.read_all" | "sys.arg" | "input.read_line" => {
+                let r = plain(self);
+                self.mark(r.dynamic);
+                self.mark(r.wide);
+                if name == "input.read_line" { self.missing(r) } else { r }
+            }
+            "args.parse" => plain(self),
+            "stream.cycle" => self.view(t[0]),
+            "list.partition_point" => {
+                let a = self.arg(t[0], 0);
+                self.call(t[1], &[a]);
+                plain(self)
+            }
+            "args.value" => {
+                let r = plain(self);
+                self.mark(r.dynamic);
+                self.mark(r.wide);
+                if let Type::List(_) = e.ty {
+                    let one = self.arg(r, 0);
+                    self.mark(one.dynamic);
+                    self.mark(one.wide);
+                }
+                let ExprKind::Str(field) = &args[1].kind else { return Some(r) };
+                let asked = self.p.command.iter().flat_map(|c| &c.arguments).find(|a| a.name == *field);
+                if asked.is_some_and(|a| a.optional) { self.missing(r) } else { r }
+            }
+            "input.read_lines" | "sys.args" => {
+                let r = plain(self);
+                let line = self.arg(r, 0);
+                self.mark(line.dynamic);
+                self.mark(line.wide);
+                r
+            }
+            "str.lines_whole" => {
+                let r = plain(self);
+                let line = self.arg(r, 0);
+                self.edge(t[0].wide, line.wide);
+                r
+            }
+            "stream.permutations" | "stream.combinations" => {
+                let r = plain(self);
+                let list = self.arg(r, 0);
+                let (from, to) = (self.arg(t[0], 0), self.arg(list, 0));
+                self.flow(from, to);
+                self.mark(list.open);
+                r
+            }
             "literal" | "text.laid_out" => {
                 self.shown(&args[0]);
                 let r = plain(self);

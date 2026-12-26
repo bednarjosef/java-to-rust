@@ -1183,6 +1183,11 @@ impl Infer<'_> {
         out
     }
 
+    /// Where the element goes that `e` finds: its result `r` itself, or what is in that.
+    fn chosen(&mut self, r: Ty, e: &Expr) -> Ty {
+        if matches!(e.ty, Type::Opt(_)) { self.arg(r, 0) } else { r }
+    }
+
     /// The value where it is known to be there.
     fn present(&mut self, t: Ty) -> Ty {
         let out = self.ty(t.node);
@@ -2776,14 +2781,14 @@ impl Infer<'_> {
             "stream.first" | "stream.min" | "stream.max" | "stream.average" => {
                 let r = out(self);
                 if name != "stream.average" {
-                    let (from, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                    let (from, to) = (self.arg(t[0], 0), self.chosen(r, e));
                     self.flow(from, to);
                 }
                 r
             }
             "stream.min_by" | "stream.max_by" => {
                 let r = out(self);
-                let (a, to) = (self.arg(t[0], 0), self.arg(r, 0));
+                let (a, to) = (self.arg(t[0], 0), self.chosen(r, e));
                 self.call(t[1], &[a, a]);
                 self.flow(a, to);
                 r
