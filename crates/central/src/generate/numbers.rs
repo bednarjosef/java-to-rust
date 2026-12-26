@@ -262,7 +262,6 @@ impl Gen<'_> {
                 (v.code, v.prec)
             }
             ExprKind::Op(name, args) if is_length(name) => (self.length(name, &args[0]), ATOM),
-            ExprKind::Op(name, _) if name == "enum.ordinal" => self.index_code(e),
             ExprKind::Op(name, _) if counts(name) || of_its_own(name) || name == "rand.below" => {
                 let (code, prec) = self.prim(e);
                 match unconverted(&code) {
@@ -517,6 +516,12 @@ impl Gen<'_> {
 
     /// `e + by` as the end of a range: nothing where that is less than zero.
     fn end(&mut self, e: &Expr, by: i64) -> (String, u8) {
+        self.end_among(e, by, false)
+    }
+
+    /// The same for one of several ends, the least of which counts: another may keep the program from
+    /// where the sum has no room.
+    fn end_among(&mut self, e: &Expr, by: i64, several: bool) -> (String, u8) {
         if let ExprKind::Int(n @ 0..) = e.kind {
             return ((n + by).max(0).to_string(), ATOM);
         }
@@ -542,7 +547,7 @@ impl Gen<'_> {
             && !self.fits(e)
             && let Some(parts) = least_of(e)
         {
-            return least_code(parts.into_iter().map(|e| self.end(e, by)).collect());
+            return least_code(parts.into_iter().map(|e| self.end_among(e, by, true)).collect());
         }
         if self.natural(e) {
             let v = self.index_code(e);
@@ -552,11 +557,13 @@ impl Gen<'_> {
         if let ExprKind::Binary { op: BinOp::Sub, l, r } = &e.kind
             && matches!(r.kind, ExprKind::Int(n) if n == by)
         {
-            return self.end(l, 0);
+            return self.end_among(l, 0, several);
         }
         let v = self.prim(e);
         if by == 0 {
             (format!("{}.max(0) as usize", super::expr::compared(&v.0, v.1)), AS)
+        } else if several {
+            (format!("{}.saturating_add({by}).max(0) as usize", super::expr::compared(&v.0, v.1)), AS)
         } else {
             (format!("({} + {by}).max(0) as usize", tight(&v.0, v.1, 75)), AS)
         }
