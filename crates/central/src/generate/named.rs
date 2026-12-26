@@ -17,13 +17,13 @@ const EMPTY: [&str; 9] =
     ["Main", "App", "Application", "Program", "Demo", "Test", "Example", "Solution", "Runner"];
 
 /// The program with a name of its own for what it shares. `statics` are the program's variables, by
-/// their classes, `whole` is the class of what holds all, if there is one, and `entry` is the class of
-/// its main function.
+/// their classes, `whole` are the classes of what can hold all, the best one first, and `entry` is the class
+/// of its main function.
 pub fn named(
     text: &str,
     pools: &[Pool],
     statics: &[(String, String)],
-    whole: Option<&str>,
+    whole: &[&str],
     entry: &str,
 ) -> Option<String> {
     let file = syn::parse_file(text).ok()?;
@@ -43,7 +43,7 @@ pub fn named(
     {
         ways.push(of.to_string());
     }
-    ways.extend(whole.map(short).map(str::to_string));
+    ways.extend(whole.iter().map(|c| short(c).to_string()));
     // The class with most of the variables.
     let mut classes: HashMap<&str, usize> = HashMap::new();
     for (class, name) in statics {
@@ -60,7 +60,9 @@ pub fn named(
         ways.push("State".to_string());
     }
     // It has the name already if that is what the program calls it.
-    let free = |name: &str| !words.contains(name) || name == "World" && whole.map(short) == Some(name);
+    let free = |name: &str| {
+        !words.contains(name) || name == "World" && whole.first().is_some_and(|c| short(c) == name)
+    };
     let of = ways.into_iter().find(|of| free(of) && of.starts_with(char::is_uppercase))?;
     // `battle` for a `Standard1v1Battle`: what it is, without what kind of one.
     let whole = snake(&of);
@@ -256,7 +258,7 @@ mod tests {
     #[test]
     fn after_the_class() {
         let statics = [("app.Tickets".to_string(), "count".to_string())];
-        let out = named(TEXT, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(TEXT, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.starts_with("struct Tickets {\ncount: i32,\n}\n\nimpl Tickets {"), "{out}");
         assert!(out.contains("let mut tickets = Tickets { count: 0 };"), "{out}");
         assert!(out.contains("println!(\"{} world\", tickets.next());"), "{out}");
@@ -266,18 +268,18 @@ mod tests {
     fn a_short_name_that_only_fields_have() {
         let text = TEXT.replace("count", "tickets").replace("{} world", "{} tickets");
         let statics = [("app.AllMyTickets".to_string(), "tickets".to_string())];
-        let out = named(&text, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(&text, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.contains("let mut tickets = AllMyTickets { tickets: 0 };"), "{out}");
         assert!(out.contains("println!(\"{} tickets\", tickets.next());"), "{out}");
         let taken = text.replace("fn main() {", "fn main() {\nlet tickets = 1;");
-        let out = named(&taken, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(&taken, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.contains("let mut all_my_tickets = AllMyTickets"), "{out}");
     }
 
     #[test]
     fn after_nothing_in_particular() {
         let statics = [("app.Main".to_string(), "count".to_string())];
-        let out = named(TEXT, &[], &statics, None, "app.Main").expect("it has a name");
+        let out = named(TEXT, &[], &statics, &[], "app.Main").expect("it has a name");
         assert!(out.contains("let mut state = State { count: 0 };"), "{out}");
     }
 }

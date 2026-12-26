@@ -62,6 +62,7 @@ pub mod together;
 mod tries;
 pub mod typed;
 mod types;
+mod unchanged;
 pub mod unfolded;
 pub mod usual;
 pub mod whole;
@@ -284,6 +285,9 @@ pub struct Gen<'a> {
     pub tables: std::cell::RefCell<HashMap<(String, String), bool>>,
     /// Whether a static is a constant, where that has been asked.
     pub constants: std::cell::RefCell<HashMap<(String, String), Option<bool>>>,
+    pub held: std::cell::RefCell<HashMap<(String, String), Option<unchanged::Held>>>,
+    /// The names of the statics that are worked out when something first asks for them.
+    late: HashSet<String>,
     /// Enums whose constants are listed somewhere.
     pub enum_tables: BTreeSet<usize>,
     /// The exceptions that the program can make or tell apart.
@@ -545,6 +549,8 @@ impl<'a> Gen<'a> {
             statics_used: BTreeSet::new(),
             tables: Default::default(),
             constants: Default::default(),
+            held: Default::default(),
+            late: HashSet::new(),
             enum_tables: BTreeSet::new(),
             kinds: BTreeSet::new(),
             signs: HashMap::new(),
@@ -1138,7 +1144,8 @@ impl<'a> Gen<'a> {
             if self.work.is_empty() {
                 let before = self.written.clone();
                 self.name_objects();
-                main = if self.written == before { text } else { self.assemble() };
+                let text = if self.written == before { text } else { self.assemble() };
+                main = unchanged::asked_directly(&text, &self.late);
                 break;
             }
         }

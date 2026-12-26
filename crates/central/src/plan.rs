@@ -21,6 +21,7 @@ use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
+use crate::unchanged::changed_later;
 use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,6 +148,8 @@ pub struct Decisions {
     pub share: bool,
     /// Families whose objects something else holds before they are whole: they need a place.
     pub placed: HashSet<String>,
+    /// The statics that are worked out with something that the program changes.
+    pub worked_out: HashSet<(String, String)>,
     /// The orders that the queues of each kind are made with, by where they are made.
     pub queues: HashMap<u32, BTreeMap<ExprId, QueueOrder>>,
     /// The order of queues of objects that have none of their own, and whether there are several.
@@ -174,6 +177,8 @@ pub enum User {
 #[derive(Default)]
 pub struct Found {
     pub touches: Option<Arc<Touches>>,
+    /// The containers that something changes after the start, by their nodes.
+    pub changed: Option<Arc<HashSet<u32>>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
     /// What the last generators started with.
@@ -291,6 +296,7 @@ impl Decisions {
             alone,
             share: _,
             placed,
+            worked_out,
             queues,
             waiting,
             errors,
@@ -317,6 +323,7 @@ impl Decisions {
         self.copied.extend(copied);
         self.alone.extend(alone);
         self.placed.extend(placed);
+        self.worked_out.extend(worked_out);
         for (kind, orders) in queues {
             self.queues.entry(kind).or_default().extend(orders);
         }
@@ -371,6 +378,8 @@ pub struct Plan {
     /// The families and those of their methods that some call finds by the object's class.
     pub dispatched: HashSet<(usize, String)>,
     pub touches: Arc<Touches>,
+    /// The containers that something changes after the start, by their nodes.
+    pub changed: Arc<HashSet<u32>>,
 }
 
 /// The classes of every variable, method and field that the program really uses.
@@ -453,6 +462,11 @@ impl Plan {
         for n in &names {
             groups.entry(find(&group, n)).or_default().push(n.to_string());
         }
+        let (touches, changed) = {
+            let mut known = d.known();
+            let touches = known.touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone();
+            (touches, known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone())
+        };
         let mut plan = Plan {
             families: Vec::new(),
             family_of: HashMap::new(),
@@ -464,7 +478,8 @@ impl Plan {
             does: HashMap::new(),
             unseen_assigns: Places::default(),
             dispatched: HashSet::new(),
-            touches: d.known().touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone(),
+            touches,
+            changed,
         };
         plan.effects(p, f);
         for classes in groups.into_values() {

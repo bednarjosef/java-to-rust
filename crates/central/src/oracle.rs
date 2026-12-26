@@ -231,8 +231,10 @@ pub fn settle(
     let main = syntax::joined(&main).unwrap_or(main);
     let (main, support) = oracle.indexed(main, support, &pools)?;
     passed_step("objects found by their ids");
-    let main = oracle.unfolded(main, &support)?;
+    let main = oracle.where_fine(main, &support, &unfolded::unfolded)?;
     passed_step("statements of their own");
+    let main = oracle.where_fine(main, &support, &arms::unpacked::unpacked)?;
+    passed_step("objects taken apart");
     let main = oracle.armed(main, &support)?;
     passed_step("patterns");
     let main = oracle.narrowed(main, &support, &pools)?;
@@ -240,12 +242,19 @@ pub fn settle(
     let statics: Vec<(String, String)> =
         closed.statics.iter().map(|s| (s.class.clone(), s.name.clone())).collect();
     let statics: Vec<_> = statics.into_iter().filter(|(c, _)| !closed.lone.contains(c)).collect();
-    // What holds all is called after the object that `main` works with, or else after the one that
-    // the most places held.
+    // What holds all is called after the object that `main` works with, unless others were held in far
+    // more places: those are what the program is about.
     let had = |c: &String| closed.statics.iter().filter(|s| s.class == *c).count();
-    let most = closed.held.iter().max_by_key(|(c, held)| (**held, had(c), std::cmp::Reverse(c.len())));
-    let whole = closed.whole.as_ref().or(most.map(|(c, _)| c)).map(String::as_str);
-    let main = named::named(&main, &pools, &statics, whole, &closed.entry.0).unwrap_or(main);
+    let mut all: Vec<(&String, usize)> = closed.held.iter().map(|(c, held)| (c, *held)).collect();
+    all.sort_by_key(|(c, held)| (std::cmp::Reverse((*held, had(c))), c.len()));
+    let mut whole: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
+    if let Some(main) = &closed.whole {
+        let held = closed.held.get(main).map_or(1, |held| (*held).max(1));
+        let more = all.iter().take_while(|(c, n)| *c != main && *n > 5 * held).count();
+        whole.retain(|c| c != main);
+        whole.insert(more, main);
+    }
+    let main = named::named(&main, &pools, &statics, &whole, &closed.entry.0).unwrap_or(main);
     let main = named::plain(&main).unwrap_or(main);
     let world = closed.classes.values().any(|c| c.short == "World");
     let main = if world { named::returned(&main).unwrap_or(main) } else { main };
@@ -296,6 +305,9 @@ pub fn settle(
     let support = (format(&texts.main), texts.support.map(|s| format(&s)));
     Ok(Some(output(support.0, support.1, open)))
 }
+
+/// Gives the program with other functions, all but the refused ones, and which are new.
+type Act<'a> = &'a dyn Fn(&str, &HashSet<String>) -> Option<(String, HashSet<String>)>;
 
 /// What becomes of a program whose decisions are moved until rustc accepts it.
 enum Repaired {
@@ -777,12 +789,12 @@ impl Oracle<'_> {
         Ok(None)
     }
 
-    /// The accepted program with statements of their own for what changes a number in the middle of
-    /// others.
-    fn unfolded(&self, main: String, support: &Option<String>) -> Result<String, Refusal> {
+    /// The accepted program with what `act` makes of its functions, but for those that rustc has
+    /// something against then.
+    fn where_fine(&self, main: String, support: &Option<String>, act: Act) -> Result<String, Refusal> {
         let mut refused = HashSet::new();
         for _ in 0..8 {
-            let Some((other, changed)) = unfolded::unfolded(&main, &refused) else { return Ok(main) };
+            let Some((other, changed)) = act(&main, &refused) else { return Ok(main) };
             let written = Written { main: other, ..Written::default() };
             let draft = Draft { written, support: support.clone(), ..Draft::default() };
             let checked = self.checker.check(&[&draft], false)?.pop().expect("one for the draft");
@@ -792,7 +804,7 @@ impl Oracle<'_> {
             let known = refused.len();
             let functions = arms::Functions::of(&draft.written.main);
             for e in &checked.errors {
-                self.say(|| format!("not laid out: {}", e.rendered));
+                self.say(|| format!("not changed: {}", e.rendered));
                 let places = e.about.iter().chain(&e.spans);
                 let at = places.filter_map(|p| functions.at(p.0));
                 refused.extend(at.filter(|f| changed.contains(f)));

@@ -5,11 +5,111 @@
 use super::{Known, Name};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::touches::{self, Touches};
 use hashbrown::HashMap;
 
 pub fn improve(p: &mut Closed, known: &Known) {
     made(p, known);
     blocks(p, known);
+    let (mut at, mut touches) = (0, None);
+    while at < p.statics.len() {
+        let block = p.statics[at].ty == Type::Void;
+        if block && whole(p, at, touches.get_or_insert_with(|| Touches::find(p))).is_some() {
+            // One static less, and another function.
+            touches = None;
+        } else {
+            at += 1;
+        }
+    }
+}
+
+/// `static { for (Entry e : ALL) { BY_NAME.put(e.name(), e); } }`: a block that does nothing but fill one
+/// table is the function that makes it.
+fn whole(p: &mut Closed, at: usize, touches: &Touches) -> Option<()> {
+    let init = p.statics[at].init.as_ref()?;
+    let ExprKind::Call { recv: None, args, .. } = &init.kind else { return None };
+    let block = called(p, init).filter(|_| args.is_empty())?;
+    let body = p.methods.get(&block)?.body.clone()?;
+    // The table that it changes, and nothing else that has a name.
+    let mut tables: Vec<Name> = Vec::new();
+    let mut ends = false;
+    let mut see = |e: &Expr| {
+        let changed = match &e.kind {
+            ExprKind::Op(op, args) if touches::changes(op) => args.first(),
+            ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => match &target.kind {
+                ExprKind::Index { array, .. } => Some(&**array),
+                ExprKind::Static { .. } => Some(&**target),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(Expr { kind: ExprKind::Static { class, name }, .. }) = changed {
+            tables.push((class.clone(), name.clone()));
+        }
+    };
+    walk(&body, &mut see, &mut |s| ends |= matches!(s.kind, StmtKind::Return(_)));
+    tables.dedup();
+    let [table] = &tables[..] else { return None };
+    let i = p.statics[..at].iter().position(|s| (&s.class, &s.name) == (&table.0, &table.1))?;
+    let of = &p.statics[i];
+    let new = of.init.clone().filter(|e| touches::fresh(e) && of.is_final && !ends)?;
+    let seen =
+        |e: &Expr| touches.touched(p, &[Stmt { line: e.line, kind: StmtKind::Expr(e.clone()) }], table);
+    if p.statics[i + 1..at].iter().filter_map(|s| s.init.as_ref()).any(seen) {
+        return None;
+    }
+    let (name, ty, line) = (local_name(&table.1), of.ty.clone(), new.line);
+    let mut filling = body;
+    rewrite_stmts(&mut filling, &mut |e| {
+        if matches!(&e.kind, ExprKind::Static { class, name } if *class == table.0 && *name == table.1) {
+            e.kind = ExprKind::Local(name.clone());
+        }
+    });
+    filling.insert(
+        0,
+        Stmt { line, kind: StmtKind::Let { name: name.clone(), ty: ty.clone(), init: Some(new) } },
+    );
+    if touches.alters(p, &filling) || touches.touched(p, &filling, table) {
+        return None;
+    }
+    let id = p.exprs;
+    let back = Expr { id, ty: ty.clone(), line, kind: ExprKind::Local(name.clone()) };
+    filling.push(Stmt { line, kind: StmtKind::Return(Some(back)) });
+    let made = (block.0.clone(), format!("{name}/0"));
+    if p.methods.contains_key(&made) {
+        return None;
+    }
+    p.exprs += 1;
+    let mut m = p.methods.remove(&block)?;
+    (m.name, m.short, m.ret, m.body) = (made.1.clone(), name.clone(), ty, Some(filling));
+    p.methods.insert(made.clone(), m);
+    let mut call = p.statics[at].init.clone()?;
+    call.ty = p.statics[i].ty.clone();
+    if let ExprKind::Call { class, method, .. } = &mut call.kind {
+        (*class, *method) = made;
+    }
+    // The table gets its value where the block was: what it is filled from can come before that.
+    let mut of = p.statics[i].clone();
+    of.init = Some(call);
+    p.statics[at] = of;
+    p.statics.remove(i);
+    Some(())
+}
+
+/// What a local that stands for a static is called: `byName` for `BY_NAME`.
+fn local_name(name: &str) -> String {
+    if name.contains(char::is_lowercase) {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    for (i, word) in name.split('_').filter(|w| !w.is_empty()).enumerate() {
+        let low = word.to_lowercase();
+        match i {
+            0 => out.push_str(&low),
+            _ => out.push_str(&(low[..1].to_uppercase() + &low[1..])),
+        }
+    }
+    out
 }
 
 /// The function that a call without an object runs.

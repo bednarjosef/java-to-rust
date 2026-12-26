@@ -2,6 +2,7 @@
 
 use super::body::{Ret, Tail};
 use super::expr::*;
+use super::unchanged::Held;
 use super::*;
 use crate::construct::{self, Part};
 use crate::made;
@@ -1939,6 +1940,32 @@ impl Gen<'_> {
             }
             let null = self.f.null(ty);
             let shown = self.ty(ty);
+            if let Some(held) = self.held_static(&s.class, &s.name) {
+                let init = s.init.as_ref().expect("it has a value");
+                self.top = true;
+                let code = self.own(init, ty);
+                self.top = false;
+                let pre = std::mem::take(&mut self.pre);
+                if self.d.world.get(&method).is_some_and(|l| *l > 0)
+                    || touched
+                    || code.contains('?')
+                    || pre.contains('?')
+                {
+                    self.d.changed |= self.d.worked_out.insert(key);
+                    continue;
+                }
+                let name = shout(&name);
+                constants.push_str(&match held {
+                    Held::Written => format!("static {name}: {shown} = {code};\n"),
+                    Held::WorkedOut if pre.is_empty() => {
+                        format!("static {name}: LazyLock<{shown}> = LazyLock::new(|| {code});\n")
+                    }
+                    Held::WorkedOut => {
+                        format!("static {name}: LazyLock<{shown}> = LazyLock::new(|| {{\n{pre}{code}\n}});\n")
+                    }
+                });
+                continue;
+            }
             let empty = self.empty_place(ty, null);
             let Some(init) = &s.init else {
                 fields.push((name, shown, empty));

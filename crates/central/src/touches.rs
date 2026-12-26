@@ -279,6 +279,13 @@ impl Touches {
         self.0.get(method).is_some_and(|d| d.prints)
     }
 
+    /// Whether it matters when `body` runs, or how often: it prints, or asks for what is not the
+    /// program's own.
+    pub fn tells(&self, p: &Closed, body: &[Stmt]) -> bool {
+        let deeds = self.deeds(p, body);
+        deeds.prints || deeds.outside
+    }
+
     /// Whether running `body` can touch the field.
     pub fn touched(&self, p: &Closed, body: &[Stmt], place: &Place) -> bool {
         self.deeds(p, body).places.contains(place)
@@ -425,7 +432,17 @@ pub fn calls(p: &Closed, body: &[Stmt]) -> HashSet<MethodKey> {
     calls
 }
 
-/// The same, with [`unsaid`] for all those that the library can call.
+/// The same, but for what gives the statics that it uses their values.
+pub fn calls_later(p: &Closed, body: &[Stmt]) -> HashSet<MethodKey> {
+    let mut found = Found::default();
+    look_at(p, body, &HashSet::new(), &mut found, &mut Vec::new());
+    if found.calls.remove(&unsaid()) {
+        found.calls.extend(p.unsaid().cloned());
+    }
+    found.calls
+}
+
+/// The same as [`calls`], with [`unsaid`] for all those that the library can call.
 pub fn direct_calls(p: &Closed, body: &[Stmt]) -> HashSet<MethodKey> {
     look(p, body).calls
 }
@@ -738,7 +755,7 @@ pub fn fresh(e: &Expr) -> bool {
         ExprKind::Op(name, _) => {
             name.contains(".new")
                 || name.contains(".copy")
-                || matches!(name.as_str(), "sb.from" | "array.empty" | "list.sized")
+                || matches!(name.as_str(), "sb.from" | "array.clone" | "array.empty" | "list.sized")
         }
         ExprKind::NewArray(_) | ExprKind::Items(_) => true,
         _ => false,

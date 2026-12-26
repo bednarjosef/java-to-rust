@@ -808,7 +808,9 @@ impl Gen<'_> {
                     let spec = if spec.is_empty() { String::new() } else { format!(":{spec}") };
                     // What is lent is written as what it lends, and what may be lent as it is.
                     let code = code.strip_suffix(".into_owned()").unwrap_or(code);
-                    let name = code.strip_prefix('*').unwrap_or(code);
+                    // A static that is worked out late cannot be written as it is.
+                    let small = |c: &str| c.contains(|c: char| c.is_lowercase());
+                    let name = code.strip_prefix('*').filter(|c| small(c)).unwrap_or(code);
                     if is_name(name) && !matches!(name, "true" | "false") || code == "self" {
                         text.push_str(&format!("{{{name}{spec}}}"));
                     } else {

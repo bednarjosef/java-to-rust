@@ -28,6 +28,7 @@ enum Filled {
 }
 
 use super::exceptions::Fate;
+use super::unchanged::Held;
 use super::*;
 use crate::positions::Numbers;
 use crate::unions::VALUE;
@@ -1020,10 +1021,22 @@ impl Gen<'_> {
             let mode = if array || lib { Mode::Place } else { Mode::Own };
             return Val { code: name, prec: ATOM, mode, ty, null: false, boxed: false };
         }
+        let null = self.f.null(ty);
+        let boxed = self.in_box(ty, null);
+        if let Some(held) = self.held_static(class, name) {
+            let name = shout(&self.static_name(class, name));
+            let (code, prec) = match held {
+                Held::Written => (name, ATOM),
+                Held::WorkedOut => {
+                    self.late.insert(name.clone());
+                    (format!("*{name}"), UNARY)
+                }
+            };
+            return Val { code, prec, mode: Mode::Place, ty, null, boxed };
+        }
         self.world(if write { 2 } else { 1 });
         let code = format!("world.{}", self.static_name(class, name));
-        let null = self.f.null(ty);
-        Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed: self.in_box(ty, null) }
+        Val { code, prec: ATOM, mode: Mode::Place, ty, null, boxed }
     }
 
     pub fn static_name(&mut self, class: &str, name: &str) -> String {
@@ -1046,7 +1059,7 @@ impl Gen<'_> {
 
     /// Whether Rust knows the value when it compiles the program: a number, a text, or what is made of
     /// such.
-    fn is_literal(&self, e: &Expr) -> bool {
+    pub fn is_literal(&self, e: &Expr) -> bool {
         let named = |e: &Expr| {
             matches!(&e.kind, ExprKind::Static { class, name } if self.constant(class, name) == Some(false))
                 && !matches!(&e.ty, Type::Lib(_))
@@ -1083,7 +1096,7 @@ impl Gen<'_> {
     }
 
     /// Whether an object that the constructor makes is no more than its arguments, so that `Entry { name: "hp", id: 3 }` is what makes one.
-    fn keeps_arguments(&self, new: &Expr, ctor: &str) -> bool {
+    pub fn keeps_arguments(&self, new: &Expr, ctor: &str) -> bool {
         let Type::Class(class, _) = &new.ty else { return false };
         if self.family(class).members.len() > 1 || self.pooled(class) || self.is_shared(class) {
             return false;
@@ -1688,6 +1701,20 @@ impl Gen<'_> {
             {
                 self.d.changed |= self.d.shared.insert(family.name.clone());
             }
+            return;
+        }
+        // One that holds lists beside others of its kind is worth an `Rc` wherever it is.
+        let family = self.family(c);
+        let holds = |c: &String| {
+            let mut fields = self.p.classes[c].fields.iter();
+            fields.any(|f| {
+                let t = self.inner(self.f.fields[&(c.clone(), f.name.clone())]);
+                self.is_container(t) && self.f.length(t).is_none() && !self.pooled_node(t)
+            })
+        };
+        if self.d.share && family.storage == Storage::Value && family.classes.iter().any(holds) {
+            let name = family.name.clone();
+            self.d.repair(Repair::Pool(name));
             return;
         }
         let mut work = vec![c.clone()];
