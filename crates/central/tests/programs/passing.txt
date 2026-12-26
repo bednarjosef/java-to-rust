@@ -293,6 +293,7 @@ features/LongArithmetic
 features/LoopBoundGrowsInBody
 features/LoopBoundThroughBorrow
 features/LoopFieldReads
+features/LoopsInLoopsThatLook
 features/LoopsOverPossiblyNullArrays
 features/LoopsToTextLength
 features/MainArguments
@@ -551,6 +552,7 @@ whole-program/ArrayCopyAfterRequireNonNull
 whole-program/ArrayFromOwn
 whole-program/ArrayVariants
 whole-program/ArraysFromTheirNumbers
+whole-program/ArraysInStretches
 whole-program/ArraysOfNullFields
 whole-program/AskedAnyway
 whole-program/AskedByInterface
@@ -762,6 +764,7 @@ whole-program/OneOfTwoLoans
 whole-program/OneOrTheOther
 whole-program/OnePerKind
 whole-program/OneStepAtAKey
+whole-program/OneStepCanFail
 whole-program/OptionalTexts
 whole-program/OrderInTexts
 whole-program/OrderKept

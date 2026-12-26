@@ -324,7 +324,7 @@ fn element_name(array: &Expr, element: &Type) -> String {
 
 /// Whether the loop with this body can end early or leave out what comes last in the body, other
 /// than by leaving the method where `may_leave` says so. `inside`: a loop of its own is around it.
-fn skips(body: &[Stmt], may_leave: bool, inside: bool) -> bool {
+pub fn skips(body: &[Stmt], may_leave: bool, inside: bool) -> bool {
     body.iter().any(|s| match &s.kind {
         StmtKind::Return(_) => !may_leave,
         StmtKind::Break(None) | StmtKind::Continue(None) => !inside,

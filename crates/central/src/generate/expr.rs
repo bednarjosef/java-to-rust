@@ -3937,8 +3937,10 @@ impl Gen<'_> {
     fn new_array(&mut self, id: u32, dims: &[Expr], ty: Ty) -> String {
         if let [Expr { kind: ExprKind::Int(0), .. }, others @ ..] = dims
             && others.iter().all(crate::infer::pure)
-            && self.f.length(ty).is_none()
         {
+            if self.f.length(ty).is_some() {
+                return "[]".to_string();
+            }
             if self.untold.contains(&id) {
                 return format!("Vec::{}::new()", self.container_ty(ty).trim_start_matches("Vec"));
             }

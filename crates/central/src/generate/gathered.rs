@@ -481,8 +481,77 @@ impl Look<'_, '_> {
         }
     }
 
+    /// `[a, b].concat()` for a list that begins as a copy of one and gets all of the other.
+    fn joined(&self, s: &Stmt, next: &[Stmt]) -> Option<(String, usize)> {
+        let (new, first) = match made(s) {
+            Some(new) => (new, None),
+            None => {
+                let Stmt::Local(l) = s else { return None };
+                let (Pat::Ident(name), Some(init)) = (&l.pat, &l.init) else { return None };
+                let Expr::MethodCall(copy) = &*init.expr else { return None };
+                let new = New { name, said: None, of: "Vec".into(), room: None, zeros: None };
+                (copy.method == "to_vec" && init.diverge.is_none()).then_some((new, Some(&*copy.receiver)))?
+            }
+        };
+        if new.of != "Vec" || new.zeros.is_some() {
+            return None;
+        }
+        let own = new.name.ident.to_string();
+        let more = next.iter().map_while(|s| match s {
+            Stmt::Expr(Expr::MethodCall(m), Some(_))
+                if m.method == "extend_from_slice" && is_name(&m.receiver, &own) =>
+            {
+                m.args.first().filter(|a| times(a.to_token_stream(), &new.name.ident) == 0)
+            }
+            _ => None,
+        });
+        let more: Vec<&Expr> = more.collect();
+        let mut parts: Vec<String> = Vec::new();
+        for part in first.iter().copied().chain(more.iter().copied()) {
+            parts.push(self.slice(part, first.is_some_and(|f| at(f) == at(part)))?);
+        }
+        if parts.len() < 2 {
+            return None;
+        }
+        let last = match &next[more.len()..] {
+            [Stmt::Expr(e, None)] if self.is_said(&new) => Last::of(e, &own),
+            _ => Last::No,
+        };
+        let code = self.starts(&new, &format!("[{}].concat()", parts.join(", ")), "", last);
+        Some((code, more.len() + usize::from(last == Last::Bare)))
+    }
+
+    /// The expression as a slice, `whole` being a list that is no loan yet.
+    fn slice(&self, e: &Expr, whole: bool) -> Option<String> {
+        let sliced = |e: &Expr| matches!(e, Expr::Index(i) if matches!(&*i.index, Expr::Range(_)));
+        match e {
+            Expr::Reference(r) if sliced(&r.expr) => Some(self.at(e).to_string()),
+            Expr::Reference(r) if !whole && self.is_kind(&r.expr, "Vec") => {
+                Some(format!("&{}[..]", self.at(&*r.expr)))
+            }
+            e if whole && sliced(e) => Some(format!("&{}", self.at(e))),
+            Expr::Path(_) | Expr::Field(_) => match self.types.of(e, self.locals)? {
+                Type::Reference(r) if matches!(*r.elem, Type::Slice(_)) => Some(self.at(e).to_string()),
+                Type::Slice(_) => Some(self.at(e).to_string()),
+                t if type_name(&t).is_some_and(|n| n == "Vec") => Some(format!("&{}[..]", self.at(e))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn list(&mut self, all: &[Stmt]) {
+        let mut done = 0;
         for (i, s) in all.iter().enumerate() {
+            if i < done {
+                continue;
+            }
+            if let Some((code, used)) = self.joined(s, &all[i + 1..]) {
+                self.edits.instead(at(s).start..at(&all[i + used]).end, code);
+                *self.found = true;
+                done = i + used + 1;
+                continue;
+            }
             let Some(new) = made(s) else { continue };
             let own = &new.name.ident;
             let Some(next) = all[i + 1..].iter().position(|s| times(s.to_token_stream(), own) > 0) else {
@@ -610,6 +679,14 @@ mod tests {
         body(
             "let mut v = vec![0.0; items.len()];\nfor (i, x) in items.iter().enumerate() {\nv[i] = g(x);\n}\nv",
             "items.iter().map(|x| g(x)).collect()",
+        );
+        body(
+            "let mut v = items.to_vec();\nv.extend_from_slice(&items[1..]);\nv.push(3);\nv",
+            "let mut v = [items, &items[1..]].concat();\nv.push(3);\nv",
+        );
+        body(
+            "let mut v = Vec::with_capacity(n);\nv.extend_from_slice(&items[..2]);\nv.extend_from_slice(items);\nv",
+            "[&items[..2], items].concat()",
         );
         body(
             "let mut v = vec![0; n];\nfor i in 0..n {\nlet p = g(i);\nv[i] = p * p;\n}\nh(&v)",

@@ -1537,7 +1537,9 @@ impl Infer<'_> {
                 while let Type::Array(inner) = of {
                     of = inner;
                 }
-                if !matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)) {
+                let none = matches!(dims[0].kind, ExprKind::Int(0));
+                if !none && (!matches!(self.f.shape(element), Shape::Prim(_)) || matches!(of, Type::Boxed(_)))
+                {
                     self.mark(element.null);
                 }
                 out
