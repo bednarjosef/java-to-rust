@@ -19,6 +19,7 @@ mod ahead;
 mod aliases;
 mod always;
 mod among;
+mod any_kind;
 mod apart;
 mod asked;
 mod begun;
@@ -386,6 +387,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     collectors::improve(&mut program);
     phantom::improve(&mut program);
     erased::improve(&mut program);
+    any_kind::improve(&mut program);
     characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };

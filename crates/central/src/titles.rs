@@ -85,7 +85,7 @@ pub fn title(p: &mut Closed) {
 }
 
 /// Whether the class's name only tells it apart: `Shape$1`, or that of a function's object.
-fn is_nameless(name: &str) -> bool {
+pub fn is_nameless(name: &str) -> bool {
     let last = name.split('<').next().unwrap_or(name).rsplit('$').next().unwrap_or(name);
     let number = last.strip_prefix("Lambda").unwrap_or(last);
     name.contains('$') && !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())

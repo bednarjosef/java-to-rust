@@ -1040,8 +1040,13 @@ impl Gen<'_> {
     }
 
     pub fn static_name(&mut self, class: &str, name: &str) -> String {
-        let more = snake(&self.p.classes[class].short.clone());
-        self.function_name("statics", &format!("{class}.{name}"), &snake(name), &more)
+        // One for each kind of a class.
+        let (own, kinds) = name.split_once('<').unwrap_or((name, ""));
+        let more = match kinds {
+            "" => snake(&self.p.classes[class].short.clone()),
+            _ => snake(&arguments(name)),
+        };
+        self.function_name("statics", &format!("{class}.{name}"), &snake(own), &more)
     }
 
     /// Where a static is in what the program shares: `width`, or `grid.width` in a part of it.

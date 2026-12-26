@@ -487,6 +487,23 @@ fn words_of(ty: &str) -> String {
     words.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
 }
 
+/// The words for what the type variables of a class stand for: `StringInt` for `Table<Str,I32>`.
+pub fn arguments(name: &str) -> String {
+    let inside = name.split_once('<').map_or("", |x| x.1);
+    inside
+        .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
+        .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
+        .filter(|w| w.len() > 1 && *w != "Boxed")
+        .map(|w| match w {
+            "Str" => "String".to_string(),
+            "I32" => "Int".to_string(),
+            "I64" => "Long".to_string(),
+            "F64" => "Double".to_string(),
+            _ => camel(w),
+        })
+        .collect()
+}
+
 pub fn camel(name: &str) -> String {
     let shouted = name.chars().all(|c| !c.is_lowercase());
     let mut out = String::new();
@@ -668,24 +685,9 @@ impl<'a> Gen<'a> {
             let class = &self.p.classes[&family.name];
             let base = camel(&class.short);
             let taken = |name: &String| TAKEN.contains(&name.as_str()) || library.contains(&name.as_str());
-            let arguments = || -> String {
-                let inside = family.name.split_once('<').map_or("", |x| x.1);
-                inside
-                    .split(|c: char| !c.is_alphanumeric() && !"._$".contains(c))
-                    .map(|w| w.rsplit(['.', '$']).next().unwrap_or(w))
-                    .filter(|w| w.len() > 1 && *w != "Boxed")
-                    .map(|w| match w {
-                        "Str" => "String".to_string(),
-                        "I32" => "Int".to_string(),
-                        "I64" => "Long".to_string(),
-                        "F64" => "Double".to_string(),
-                        _ => camel(w),
-                    })
-                    .collect()
-            };
             let mut name = base.clone();
             if taken(&name) || used.contains_key(&name) {
-                name = format!("{base}{}", arguments());
+                name = format!("{base}{}", arguments(&family.name));
             }
             if taken(&name) || used.contains_key(&name) {
                 // The class around it tells two of the same name apart.

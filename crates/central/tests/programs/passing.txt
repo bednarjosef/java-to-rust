@@ -618,6 +618,7 @@ whole-program/ObjectsAsFunctions
 whole-program/ObjectsFoundAndChanged
 whole-program/OddTexts
 whole-program/OldTables
+whole-program/OneForAllKinds
 whole-program/OneKindEach
 whole-program/OneOfAFew
 whole-program/OneOfEach
