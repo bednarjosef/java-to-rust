@@ -256,7 +256,10 @@ fn unneeded(
     let mut run = Command::new("rustc");
     let size = apart.main.len() + apart.files.iter().map(|(_, text)| text.len()).sum::<usize>();
     crate::oracle::with_threads(&mut run, size);
-    crate::oracle::remembers(&mut run, size, &directory.join("known"));
+    if size > crate::oracle::known_bodies::LARGE {
+        // Most of it is the same the next time.
+        run.arg("-C").arg(format!("incremental={}", directory.join("known").display()));
+    }
     let run = run
         .args(externs)
         .args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"])

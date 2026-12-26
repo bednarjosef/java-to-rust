@@ -3,26 +3,20 @@
 //! gives `next` the value after it. And a name begins where it has its value.
 
 use super::edits::{Edits, at};
-use super::syntax::{all_functions, arguments, is_name, parsed, renamed, times_alone};
+use super::rounds::each_function;
+use super::syntax::{arguments, is_name, renamed, times_alone};
 use crate::visit::{self, Visit};
 use quote::ToTokens;
 use syn::{Expr, Pat, PatIdent, Stmt};
 
 /// The program without the second names of its values.
 pub fn one_name(text: &str) -> Option<String> {
-    let mut now = once(text, false);
-    for moves in [false, true, true, true] {
-        now = once(now.as_deref().unwrap_or(text), moves).or(now);
-    }
-    now
-}
-
-/// `moves`: whether to look for values that get another name after they are made.
-fn once(text: &str, moves: bool) -> Option<String> {
-    let file = parsed(text)?;
-    let mut names = Names { edits: Edits::new(text), moves, found: false };
-    all_functions(&file).for_each(|(_, _, _, block)| names.visit_block(block));
-    names.found.then(|| names.edits.rendered(&(0..text.len())))
+    // Whether to look for values that get another name after they are made.
+    each_function(text, &[false, false, true, true, true], &mut |f, moves| {
+        let mut names = Names { edits: Edits::new(f.text), moves, found: false };
+        names.visit_block(f.block);
+        names.found.then_some(names.edits)
+    })
 }
 
 struct Names<'t> {

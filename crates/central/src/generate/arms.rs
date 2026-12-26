@@ -92,11 +92,30 @@ pub struct Functions(Vec<(Range<usize>, String)>);
 
 impl Functions {
     pub fn of(text: &str) -> Functions {
-        let Some(file) = parsed(text) else { return Functions(Vec::new()) };
+        let Some(file) = parsed(text) else {
+            return Functions(crate::oracle::known_bodies::functions(text));
+        };
         let all = all_functions(&file);
         let all =
             all.map(|(of, _, sig, block)| (at(sig).start..at(block).end, format!("{of}::{}", sig.ident)));
         Functions(all.collect())
+    }
+
+    /// Those that are not what Rust understands, in a text that was made of `last` and is not either,
+    /// and what is wrong.
+    pub fn broken(last: &str, text: &str) -> HashMap<String, String> {
+        if parsed(text).is_some() {
+            return HashMap::new();
+        }
+        let before = Functions::of(last);
+        let before: HashSet<&str> = before.0.iter().map(|(at, _)| &last[at.clone()]).collect();
+        let wrong = |(at, name): (Range<usize>, String)| {
+            let e = syn::parse_str::<syn::ImplItemFn>(&text[at.clone()]).err()?;
+            let line = text[at].lines().nth(e.span().start().line - 1).unwrap_or_default().trim();
+            Some((name, format!("{e}: {line}")))
+        };
+        let new = Functions::of(text).0.into_iter().filter(|(at, _)| !before.contains(&text[at.clone()]));
+        new.filter_map(wrong).collect()
     }
 
     /// The program `new` with the functions of `old` that have the names.
@@ -1525,4 +1544,20 @@ fn bound_in(s: &Stmt, out: &mut HashSet<String>) {
         }
     }
     Names(out).visit_stmt(s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_function_that_is_not_rust_stays_as_it_was() {
+        let old = "fn one(x: i32) -> bool {\n    x as usize > 1\n}\n\nimpl Ship {\n    const fn two() -> i32 {\n        2\n    }\n}\n";
+        let new = old.replace("x as usize > 1", "x as usize < x.len()").replace("        2", "        3");
+        let broken = Functions::broken(old, &new);
+        assert_eq!(broken.keys().collect::<Vec<_>>(), ["::one"]);
+        let text = Functions::kept(old, &new, &broken.into_keys().collect());
+        assert_eq!(text, old.replace("        2", "        3"));
+        assert!(Functions::broken(old, &text).is_empty());
+    }
 }

@@ -5663,7 +5663,7 @@ impl Gen<'_> {
                 self.own_val(code, AS, ty)
             }
             "str.bytes" | "str.from_bytes"
-                if args.len() > 1 && !crate::settings::encoded(name, args, |e| e) =>
+                if args.len() > 1 && !crate::settings::encoded(name, args, |_| None) =>
             {
                 let code = self.error("a text in another encoding than UTF-8");
                 self.own_val(code, ATOM, ty)

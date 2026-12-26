@@ -9,7 +9,9 @@ mod lifetimes;
 mod unread;
 
 use crate::generate::{closing, split};
+use crate::oracle::known_bodies::{Accepted, Look};
 use serde_json::Value;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -22,9 +24,35 @@ struct Change(Vec<Part>);
 /// Whether it is in the program itself, where it starts and ends, and what comes there.
 type Part = (bool, usize, usize, String);
 
+#[derive(Clone)]
 pub struct Texts {
     pub main: String,
     pub support: Option<String>,
+}
+
+/// Rustc and clippy, and what they know of the program already.
+pub struct Tools<'a> {
+    pub directory: &'a Path,
+    pub externs: Vec<String>,
+    /// The functions of a large program that rustc accepts.
+    pub accepted: &'a RefCell<Accepted>,
+    /// Those that clippy has nothing to say about.
+    quiet: RefCell<Accepted>,
+    /// Whether they are left out where they look for what is new.
+    spares: Cell<bool>,
+}
+
+impl Tools<'_> {
+    pub fn new<'a>(directory: &'a Path, externs: Vec<String>, accepted: &'a RefCell<Accepted>) -> Tools<'a> {
+        Tools { directory, externs, accepted, quiet: RefCell::default(), spares: Cell::new(true) }
+    }
+
+    /// A large text without what the tool knows, or with all of it.
+    fn look(&self, known: &RefCell<Accepted>, texts: &Texts, all: bool) -> Option<Look> {
+        let support = texts.support.as_deref().unwrap_or_default();
+        let look = || known.borrow().look(&texts.main, support, all || !self.spares.get());
+        (texts.main.len() > crate::oracle::known_bodies::LARGE).then(look)
+    }
 }
 
 /// Beyond what clippy looks at by itself.
@@ -49,6 +77,9 @@ const MORE: &[&str] = &[
     "use_self",
 ];
 
+/// Of so many changes, some are wrong.
+const MANY: usize = 200;
+
 /// How often clippy looks at what came of its advice.
 const ROUNDS: usize = 6;
 
@@ -61,9 +92,25 @@ const MAYBE: &[&str] = &["ptr_arg", "question_mark"];
 /// Names stand in the text that they fill in, also where other parts of it are more than names.
 const SETTINGS: &str = "allow-mixed-uninlined-format-args = false\n";
 
-pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts {
-    let looked = |texts: &Texts| look(directory, texts, externs).filter(|s| s.builds);
-    let Some(mut seen) = looked(&texts) else { return texts };
+/// The program with what clippy knows, which has `seen` all of it.
+pub fn polished(tools: &Tools, texts: Texts, seen: Option<Seen>) -> Texts {
+    let large = texts.main.len() > crate::oracle::known_bodies::LARGE;
+    let Some(better) = simpler(tools, texts.clone(), seen, large) else {
+        // What they were not shown again was not as they knew it.
+        tools.spares.set(false);
+        let seen = look(tools, &texts, true);
+        return simpler(tools, texts.clone(), seen, false).unwrap_or(texts);
+    };
+    better
+}
+
+/// The program with what clippy knows. `None` if it does not build then; all of it is only looked at
+/// for that if it is to be `seen`.
+fn simpler(tools: &Tools, mut texts: Texts, seen: Option<Seen>, seen_whole: bool) -> Option<Texts> {
+    let looked = |texts: &Texts, all: bool| look(tools, texts, all).filter(|s| s.builds);
+    let Some(mut seen) = seen.filter(|s| s.builds) else { return Some(texts) };
+    // The fields that nothing reads: who sees only some of the functions cannot tell.
+    let mut fields = Vec::new();
     // What clippy says again after it was tried is what the program does not build with.
     let mut asked: BTreeSet<(String, String)> = BTreeSet::new();
     let mut forgotten: BTreeSet<unread::Unread> = BTreeSet::new();
@@ -73,35 +120,26 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
         changes.retain(|c| !asked.contains(&shown(&texts, c)));
         let changes = apart(changes);
         asked.extend(changes.iter().map(|c| shown(&texts, c)));
+        fields = std::mem::take(&mut seen.unread).unwrap_or(fields);
         if changes.is_empty() {
-            let mut any = false;
-            for field in std::mem::take(&mut seen.unread) {
-                if !forgotten.insert(field.clone()) {
-                    continue;
-                }
-                let without = unread::without(&texts.main, &field);
-                let without = without.map(|main| Texts { main, support: texts.support.clone() });
-                if let Some((better, next)) = without.and_then(|t| looked(&t).map(|seen| (t, seen))) {
-                    (texts, any) = (better, true);
-                    seen.changes = next.changes;
-                    seen.maybe = next.maybe;
-                }
-            }
-            if any {
-                continue;
-            }
-            break;
-        }
-        crate::passed_step(&format!("  clippy knows better in {} places", changes.len()));
-        // Most of the time all of them are fine, and clippy has already seen what comes next.
-        let better = changed(&texts, &changes);
-        if let Some(next) = looked(&better) {
+            fields.retain(|field| forgotten.insert(field.clone()));
+            let found = fewer_fields(&texts, &fields, &|texts| looked(texts, false));
+            let Some((better, next)) = found else { break };
             (texts, seen) = (better, next);
             continue;
         }
+        crate::passed_step(&format!("  clippy knows better in {} places", changes.len()));
+        // Most of the time all of them are fine, and clippy has already seen what comes next.
+        if changes.len() < MANY {
+            let better = changed(&texts, &changes);
+            if let Some(next) = looked(&better, false) {
+                (texts, seen) = (better, next);
+                continue;
+            }
+        }
         // Where none of them can stay, clippy has nothing more to say.
-        let Some(better) = tried(directory, &texts, externs, &changes) else { break };
-        let Some(next) = looked(&better) else { break };
+        let Some(better) = tried(tools, &texts, &changes) else { break };
+        let Some(next) = looked(&better, false) else { break };
         (texts, seen) = (better, next);
     }
     crate::passed_step("  what clippy is sure of");
@@ -109,17 +147,47 @@ pub fn polished(directory: &Path, mut texts: Texts, externs: &[String]) -> Texts
     maybe.extend(arrays(&texts.main));
     let maybe = apart(maybe);
     if !maybe.is_empty() {
-        texts = tried(directory, &texts, externs, &maybe).unwrap_or(texts);
+        texts = tried(tools, &texts, &maybe).unwrap_or(texts);
     }
     crate::passed_step("  what clippy proposes");
-    let texts = functions::written_out(directory, texts, externs);
+    let texts = functions::written_out(tools, texts);
     crate::passed_step("  functions written out");
-    let texts = inferred::fewer(directory, texts, externs);
+    let texts = inferred::fewer(tools, texts);
     crate::passed_step("  types that rustc knows");
-    let texts = lifetimes::shorter(directory, texts, externs);
+    let texts = lifetimes::shorter(tools, texts);
+    crate::passed_step("  lifetimes that rustc knows");
     // What came of all that can be said more simply, too.
-    let last = looked(&texts).map(|seen| apart(seen.changes)).unwrap_or_default();
-    if last.is_empty() { texts } else { tried(directory, &texts, externs, &last).unwrap_or(texts) }
+    let Some(last) = looked(&texts, true) else { return (!seen_whole).then_some(texts) };
+    let last = apart(last.changes);
+    let better = if last.is_empty() { None } else { tried(tools, &texts, &last) };
+    let fine =
+        |better: &Texts| !seen_whole || said_of(tools, better, true).is_some_and(|r| errors(&r).is_empty());
+    Some(better.filter(fine).unwrap_or(texts))
+}
+
+/// The program without the fields that nothing reads, and what is said of it: all of them at once if it
+/// builds like that, or else each that it does without.
+fn fewer_fields(
+    texts: &Texts,
+    fields: &[unread::Unread],
+    looked: &dyn Fn(&Texts) -> Option<Seen>,
+) -> Option<(Texts, Seen)> {
+    let without = |texts: &Texts, fields: &[unread::Unread]| {
+        let less = |main: Option<String>, field| {
+            unread::without(main.as_deref().unwrap_or(&texts.main), field).or(main)
+        };
+        let main = fields.iter().fold(None, less)?;
+        let less = Texts { main, support: texts.support.clone() };
+        looked(&less).map(|seen| (less, seen))
+    };
+    let mut out = if fields.len() > 1 { without(texts, fields) } else { None };
+    if out.is_none() {
+        for field in fields {
+            let from = out.as_ref().map_or(texts, |(better, _)| better);
+            out = without(from, std::slice::from_ref(field)).or(out);
+        }
+    }
+    out
 }
 
 /// The lines that a change is in, and what it puts there.
@@ -316,39 +384,42 @@ fn settled(code: &str) -> bool {
 }
 
 /// What clippy says of a program.
-struct Seen {
-    builds: bool,
+#[derive(Default)]
+pub struct Seen {
+    pub builds: bool,
     changes: Vec<Change>,
     maybe: Vec<Change>,
-    unread: Vec<unread::Unread>,
+    /// The fields that nothing reads, where all of the program was looked at.
+    unread: Option<Vec<unread::Unread>>,
+    /// What does not go together with the others.
+    later: Vec<Change>,
 }
 
 /// The texts with the changes that they still build with.
-fn tried(directory: &Path, texts: &Texts, externs: &[String], changes: &[Change]) -> Option<Texts> {
+fn tried(tools: &Tools, texts: &Texts, changes: &[Change]) -> Option<Texts> {
     let better = changed(texts, changes);
-    let wrong = errors(&built(directory, &better, externs)?);
+    let wrong = errors(&built(tools, &better)?);
     if wrong.is_empty() {
         return Some(better);
     }
     if changes.len() == 1 {
         return None;
     }
-    if let Some(better) = by_function(directory, texts, externs, changes, &wrong) {
+    if let Some(better) = by_function(tools, texts, changes, &wrong) {
         return Some(better);
     }
     // The later ones first: the places of those before them stay.
     let (a, b) = changes.split_at(changes.len() / 2);
-    let half = tried(directory, texts, externs, b);
+    let half = tried(tools, texts, b);
     let texts = half.as_ref().unwrap_or(texts);
-    tried(directory, texts, externs, a).or(half)
+    tried(tools, texts, a).or(half)
 }
 
 /// The same, where each error is in a function that is changed: what is wrong is looked for in all of
 /// those functions at once. `None` if that does not lead anywhere.
 fn by_function(
-    directory: &Path,
+    tools: &Tools,
     texts: &Texts,
-    externs: &[String],
     changes: &[Change],
     wrong: &[Vec<(usize, String)>],
 ) -> Option<Texts> {
@@ -382,7 +453,7 @@ fn by_function(
         let mut trial = fine.clone();
         trial.extend(open.values().filter_map(|sets| sets.last()).flatten().cloned());
         let better = changed(texts, &trial);
-        let wrong = errors(&built(directory, &better, externs)?);
+        let wrong = errors(&built(tools, &better)?);
         if wrong.is_empty() && open.values().all(|sets| sets.len() < 2) {
             return Some(better);
         }
@@ -467,36 +538,49 @@ fn apart(mut changes: Vec<Change>) -> Vec<Change> {
 }
 
 /// What clippy has to say, a line of JSON for each thing. `None` where there is no clippy.
-fn report(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
+fn report(tools: &Tools, texts: &Texts, look: Option<&Look>) -> Option<String> {
     let mut lints = vec!["--cap-lints".to_string(), "warn".into()];
     lints.extend(MORE.iter().flat_map(|l| ["-W".to_string(), format!("clippy::{l}")]));
     lints.extend(LESS.iter().flat_map(|l| ["-A".to_string(), format!("clippy::{l}")]));
-    said("clippy-driver", directory, texts, externs, &lints)
+    said("clippy-driver", tools, texts, look, &lints)
 }
 
-/// The same for whether the program builds, which rustc knows sooner.
-fn built(directory: &Path, texts: &Texts, externs: &[String]) -> Option<String> {
-    said("rustc", directory, texts, externs, &["--cap-lints".to_string(), "allow".into()])
+/// The same for whether the program builds, which rustc knows sooner. In a large one, that is only
+/// looked for in what rustc does not know yet.
+fn built(tools: &Tools, texts: &Texts) -> Option<String> {
+    said_of(tools, texts, false)
 }
 
-fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: &[String]) -> Option<String> {
-    let directory = directory.join("polish");
+/// The same, or for all of a large one.
+fn said_of(tools: &Tools, texts: &Texts, all: bool) -> Option<String> {
+    let look = tools.look(tools.accepted, texts, all);
+    let report = said("rustc", tools, texts, look.as_ref(), &["--cap-lints".to_string(), "allow".into()])?;
+    if let Some(look) = look {
+        let checked = crate::oracle::read(&report);
+        checked.taught(&mut tools.accepted.borrow_mut(), &look);
+    }
+    Some(report)
+}
+
+fn said(tool: &str, tools: &Tools, texts: &Texts, look: Option<&Look>, lints: &[String]) -> Option<String> {
+    let directory = tools.directory.join("polish");
     std::fs::create_dir_all(&directory).ok()?;
-    let laid = crate::pieces::write(&directory, &texts.main).ok()?;
+    let less = look.and_then(|l| Some((l.text.as_ref()?, texts.main.len() - l.spared)));
+    let (main, size) = less.unwrap_or((&texts.main, texts.main.len()));
+    std::fs::write(directory.join("main.rs"), main).ok()?;
     std::fs::write(directory.join("support.rs"), texts.support.as_deref().unwrap_or_default()).ok()?;
     std::fs::write(directory.join("clippy.toml"), SETTINGS).ok()?;
     let mut run = Command::new(tool);
     run.env("CLIPPY_CONF_DIR", &directory);
-    crate::oracle::with_threads(&mut run, texts.main.len());
-    crate::oracle::remembers(&mut run, texts.main.len(), &directory.join(tool));
-    run.args(externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata", "--out-dir"]);
+    crate::oracle::with_threads(&mut run, size);
+    run.args(&tools.externs).args(["--edition", "2024", "--error-format=json", "--emit=metadata"]);
     // What clippy takes for a mistake, such as `x == x`, is one of the program, which still builds.
-    run.arg(&directory).arg(directory.join("main.rs")).args(lints);
+    run.arg("--out-dir").arg(&directory).arg(directory.join("main.rs")).args(lints);
     run.stdin(Stdio::null()).stdout(Stdio::null());
     // Checks of the translator look at the same texts again and again.
     let kept = std::env::var_os("CENTRAL_CHECKED").map(|d| {
         let mut h = std::hash::DefaultHasher::new();
-        (tool, &texts.main, &texts.support, lints, SETTINGS).hash(&mut h);
+        (tool, main, &texts.support, lints, SETTINGS).hash(&mut h);
         std::path::PathBuf::from(d).join(format!("{tool}-{:016x}", h.finish()))
     });
     Some(match kept.as_ref().and_then(|k| std::fs::read_to_string(k).ok()) {
@@ -504,7 +588,7 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
         None => {
             let run = run.output().ok()?;
             crate::passed_step(&format!("    {tool}"));
-            let mut report = laid.back(&String::from_utf8_lossy(&run.stderr));
+            let mut report = String::from_utf8_lossy(&run.stderr).into_owned();
             if !run.status.success() {
                 report.push_str("{\"level\": \"error\"}\n");
             }
@@ -517,10 +601,36 @@ fn said(tool: &str, directory: &Path, texts: &Texts, externs: &[String], lints: 
     })
 }
 
+/// What clippy says about the functions that it does not know yet, or about all of the program.
 /// `None` where there is no clippy.
-fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
-    let report = report(directory, texts, externs)?;
-    let mut out = Seen { builds: true, changes: Vec::new(), maybe: Vec::new(), unread: Vec::new() };
+pub fn look(tools: &Tools, texts: &Texts, all: bool) -> Option<Seen> {
+    let Some(look) = tools.look(&tools.quiet, texts, all) else {
+        return read(&report(tools, texts, None)?, texts, true);
+    };
+    let mut seen = read(&report(tools, texts, Some(&look))?, texts, look.text.is_none())?;
+    if !seen.builds {
+        return Some(seen);
+    }
+    if look.text.is_none() {
+        let support = texts.support.as_deref().unwrap_or_default();
+        let whole = tools.accepted.borrow().look(&texts.main, support, true);
+        tools.accepted.borrow_mut().learn(&whole, Some(&[]));
+    }
+    // What nothing uses, or does nothing, may only be so without what clippy was not shown.
+    let known = |c: &Change| look.text.is_none() || c.0.iter().all(|p| p.0 && look.has(p.1));
+    seen.changes.retain(known);
+    seen.maybe.retain(known);
+    let places = |c: &Change| c.0.iter().filter(|p| p.0).map(|p| p.1).collect();
+    let said = seen.changes.iter().chain(&seen.maybe).chain(&seen.later);
+    let mut open: Vec<Vec<usize>> = said.map(places).collect();
+    open.retain(|places| places.first().is_some_and(|at| look.has(*at)));
+    tools.quiet.borrow_mut().learn(&look, Some(&open));
+    Some(seen)
+}
+
+/// What a report of clippy's says that can be done.
+fn read(report: &str, texts: &Texts, whole: bool) -> Option<Seen> {
+    let mut out = Seen { builds: true, unread: whole.then(Vec::new), ..Seen::default() };
     // An `else` after a `return` can go, and so can the `return` before an `else`, but not both.
     let mut elses = Vec::new();
     let mut returns = false;
@@ -529,12 +639,13 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
         if d["level"] == "error" {
             let said = d["rendered"].as_str().unwrap_or("clippy fails");
             crate::explained(&format!("clippy does not get through: {said}"));
-            out.builds = false;
-            return Some(out);
+            return Some(Seen::default());
         }
         let lint = d["code"]["code"].as_str().unwrap_or_default().trim_start_matches("clippy::");
         if lint == "dead_code" {
-            out.unread.extend(unread::told(&d, &texts.main));
+            if let Some(unread) = &mut out.unread {
+                unread.extend(unread::told(&d, &texts.main));
+            }
             continue;
         }
         if let Some(change) = leftover::change(lint, &d, &texts.main) {
@@ -598,7 +709,8 @@ fn look(directory: &Path, texts: &Texts, externs: &[String]) -> Option<Seen> {
         }
     }
     for i in elses.into_iter().rev().filter(|_| returns) {
-        out.changes.remove(i);
+        let change = out.changes.remove(i);
+        out.later.push(change);
     }
     Some(out)
 }

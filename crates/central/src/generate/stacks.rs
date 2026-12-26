@@ -2,7 +2,9 @@
 //! `stack.pop()` for `stack.push_front(x)` and `stack.pop_front()`.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_fields, all_functions, arguments, bare, is_name, parsed, times, type_name};
+use super::syntax::{
+    all_fields, all_functions, all_times, arguments, bare, is_name, parsed, times, type_name,
+};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -139,6 +141,7 @@ pub fn stacked(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet
             *named.entry(f.to_string()).or_default() += 1;
         }
     }
+    let named_at_all = std::cell::OnceCell::new();
     for (_, fields) in all_fields(&file) {
         for f in fields {
             let Some(name) = f.ident.as_ref().filter(|n| named[&n.to_string()] == 1) else { continue };
@@ -152,7 +155,7 @@ pub fn stacked(text: &str, refused: &HashSet<String>) -> Option<(String, HashSet
             given.visit_file(&file);
             let refused = all_functions(&file).any(|f| refused.contains(&called(f)));
             let made = !refused && given.found.iter().all(|e| uses.made(e));
-            let all = times(file.to_token_stream(), name);
+            let all = named_at_all.get_or_init(|| all_times(file.to_token_stream()))[&name.to_string()];
             if made && uses.pushed > 0 && uses.found + given.found.len() + 1 == all {
                 uses.edits.into_iter().for_each(|(at, text)| edits.put(at, text));
                 changed.extend(all_functions(&file).map(called));

@@ -18,6 +18,7 @@ use crate::generate::together::Start;
 use crate::generate::{Wanted, snake};
 use crate::infer::{Facts, Shape, Ty};
 use crate::ir::*;
+use crate::kept::{Kept, Levels};
 use crate::specialize::{Closed, MethodKey};
 use crate::spread::{Nodes, Places, spread};
 use crate::touches::Touches;
@@ -123,23 +124,23 @@ pub struct QueueOrder {
 #[derive(Clone, Default, Debug)]
 pub struct Decisions {
     pub repairs: HashSet<Repair>,
-    pub owned_params: HashSet<(MethodKey, String)>,
-    pub mutable_params: HashSet<(MethodKey, String)>,
+    pub owned_params: Kept<(MethodKey, String)>,
+    pub mutable_params: Kept<(MethodKey, String)>,
     /// The parameters of the function values of a kind that these change.
     pub mutable_given: HashSet<(u32, usize)>,
-    pub mutable_self: HashSet<MethodKey>,
-    pub mutable_locals: HashSet<(MethodKey, String)>,
+    pub mutable_self: Kept<MethodKey>,
+    pub mutable_locals: Kept<(MethodKey, String)>,
     /// Locals that lend something to change it.
-    pub exclusive_locals: HashSet<(MethodKey, String)>,
-    pub mutable_returns: HashSet<MethodKey>,
+    pub exclusive_locals: Kept<(MethodKey, String)>,
+    pub mutable_returns: Kept<MethodKey>,
     /// Names that a test gives the value of a local (`if let Some(x) = x`) and that take it.
-    pub moved_names: HashSet<(MethodKey, String)>,
+    pub moved_names: Kept<(MethodKey, String)>,
     /// Whether a method uses the program's world: 1 to read it, 2 to change it.
-    pub world: HashMap<MethodKey, u8>,
+    pub world: Levels<MethodKey>,
     /// The methods, and their parameters, that need to know where in its pool an object is.
-    pub by_place: HashSet<(MethodKey, Option<usize>)>,
+    pub by_place: Kept<(MethodKey, Option<usize>)>,
     /// The same for the functions kept in values of one kind.
-    pub fn_world: HashMap<u32, u8>,
+    pub fn_world: Levels<u32>,
     /// Recursive families whose objects are copied somewhere: they hold one another by counted
     /// references, so that a copy takes one object with it and not all that it leads to.
     pub counted: HashSet<String>,
@@ -189,8 +190,9 @@ pub struct Found {
     pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
     /// What the last generators started with.
     pub start: Option<Arc<Start>>,
-    /// What the last text of all of the program has.
+    /// What the last text of all of the program has, and the statics that it names.
     pub wanted: Vec<Wanted>,
+    pub statics: BTreeSet<(String, String)>,
 }
 
 impl std::fmt::Debug for Found {
@@ -265,8 +267,8 @@ impl Decisions {
             for from in callers.get(&called).into_iter().flatten() {
                 if self.level(from) < level {
                     match from {
-                        User::Method(k) => self.world.insert(k.clone(), level),
-                        User::Function(n) => self.fn_world.insert(*n, level),
+                        User::Method(k) => self.world.raise(k, level),
+                        User::Function(n) => self.fn_world.raise(n, level),
                     };
                     self.changed = true;
                     open.push((*from).clone());
@@ -290,12 +292,6 @@ impl Decisions {
 
     /// Takes over what somebody else decided who started from the same decisions.
     pub fn join(&mut self, other: Decisions) {
-        fn most<K: Eq + std::hash::Hash>(all: &mut HashMap<K, u8>, more: HashMap<K, u8>) {
-            for (k, n) in more {
-                let known = all.entry(k).or_default();
-                *known = n.max(*known);
-            }
-        }
         // Whatever has been added to these has to be named here.
         let Decisions {
             repairs,
@@ -327,17 +323,17 @@ impl Decisions {
             found: _,
         } = other;
         self.repairs.extend(repairs);
-        self.owned_params.extend(owned_params);
-        self.mutable_params.extend(mutable_params);
+        self.owned_params.join(&owned_params);
+        self.mutable_params.join(&mutable_params);
         self.mutable_given.extend(mutable_given);
-        self.mutable_self.extend(mutable_self);
-        self.mutable_locals.extend(mutable_locals);
-        self.exclusive_locals.extend(exclusive_locals);
-        self.mutable_returns.extend(mutable_returns);
-        self.moved_names.extend(moved_names);
-        most(&mut self.world, world);
-        self.by_place.extend(by_place);
-        most(&mut self.fn_world, fn_world);
+        self.mutable_self.join(&mutable_self);
+        self.mutable_locals.join(&mutable_locals);
+        self.exclusive_locals.join(&exclusive_locals);
+        self.mutable_returns.join(&mutable_returns);
+        self.moved_names.join(&moved_names);
+        self.world.join(&world);
+        self.by_place.join(&by_place);
+        self.fn_world.join(&fn_world);
         self.counted.extend(counted);
         self.shared.extend(shared);
         self.copied.extend(copied);

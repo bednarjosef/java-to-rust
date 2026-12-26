@@ -333,7 +333,8 @@ impl<'a> Flows<'a> {
                 if matches!(&target.kind, ExprKind::Field { obj, name: n, .. }
                     if n == name && matches!(obj.kind, ExprKind::This)))
         };
-        let mut makes = self.p.methods.iter().filter(|(k, m)| k.0 == *class && m.kind == MethodKind::Ctor);
+        let own = self.p.methods.range((class.clone(), String::new())..).take_while(|(k, _)| k.0 == *class);
+        let mut makes = own.filter(|(_, m)| m.kind == MethodKind::Ctor);
         makes.all(|(_, m)| m.body.as_ref().is_some_and(|b| b.iter().any(sets)))
     }
 }

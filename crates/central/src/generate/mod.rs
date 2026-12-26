@@ -68,6 +68,7 @@ mod regexes;
 mod renewed;
 pub mod repeated;
 pub mod root;
+mod rounds;
 mod scopes;
 pub mod shorter;
 mod shown;
@@ -96,7 +97,7 @@ pub mod usual;
 pub mod whole;
 
 pub use body::frozen;
-pub use expr::mentions;
+pub use expr::{Words, mentions};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};
@@ -277,7 +278,7 @@ pub enum MapKind {
 }
 
 /// The names of the functions of a type, or of those that are in none.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Names {
     taken: HashSet<String>,
     /// The names, by what has them.
@@ -300,6 +301,7 @@ pub struct Gen<'a> {
     pub marks: Vec<Repair>,
     mark_of: HashMap<Repair, usize>,
     pub helpers: BTreeSet<&'static str>,
+    common: Arc<together::Common>,
     names: HashMap<usize, String>,
     /// The statics that are in a part of what the program shares: the field for that, and what they are
     /// called there.
@@ -612,7 +614,7 @@ impl<'a> Gen<'a> {
     }
 
     fn from(p: &'a Closed, f: &'a Facts, d: &'a mut Decisions, start: &Start) -> Gen<'a> {
-        let mut g = Gen {
+        Gen {
             p,
             f,
             d,
@@ -625,10 +627,11 @@ impl<'a> Gen<'a> {
             marks: Vec::new(),
             mark_of: HashMap::new(),
             helpers: BTreeSet::new(),
-            names: HashMap::new(),
-            shares: HashMap::new(),
-            share_types: BTreeMap::new(),
-            taken: HashMap::new(),
+            common: start.common.clone(),
+            names: start.names.families.clone(),
+            shares: start.names.shares.clone(),
+            share_types: start.names.share_types.clone(),
+            taken: start.names.taken.clone(),
             written: BTreeMap::new(),
             functions: BTreeMap::new(),
             counters: HashMap::new(),
@@ -720,16 +723,16 @@ impl<'a> Gen<'a> {
             untold: HashSet::new(),
             given_up: None,
             parting: HashSet::new(),
-        };
-        g.name_families();
-        g.name_shares();
-        g
+        }
     }
 
     /// Names the parts of what the program shares after the objects that they were.
     fn name_shares(&mut self) {
         let mut parts: Vec<_> = crate::only::parts(self.p).into_iter().collect();
         parts.sort();
+        if parts.is_empty() {
+            return;
+        }
         let left = crate::only::left(self.p);
         for (key, (of, field)) in parts {
             let short = self.p.classes[&of].short.clone();
@@ -890,14 +893,10 @@ impl<'a> Gen<'a> {
 
     /// This function reads the world, or changes it.
     pub fn world(&mut self, level: u8) {
-        let known = match self.function {
-            Some(node) => self.d.fn_world.entry(node).or_insert(0),
-            None => self.d.world.entry(self.group.clone()).or_insert(0),
+        self.d.changed |= match self.function {
+            Some(node) => self.d.fn_world.raise(&node, level),
+            None => self.d.world.raise(&self.group, level),
         };
-        if *known < level {
-            *known = level;
-            self.d.changed = true;
-        }
     }
 
     pub fn world_of(&self, k: &MethodKey) -> u8 {
@@ -979,7 +978,7 @@ impl<'a> Gen<'a> {
             format!("{words}s")
         };
         // The program's own statics are beside it.
-        if self.p.statics.iter().any(|s| snake(&s.name) == name) {
+        if self.common.statics.contains(&name) {
             name.insert_str(0, "all_");
         }
         while self.pools.values().any(|v| *v == name) {
@@ -1290,6 +1289,7 @@ impl<'a> Gen<'a> {
         }
         self.gate();
         self.d.known().wanted = self.seen.iter().cloned().collect();
+        self.d.known().statics = std::mem::take(&mut self.statics_used);
         if !self.errors.is_empty() {
             return Err(Refusal::program(self.errors.into_iter().collect()));
         }

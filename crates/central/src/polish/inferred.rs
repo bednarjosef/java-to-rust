@@ -1,10 +1,9 @@
 //! What the compiler finds out by itself is left out, and said only where it has to be: types, and
 //! the star before a lent number that something is added to.
 
-use super::{Change, Texts, built, changed};
+use super::{Change, Texts, Tools, built, changed};
 use crate::generate::closing;
 use std::ops::Range;
-use std::path::Path;
 
 /// What makes something of a type that what it is for says already.
 const MADE: [&str; 2] = [".collect::<", ".sum::<"];
@@ -13,7 +12,7 @@ const MADE: [&str; 2] = [".collect::<", ".sum::<"];
 const OTHER: [&str; 11] = ["i8", "i16", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "usize", "f32"];
 
 /// The program without the types that it builds without.
-pub fn fewer(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
+pub fn fewer(tools: &Tools, texts: Texts) -> Texts {
     let mut candidates = found(&texts.main);
     for _ in 0..20 {
         if candidates.is_empty() {
@@ -21,7 +20,7 @@ pub fn fewer(directory: &Path, texts: Texts, externs: &[String]) -> Texts {
         }
         let parts = candidates.iter().map(|c| (true, c.start, c.end, String::new()));
         let better = changed(&texts, &[Change(parts.collect())]);
-        let Some(report) = built(directory, &better, externs) else { return texts };
+        let Some(report) = built(tools, &better) else { return texts };
         let errors = super::errors(&report);
         if errors.is_empty() {
             return better;

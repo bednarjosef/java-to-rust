@@ -5,8 +5,9 @@
 //! without what the rest of them already says.
 
 use super::edits::{At, Edits, at};
+use super::rounds::each_function;
 use super::shorter::only;
-use super::syntax::{all_functions, arguments, bare, is_assignment, parsed, times};
+use super::syntax::{arguments, bare, is_assignment, parsed, times};
 use super::typed::{Locals, Types};
 use crate::visit::{self, Visit};
 use hashbrown::HashMap;
@@ -21,15 +22,6 @@ const PARTS: usize = 3;
 
 /// The program with what can be said plainly.
 pub fn plainly(text: &str) -> Option<String> {
-    let mut now = None;
-    for _ in 0..ROUNDS {
-        let Some(next) = once(now.as_deref().unwrap_or(text)) else { break };
-        now = Some(next);
-    }
-    now
-}
-
-fn once(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let types = Types::new(&file);
     let mut numbers = HashMap::new();
@@ -40,18 +32,18 @@ fn once(text: &str) -> Option<String> {
             numbers.insert(c.ident.to_string(), n);
         }
     }
-    let mut edits = Edits::new(text);
-    let mut any = false;
-    for (of, _, sig, block) in all_functions(&file) {
-        let locals = Locals::new(&of, sig, block);
-        let mut look = Look { text, types: &types, locals: &locals, numbers: &numbers, found: Vec::new() };
-        look.visit_block(block);
-        any |= !look.found.is_empty();
+    each_function(text, &[(); ROUNDS], &mut |f, ()| {
+        let locals = Locals::new(f.of, f.sig, f.block);
+        let mut look =
+            Look { text: f.text, types: &types, locals: &locals, numbers: &numbers, found: Vec::new() };
+        look.visit_block(f.block);
+        let mut edits = Edits::new(f.text);
+        let any = !look.found.is_empty();
         for (at, new) in look.found {
             if new.is_empty() { edits.without(at) } else { edits.instead(at, new) }
         }
-    }
-    any.then(|| edits.rendered(&(0..text.len())))
+        any.then_some(edits)
+    })
 }
 
 /// The program without the empty lines that statements left behind which are gone.
