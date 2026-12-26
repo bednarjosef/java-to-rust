@@ -5553,8 +5553,9 @@ impl Gen<'_> {
                 let ExprKind::Int(by) = args[1].kind else { unreachable!("a literal") };
                 let v = self.val_there(&args[0], false);
                 let least = by - 1;
-                let code = format!("{}.map_or({least}, |i| i + {by})", tight(&v.code, v.prec, ATOM));
-                self.own_val(code, ATOM, if self.is_size_type(v.ty) { self.f.size(ty) } else { ty })
+                let i = if self.is_size_type(v.ty) { "i" } else { "i as usize" };
+                let code = format!("{}.map_or({least}, |i| {i} + {by})", tight(&v.code, v.prec, ATOM));
+                self.own_val(code, ATOM, self.f.size(ty))
             }
             "str.index_of" | "str.last_index_of" => {
                 let find = if name == "str.index_of" { "find" } else { "rfind" };

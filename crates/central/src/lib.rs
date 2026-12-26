@@ -39,6 +39,7 @@ mod constants;
 mod construct;
 mod copies;
 mod counts;
+mod delegated;
 mod dissolve;
 mod drained;
 mod early;
@@ -442,6 +443,7 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     characters::improve(&mut program);
     ranges::count(&mut program);
     let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
+    delegated::improve(&mut program);
     // With functions for the objects that are no more than that, if all of the program works out so. In
     // a large one something is left open either way, and starting again takes as long as all of it.
     let large = program.classes.iter().map(|c| c.methods.len()).sum::<usize>() > MANY;

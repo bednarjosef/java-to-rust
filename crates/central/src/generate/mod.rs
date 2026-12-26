@@ -97,7 +97,7 @@ pub mod usual;
 pub mod whole;
 
 pub use body::frozen;
-pub use expr::mentions;
+pub use expr::{mentions, with};
 pub use given::{closing, split};
 pub use moves::same_spot;
 pub use ops::{adds, same_value, unwrapped};

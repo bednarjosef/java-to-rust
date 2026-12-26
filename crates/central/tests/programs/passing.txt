@@ -991,6 +991,7 @@ whole-program/WalkedAsStream
 whole-program/WalkedOn
 whole-program/WalksThatLeaveInTheMiddle
 whole-program/WalksTwoLists
+whole-program/WaysToBegin
 whole-program/WhatAllKindsHave
 whole-program/WhereItWas
 whole-program/WholeObjectParameterNamedObj
