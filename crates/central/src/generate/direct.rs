@@ -5,8 +5,9 @@
 //! has none, and two new objects are compared without a pointer to them.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, is_assignment, is_name, times};
+use super::syntax::{all_functions, arguments, is_assignment, is_name, names_in, times};
 use super::typed::{Locals, Types};
+use hashbrown::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Pat, ReturnType, Stmt, Type};
@@ -366,6 +367,39 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         }
     }
 
+    // `Some(c @ ('/' | '"')) => out.push(c)` for `Some('/' | '"') => out.push(self.c.unwrap())`
+    fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
+        visit::visit_expr_match(self, m);
+        let Expr::Field(place) = &*m.expr else { return };
+        let syn::Member::Named(field) = &place.member else { return };
+        let asked = format!("{}.unwrap()", &self.text[at(place)]);
+        for arm in &m.arms {
+            let all: Vec<&Pat> = match &arm.pat {
+                Pat::Or(all) => all.cases.iter().collect(),
+                one => vec![one],
+            };
+            let Some(what) = all.into_iter().map(value_there).collect::<Option<Vec<_>>>() else { continue };
+            let mut names = HashSet::new();
+            names_in(arm.body.to_token_stream(), &mut names);
+            let range = at(&*arm.body);
+            let body = &self.text[range.clone()];
+            if arm.guard.is_some()
+                || body.matches(&asked).count() != 1
+                || names.contains(&field.to_string())
+                || !reads_first(&arm.body, &asked, self.text)
+            {
+                continue;
+            }
+            let several = what.len() > 1 || matches!(what[0], Pat::Or(_));
+            let what: Vec<&str> = what.into_iter().map(|q| &self.text[at(q)]).collect();
+            let what = if several { format!("({})", what.join(" | ")) } else { what.join("") };
+            self.edits.put(at(&arm.pat), format!("Some({field} @ {what})"));
+            let from = range.start + body.find(&asked).expect("counted above");
+            self.edits.put(from..from + asked.len(), field.to_string());
+            self.found = true;
+        }
+    }
+
     // `n + x.map_or(-1, |x| x.len)` for `n + (if let Some(x) = x { x.len } else { -1 })`
     fn visit_expr_paren(&mut self, p: &'a syn::ExprParen) {
         visit::visit_expr_paren(self, p);
@@ -402,6 +436,38 @@ impl<'a> Visit<'a> for Look<'_, '_> {
     }
 
     fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
+/// The values that `Some(..)` is for.
+fn value_there(pat: &Pat) -> Option<&Pat> {
+    let Pat::TupleStruct(p) = pat else { return None };
+    let what = p.elems.first().filter(|_| p.path.is_ident("Some") && p.elems.len() == 1)?;
+    let value = |q: &Pat| matches!(q, Pat::Lit(_) | Pat::Range(_));
+    let fits = if let Pat::Or(all) = what { all.cases.iter().all(value) } else { value(what) };
+    fits.then_some(what)
+}
+
+/// Whether the call `e` gives this to what it calls, and nothing before it changes anything.
+fn reads_first(e: &Expr, asked: &str, text: &str) -> bool {
+    fn quiet(e: &Expr) -> bool {
+        const LOOKS: [&str; 6] = ["as_mut", "as_ref", "as_deref", "as_deref_mut", "unwrap", "len"];
+        match e {
+            Expr::Path(_) | Expr::Lit(_) => true,
+            Expr::Field(f) => quiet(&f.base),
+            Expr::Reference(r) => quiet(&r.expr),
+            Expr::MethodCall(m) => {
+                LOOKS.contains(&&*m.method.to_string()) && quiet(&m.receiver) && m.args.is_empty()
+            }
+            _ => false,
+        }
+    }
+    let args: Vec<&Expr> = match e {
+        Expr::MethodCall(m) => std::iter::once(&*m.receiver).chain(&m.args).collect(),
+        Expr::Call(c) => c.args.iter().collect(),
+        _ => return false,
+    };
+    let before = args.iter().take_while(|a| &text[at(**a)] != asked).count();
+    before < args.len() && args[..before].iter().all(|a| quiet(a))
 }
 
 /// What the choice looks in, the name of what it finds there, what it makes of that, and what it gives
@@ -487,6 +553,20 @@ mod tests {
         );
         let new = text.replacen("map_or(\"null\", |it| it)", "unwrap_or(\"null\")", 1);
         assert_eq!(direct(&text).as_deref(), Some(&*new));
+    }
+
+    #[test]
+    fn what_an_arm_is_for_has_a_name() {
+        let text = |arm: &str| {
+            format!(
+                "fn add(&mut self, out: &mut String) {{\nmatch self.c {{\n{arm},\n_ => self.step(),\n}}\n}}\n"
+            )
+        };
+        assert_eq!(
+            direct(&text("Some('/' | '\"') => out.push(self.c.unwrap())")),
+            Some(text("Some(c @ ('/' | '\"')) => out.push(c)"))
+        );
+        assert_eq!(direct(&text("Some('/') => self.next().push(self.c.unwrap())")), None);
     }
 
     #[test]
