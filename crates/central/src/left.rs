@@ -83,6 +83,12 @@ pub fn pass<T: Clone, R: Default>(name: &'static str, p: &mut T, run: impl FnOnc
     })
 }
 
+/// Runs a pass as [`pass`] does, for someone who has the program as it was before: `None` if it
+/// panics, now, and what it left is of no use.
+pub fn step<T, R: Default>(name: &'static str, p: &mut T, run: impl FnOnce(&mut T) -> R) -> Option<R> {
+    if is_skipped(name) { Some(R::default()) } else { tried(name, || run(p)) }
+}
+
 /// Runs a pass that only looks at the program, or gives nothing if it panics, now or before.
 pub fn tried<T>(name: &'static str, run: impl FnOnce() -> T) -> Option<T> {
     if is_skipped(name) {
