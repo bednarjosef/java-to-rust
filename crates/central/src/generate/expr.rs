@@ -2462,6 +2462,10 @@ impl Gen<'_> {
         if let (Type::Class(a, _), Type::Class(b, _)) = (&from, &to) {
             let all = self.p.created.iter().filter(|c| self.p.extends(c, a)).all(|c| self.p.extends(c, b));
             if !all && self.p.untested.contains(&e.id) {
+                // Nothing is tested here: what asks for something of that class finds out.
+                if self.type_name(a) == self.type_name(b) && !self.holds_one(b) {
+                    return self.val(inner, write);
+                }
                 let code =
                     self.error(format!("a cast to a type variable, here {b}, of what may be another class"));
                 return self.own_val(code, ATOM, ty);

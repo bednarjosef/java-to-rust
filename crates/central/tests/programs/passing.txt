@@ -823,6 +823,7 @@ whole-program/RefinedInPlace
 whole-program/ReturnedCastOfBorrowedParameter
 whole-program/ReverseOrder
 whole-program/ReversedTrees
+whole-program/RewrittenTree
 whole-program/RowsGivenAlong
 whole-program/RowsHeldTwice
 whole-program/RowsMadeOnce
