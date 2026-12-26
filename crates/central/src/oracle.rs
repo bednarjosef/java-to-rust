@@ -918,8 +918,8 @@ impl Oracle<'_> {
         // Each place that these change is a matter of its own.
         let singly = [ways_to, ways_lent, which, maybe];
         let last = [
-            pieces, names, placed, fields, maybe, cloned, kept, defaults, mostly, plain, released, one_name,
-            asides, lone,
+            pieces, names, placed, fields, maybe, cloned, kept, fields, defaults, mostly, plain, released,
+            one_name, asides, lone,
         ];
         let (main, support) =
             self.stepped(main, support, &[(&steps, false), (&singly, true), (&last, false)])?;

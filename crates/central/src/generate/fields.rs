@@ -28,6 +28,8 @@ struct Filler<'a> {
     params: Vec<String>,
     /// The fields with their values, those of parameters first and in the order of these.
     fields: Vec<(String, &'a Expr, Option<usize>)>,
+    /// The parameter that has all of the other fields, and what they are taken from: `*base`.
+    rest: Option<(usize, &'a Expr)>,
     whole: At,
 }
 
@@ -77,10 +79,18 @@ pub fn named(text: &str) -> Option<String> {
         *count.entry(s.of.clone()).or_default() += 1;
         let f = &fillers[&s.of];
         let args: Vec<&Expr> = s.call.args.iter().collect();
-        let lost = |i: &usize| !f.fields.iter().any(|(.., of)| *of == Some(*i));
+        let lost = |i: &usize| f.loses(*i);
         let kept = |i: usize| s.before.is_some() && args[..=i].iter().all(|a| reads.only(a));
+        // What has the other fields comes last then.
+        let last = || match f.rest {
+            Some((i, _)) => {
+                shared(args[i], &file).is_some() && args.iter().all(|a| still(a) || reads.only(a))
+            }
+            None => true,
+        };
         let fine = args.len() == f.params.len()
             && !s.asked
+            && last()
             && (0..args.len()).filter(lost).all(|i| still(args[i]) || kept(i));
         if !fine {
             other.insert(s.of.clone());
@@ -113,9 +123,15 @@ pub fn named(text: &str) -> Option<String> {
                 false => format!("{name}: {value},\n"),
             });
         }
+        if let Some((i, value)) = f.rest {
+            let arg = &s.call.args[i];
+            let value = given(text, value, arg, &f.params[i], &edits.rendered(&at(arg)))?;
+            let deref = if shared(arg, &file)? { "*" } else { "" };
+            out.push_str(&format!("..{deref}{value}\n"));
+        }
         out.push('}');
         for (i, arg) in s.call.args.iter().enumerate() {
-            let lost = !f.fields.iter().any(|(.., of)| *of == Some(i)) && !still(arg);
+            let lost = f.loses(i) && !still(arg);
             if let Some(before) = s.before.as_ref().filter(|_| lost) {
                 edits.put(before.start..before.start, format!("{};\n", edits.text(&at(arg))));
             }
@@ -130,6 +146,26 @@ pub fn named(text: &str) -> Option<String> {
     Some(edits.rendered(&(0..text.len())))
 }
 
+impl Filler<'_> {
+    /// Whether nothing is made of what the constructor is given there.
+    fn loses(&self, i: usize) -> bool {
+        self.rest.is_none_or(|(rest, _)| rest != i) && !self.fields.iter().any(|(.., of)| *of == Some(i))
+    }
+}
+
+/// Whether what an object with most of the fields is taken from is behind something, for a loan of
+/// what a function of the program gives; there is no answer where that takes the types to tell.
+fn shared(arg: &Expr, file: &syn::File) -> Option<bool> {
+    let Expr::Reference(r) = arg else { return Some(false) };
+    let Expr::Call(c) = &*r.expr else { return None };
+    let Expr::Path(p) = &*c.func else { return None };
+    let name = &p.path.segments.last()?.ident;
+    let mut all = all_functions(file).filter(|(.., sig, _)| sig.ident == *name);
+    let syn::ReturnType::Type(_, gives) = &all.next()?.2.output else { return None };
+    let behind = matches!(type_name(gives)?.as_str(), "Rc" | "Box" | "Arc");
+    all.next().is_none().then_some(behind)
+}
+
 /// The function as such a constructor, if it is one with many values.
 fn filler<'a>(of: &str, f: &'a syn::ImplItemFn) -> Option<Filler<'a>> {
     let (Stmt::Expr(Expr::Struct(made), None), before) = f.block.stmts.split_last()? else { return None };
@@ -142,7 +178,7 @@ fn filler<'a>(of: &str, f: &'a syn::ImplItemFn) -> Option<Filler<'a>> {
         }
         worked.insert(name.ident.to_string(), &init.expr);
     }
-    if f.sig.inputs.len() < PLAIN || !f.sig.generics.params.is_empty() || made.rest.is_some() {
+    if f.sig.inputs.len() < PLAIN || !f.sig.generics.params.is_empty() {
         return None;
     }
     if !made.path.is_ident("Self") && !made.path.is_ident(of) {
@@ -185,12 +221,21 @@ fn filler<'a>(of: &str, f: &'a syn::ImplItemFn) -> Option<Filler<'a>> {
         }
         fields.push((name.to_string(), value, of));
     }
+    let rest = match &made.rest {
+        Some(from) if worked.is_empty() => {
+            let i = params.iter().position(|p| place(from, p).flatten().is_some())?;
+            used[i] += 1;
+            Some((i, &**from))
+        }
+        Some(_) => return None,
+        None => None,
+    };
     let plain = fields.iter().all(|(.., of)| of.is_some());
     if used.iter().any(|n| *n > 1) || !left.is_empty() || !plain && params.len() < MANY {
         return None;
     }
     fields.sort_by_key(|(.., of)| of.unwrap_or(usize::MAX));
-    Some(Filler { params, fields, whole: at(f) })
+    Some(Filler { params, fields, rest, whole: at(f) })
 }
 
 /// Where a value has the parameter, if it does: only one place that is worked out in any case can be
@@ -993,6 +1038,28 @@ Ok(Table::new(&title, first, self.read(1)?, 3, 4, self.read(5)?, -1, first + 1, 
         let made = "self.read(5)?;\nOk(Table {\nname: title.to_string(),\na: first,\nb: self.read(1)?,\nc: 3,
 d: 4,\ne: -1,\nf: first + 1,\ng: true,\nrows: Vec::new(),\n})";
         assert!(new.contains(made), "{new}");
+    }
+
+    #[test]
+    fn what_has_the_other_fields_comes_last() {
+        let text = format!(
+            "{TABLE}impl Table {{
+fn sized(base: &Self, a: i32, b: i32, c: i32, d: i32) -> Self {{
+Self {{ a, b, c, d, ..*base }}
+}}
+}}
+fn plain(e: i32) -> Rc<Table> {{
+Rc::default()
+}}
+fn table(data: &Data) -> Table {{
+Table::sized(&plain(data.e), data.a, data.b, 3, data.size.max(1))
+}}\n"
+        );
+        let new = named(&text).unwrap();
+        let made = "Table {\na: data.a,\nb: data.b,\nc: 3,\nd: data.size.max(1),\n..*plain(data.e)\n}";
+        assert!(new.contains(made) && !new.contains("fn sized"), "{new}");
+        // Whether that is a table or something with one, only its type can say.
+        assert_eq!(named(&text.replace("&plain(data.e)", "&data.base")), None);
     }
 
     #[test]

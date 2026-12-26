@@ -318,7 +318,8 @@ is made with `map`, `then` and their like ([`maybe.rs`](../crates/central/src/ge
 objects that live in such a list are made like any others, and one function puts them there:
 `self.add_view(View::new(name, side))` ([`added.rs`](../crates/central/src/generate/added.rs)); one of
 many values has each with its name where it is made, and those that are empty at first in
-`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)); a value that is only there to go into an object
+`..Default::default()` ([`fields.rs`](../crates/central/src/generate/fields.rs)), and names those that it
+adds to another object, `Config { key, range, ..Config::for_unit(data) }`; a value that is only there to go into an object
 stands in it ([`placed.rs`](../crates/central/src/generate/placed.rs)); one that has most of
 what another one has takes over that, `Ability { charges, ..ability }`. Constructors that fill
 in the same for several kinds are one with a table ([`alike.rs`](../crates/central/src/generate/alike.rs)),
