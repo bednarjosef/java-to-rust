@@ -59,7 +59,7 @@ pub fn matched(subject: &str, arms: Vec<(String, String)>, nothing: bool) -> Str
         let side = |of: &str| {
             let of: Vec<&str> =
                 arms.iter().filter(|a| a.code == of && a.pattern != "_").flat_map(Arm::kinds).collect();
-            of.join(" | ")
+            one_of(&of)
         };
         let (yes, no) = (side("true"), side("false"));
         let count = |s: &str| s.split(" | ").count();
@@ -182,4 +182,27 @@ fn kinds(test: &str) -> Option<(&str, &str)> {
         !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || "_:".contains(c))
     };
     kinds.split(" | ").all(plain).then_some((head, kinds))
+}
+
+/// The patterns with `|` between them: `'0'..='9'` for three letters or more that follow each other.
+pub fn one_of<T: AsRef<str>>(patterns: &[T]) -> String {
+    let letter = |p: &T| {
+        let mut inside = p.as_ref().strip_prefix('\'')?.strip_suffix('\'')?.chars();
+        inside.next().filter(|c| *c != '\\' && inside.next().is_none())
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < patterns.len() {
+        let first = letter(&patterns[i]).map(u32::from);
+        let follows = |(k, p): &(usize, &T)| letter(p).map(u32::from) == first.map(|c| c + *k as u32);
+        let run = first.map_or(1, |_| patterns[i..].iter().enumerate().take_while(follows).count());
+        if run > 2 {
+            out.push(format!("{}..={}", patterns[i].as_ref(), patterns[i + run - 1].as_ref()));
+            i += run;
+        } else {
+            out.push(patterns[i].as_ref().to_string());
+            i += 1;
+        }
+    }
+    out.join(" | ")
 }

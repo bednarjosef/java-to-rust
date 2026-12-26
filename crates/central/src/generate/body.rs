@@ -294,6 +294,8 @@ impl Gen<'_> {
             self.aliases = kept.iter().cloned().chain(last_use).collect();
             let places = self.refilled(&body[i], rest);
             let emptied = std::mem::replace(&mut self.emptied, places);
+            let left = self.copied_and_left(&body[i], rest);
+            let given_up = std::mem::replace(&mut self.given_up, left);
             let whole = self.chain(&body[i], rest, tail);
             let whole = whole
                 .or_else(|| self.named_at_once(&body[i], rest, tail))
@@ -317,6 +319,7 @@ impl Gen<'_> {
                 None => self.stmt(&body[i], rest, if last { tail } else { &Tail::None }),
             };
             let places = std::mem::replace(&mut self.emptied, emptied);
+            self.given_up = given_up;
             // `let x = self.x.take();` leaves nothing there already.
             if used == 0
                 && code.trim_end().ends_with(".take();")
@@ -916,7 +919,8 @@ impl Gen<'_> {
             Shape::Class(c) => snake(&self.p.classes[c].short),
             _ => "current".to_string(),
         };
-        self.free_name(&base)
+        let base = if self.has_name(&base) { "current" } else { &base };
+        self.free_name(base)
     }
 
     /// The place as an `Option` of what a pattern can bind, and how the name then holds it.
@@ -1422,7 +1426,8 @@ impl Gen<'_> {
                     || v.code.contains("collect()")
             }
             ExprKind::NewArray(_) => {
-                v.code.contains("collect()")
+                v.code == "Vec::new()"
+                    || v.code.contains("collect()")
                     || v.code.contains("Default::default()")
                     || self.f.null(self.f.arg(ty, 0))
             }
@@ -1836,7 +1841,7 @@ impl Gen<'_> {
                             out = Some(format!("break '{next};"));
                             break;
                         }
-                        let named = label.is_some() || blocks || next.is_some();
+                        let named = blocks || next.is_some();
                         *used |= named;
                         let word = if again { "continue" } else { "break" };
                         out = Some(if named { format!("{word} '{rust};") } else { format!("{word};") });
@@ -1866,7 +1871,6 @@ impl Gen<'_> {
             && let Some(n) = null_local(c)
             && self.locals.get(&n).is_some_and(|l| l.null)
             && !self.narrow.contains_key(&n)
-            && !crate::specialize::assigns(rest, &n)
         {
             let mut used = false;
             walk(
@@ -1882,11 +1886,18 @@ impl Gen<'_> {
             if used && (l.mode != Mode::Own || self.is_copy(l.ty) || self.bind_by_move(&n)) {
                 let place = local_of(c, &n);
                 let (subject, mode) = self.lent_option(&place, &key);
-                let other = self.block(t, &Tail::None);
+                let nothing = without_missing(t, &n);
+                let other = self.block(nothing.as_deref().unwrap_or(t), &Tail::None);
                 let boxed = mode == Mode::Own && l.boxed;
-                self.narrow.insert(n.clone(), Local { mode, null: false, boxed, ..l.clone() });
+                // What gets another value later keeps its own name for that.
+                let rust = match crate::specialize::assigns(rest, &n) {
+                    true => self.other_name(l.ty),
+                    false => l.rust.clone(),
+                };
+                let there = Local { rust: rust.clone(), mode, null: false, boxed, ..l };
+                self.narrow.insert(n.clone(), there);
                 let word = if mode == Mode::Own { self.mut_word(&key) } else { "" };
-                return (let_some(&format!("{word}{}", l.rust), &subject, &other), 0);
+                return (let_some(&format!("{word}{rust}"), &subject, &other), 0);
             }
         }
         if e.is_empty()
@@ -1932,6 +1943,10 @@ impl Gen<'_> {
                 return (format!("if {} {{\n{b}}} else {{\n{a}}}", headed(&test)), 0);
             }
             self.leave(test.1);
+        }
+        if t.is_empty() && !e.is_empty() && matches!(tail, Tail::None | Tail::Next) {
+            let test = self.negated(c).0;
+            return (format!("if {} {{\n{}}}", headed(&test), self.block(e, tail)), 0);
         }
         let outer = std::mem::take(&mut self.pre);
         let test = self.condition(c, Then::Body(t));
@@ -2032,12 +2047,21 @@ impl Gen<'_> {
         } else if after {
             let cond = cond.expect("an endless loop has none");
             // The condition can use what the body declares only by Rust's rules, not by the program's.
-            let steps = continues(body, true);
-            let marker =
-                if steps { vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }] } else { Vec::new() };
-            let (name, code) = self.looped(label, &[cond], body, &marker);
-            let test = self.negated(cond).0;
-            format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
+            if continues(body, true) {
+                let marker = vec![Stmt { line: 0, kind: StmtKind::Block(Vec::new()) }];
+                let (name, code) = self.looped(label, &[cond], body, &marker);
+                let test = self.negated(cond).0;
+                format!("{name}loop {{\n{code}if {test} {{ break; }}\n}}")
+            } else {
+                // What the body has found out holds for the condition as well.
+                let line = cond.line;
+                let leave = Stmt { line, kind: StmtKind::Break(None) };
+                let test = StmtKind::If { c: cond.clone(), t: Vec::new(), e: vec![leave] };
+                let mut whole = body.to_vec();
+                whole.push(Stmt { line, kind: test });
+                let (name, code) = self.looped(label, &[], &whole, &[]);
+                format!("{name}loop {{\n{code}}}")
+            }
         } else {
             let cond = cond.expect("an endless loop has none");
             if let Some(code) = self.drain(label, cond, update, body) {
@@ -2381,7 +2405,8 @@ impl Gen<'_> {
                 _ => String::new(),
             },
         };
-        if !one.is_empty() && !one.contains('_') {
+        // `char` is what it is, not which one.
+        if !one.is_empty() && !one.contains('_') && one != "char" {
             return one;
         }
         match self.f.shape(ty) {
@@ -2831,7 +2856,12 @@ impl Gen<'_> {
             let (shown, walked) = numbered(counter, 0, format!("{word}{rust}"), v.code, Mode::Own);
             return format!("{tag}for {shown} in {mark}{} {{\n{code}}}", headed(&walked));
         }
-        let mut items = self.items(over, write);
+        let named = if element.is_none() && counter.is_none() {
+            self.named_items(over, name, body, write)
+        } else {
+            None
+        };
+        let mut items = named.unwrap_or_else(|| self.items(over, write));
         // The loop has a copy of its own of what its body changes.
         if apart && items.mode != Mode::Own && !items.temp {
             let elem = items.elem;
@@ -2984,6 +3014,43 @@ impl Gen<'_> {
         };
         let (before, walked) = out_of_head(walked.strip_suffix(".into_iter()").unwrap_or(&walked));
         format!("{before}{tag}for {kind}{shown} in {mark}{inner_mark}{} {{\n{again}{code}}}", headed(&walked))
+    }
+
+    /// `[&a, &b]`, for a loop over objects that have places of their own and stay there.
+    fn named_items(&mut self, over: &Expr, name: &str, body: &[Stmt], write: bool) -> Option<Items> {
+        let list = super::expr::is_literal(over).then(|| super::expr::listed(over))?;
+        let elem = self.f.arg(self.f.of(over), 0);
+        let object = matches!(self.f.shape(elem), Shape::Class(c)
+            if !self.is_exception(c) && !self.is_shared(c) && !self.pooled(c));
+        if !object
+            || self.is_copy(elem)
+            || self.f.null(elem)
+            || self.assigned(name)
+            || self.d.has(&Repair::Own(self.method.clone(), name.to_string()))
+        {
+            return None;
+        }
+        let mut places = HashSet::new();
+        for i in list {
+            let mut at = i;
+            while let ExprKind::Field { obj, .. } = &at.kind {
+                at = obj;
+            }
+            let ExprKind::Local(of) = &at.kind else { return None };
+            // What the loop changes is not in the way of itself.
+            let alone = !write || std::ptr::eq(at, i) && places.insert(of) && !uses(body, of);
+            if !alone || self.narrow.contains_key(of) {
+                return None;
+            }
+        }
+        let mut codes = Vec::new();
+        for i in list {
+            let v = self.val(i, write);
+            codes.push(if write { self.adapt_mut(v, false) } else { self.adapt_ref(&v, false) });
+        }
+        let mode = if write { Mode::Mut } else { Mode::Ref };
+        let code = format!("[{}]", codes.join(", "));
+        Some(Items { mode, temp: true, ..Items::own(code, elem) })
     }
 
     /// A copy of a value of the type is made: what changes has to be shared instead.
@@ -3264,6 +3331,20 @@ impl Gen<'_> {
             .is_some_and(|c| self.family(c).form == Form::Enum && !self.pooled(c) && !self.is_shared(c))
             && arms.iter().flat_map(|a| &a.pats).any(|p| self.is_pattern_changed(p));
         let v = self.val(subject, write);
+        let there: Vec<Arm>;
+        let (arms, has_null) = if has_null && !v.null {
+            // What is there needs no arm for nothing.
+            let mut left = arms.to_vec();
+            left.retain_mut(|a| {
+                let before = a.pats.len();
+                a.pats.retain(|p| !matches!(p, Pat::Null));
+                before == 0 || !a.pats.is_empty()
+            });
+            there = left;
+            (&there[..], false)
+        } else {
+            (arms, has_null)
+        };
         let v = if has_null { v } else { self.solid(v, write) };
         // Patterns on classes read the object where it is: give it a name if it has none.
         let mut subject_local = match &subject.kind {
@@ -3348,6 +3429,8 @@ impl Gen<'_> {
         };
         let mut code = String::new();
         let mut open = true;
+        // The code of the arms, if there is one for all values.
+        let mut only = None;
         // Nothing is matched by an arm that came before.
         let mut missing = false;
         // The default takes what no other arm does, wherever it is written.
@@ -3355,7 +3438,9 @@ impl Gen<'_> {
         let (last, first): (Vec<&Arm>, Vec<&Arm>) = arms.iter().partition(|a| is_default(a));
         for a in first.into_iter().chain(last) {
             let default = is_default(a);
-            if default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none() {
+            if !open
+                || default && !everything.is_empty() && covered.is_superset(&everything) && a.guard.is_none()
+            {
                 continue;
             }
             let locals = self.locals.clone();
@@ -3419,10 +3504,14 @@ impl Gen<'_> {
                 body.trim_end().to_string()
             };
             let one = !body.contains('\n') && !body.contains(';') && !body.is_empty() || early;
+            if !open && code.is_empty() {
+                let whole = one || !value || syn::parse_str::<syn::Expr>(&body).is_ok();
+                only = Some(if whole { body.clone() } else { format!("{{\n{body}\n}}") });
+            }
             if one {
-                code.push_str(&format!("{}{guard} => {body},\n", pats.join(" | ")));
+                code.push_str(&format!("{}{guard} => {body},\n", super::matches::one_of(&pats)));
             } else {
-                code.push_str(&format!("{}{guard} => {{\n{body}\n}}\n", pats.join(" | ")));
+                code.push_str(&format!("{}{guard} => {{\n{body}\n}}\n", super::matches::one_of(&pats)));
             }
         }
         let all = !everything.is_empty() && covered.is_superset(&everything);
@@ -3441,7 +3530,9 @@ impl Gen<'_> {
                 code.push_str(&format!("_ => {{{}}}\n", end.trim_end()));
             }
         }
-        if pre.is_empty() {
+        if let Some(code) = only.filter(|_| pre.is_empty() && crate::simplify::pure(subject)) {
+            code
+        } else if pre.is_empty() {
             format!("match {text} {{\n{code}}}")
         } else if value {
             format!("{{\n{pre}match {text} {{\n{code}}}\n}}")
@@ -4323,9 +4414,17 @@ fn let_some(name: &str, value: &str, other: &str) -> String {
     format!("let Some({name}) = {value} else {{\n{other}}};")
 }
 
+/// `return null` for `return name`, where nothing has the name.
+fn without_missing(t: &[Stmt], name: &str) -> Option<Vec<Stmt>> {
+    let [Stmt { kind: StmtKind::Return(Some(e)), line }] = t else { return None };
+    let missing = matches!(&e.kind, ExprKind::Local(n) if n == name);
+    let kind = StmtKind::Return(Some(Expr { kind: ExprKind::Null, ..e.clone() }));
+    missing.then(|| vec![Stmt { kind, line: *line }])
+}
+
 /// What stands before the braces of a loop or a test: `for x in (Row { y }).cells() {`, where an
 /// object that is made in it would take the braces for its own.
-fn headed(code: &str) -> String {
+pub fn headed(code: &str) -> String {
     let made = code.contains(" { ") && syn::parse_str::<syn::Expr>(&format!("if {code} {{}}")).is_err();
     if !made {
         return code.to_string();

@@ -6,11 +6,104 @@ use crate::tidy::not;
 
 pub fn early(body: &mut Vec<Stmt>) {
     compared(body);
+    together(body);
+    given_back(body);
     for s in body {
         own_bodies(s, &mut early);
         inner_bodies(s, &mut early);
         ends(s);
     }
+}
+
+/// How much several tests have in them at most that are written as one.
+const SMALL: usize = 24;
+
+/// `if (over) return 0; if (n < 1) return 0;` asks one question: `if (over || n < 1) return 0;`. What is
+/// not there gets a test of its own, as what comes after it has the value.
+fn together(body: &mut Vec<Stmt>) {
+    let size = |c: &Expr| {
+        let (mut size, mut plain) = (0, true);
+        let mut see = |e: &Expr| {
+            size += 1;
+            plain &= !matches!(
+                e.kind,
+                ExprKind::Null
+                    | ExprKind::Is { .. }
+                    | ExprKind::Assign { .. }
+                    | ExprKind::Update { .. }
+                    | ExprKind::Lambda { .. }
+            );
+        };
+        walk_expr(c, &mut see, &mut |_| {});
+        if plain { size } else { SMALL }
+    };
+    let mut at = 0;
+    while at + 1 < body.len() {
+        let (before, after) = body.split_at_mut(at + 1);
+        if let (StmtKind::If { c, t, e }, StmtKind::If { c: next, t: same, e: other }) =
+            (&mut before[at].kind, &mut after[0].kind)
+            && e.is_empty()
+            && other.is_empty()
+            && leaves_alike(t, same)
+            && size(c) + size(next) < SMALL
+        {
+            let line = c.line;
+            let side = |e: &mut Expr| {
+                let none = Expr { id: 0, line, ty: Type::Bool, kind: ExprKind::Bool(false) };
+                Box::new(std::mem::replace(e, none))
+            };
+            let (l, r) = (side(c), side(next));
+            *c = Expr { id: 0, line, ty: Type::Bool, kind: ExprKind::Logic { and: false, l, r } };
+            body.remove(at + 1);
+        } else {
+            at += 1;
+        }
+    }
+}
+
+/// Whether both do nothing but leave, in the same way.
+fn leaves_alike(a: &[Stmt], b: &[Stmt]) -> bool {
+    let ([a], [b]) = (a, b) else { return false };
+    match (&a.kind, &b.kind) {
+        (StmtKind::Return(Some(a)), StmtKind::Return(Some(b))) => {
+            crate::dissolve::same_const(a, b) || crate::fill::same(a, b)
+        }
+        (StmtKind::Return(None), StmtKind::Return(None)) => true,
+        (StmtKind::Break(a), StmtKind::Break(b)) | (StmtKind::Continue(a), StmtKind::Continue(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `if (a == null || a.length < 2) return a;` as two tests: only one of them gives something back.
+fn given_back(body: &mut Vec<Stmt>) {
+    let mut at = 0;
+    while at < body.len() {
+        if let StmtKind::If { c, t, .. } = &mut body[at].kind
+            && let [Stmt { kind: StmtKind::Return(Some(Expr { kind: ExprKind::Local(name), .. })), .. }] =
+                &t[..]
+            && let Some(missing) = without_first(c, name)
+        {
+            let kind = StmtKind::If { c: missing, t: t.clone(), e: Vec::new() };
+            let first = Stmt { kind, line: body[at].line };
+            body.insert(at, first);
+            at += 1;
+        }
+        at += 1;
+    }
+}
+
+/// Takes `name == null` out of an `||` that begins with it.
+fn without_first(c: &mut Expr, name: &str) -> Option<Expr> {
+    let ExprKind::Logic { and: false, l, r } = &mut c.kind else { return None };
+    let tests = matches!(&l.kind, ExprKind::Binary { op: BinOp::Eq, l, r }
+        if matches!(&l.kind, ExprKind::Local(n) if n == name) && matches!(r.kind, ExprKind::Null));
+    if !tests {
+        return without_first(l, name);
+    }
+    let nothing = || Expr { id: 0, ty: Type::Bool, line: 0, kind: ExprKind::Bool(false) };
+    let (first, rest) = (std::mem::replace(&mut **l, nothing()), std::mem::replace(&mut **r, nothing()));
+    *c = rest;
+    Some(first)
 }
 
 /// A loop that begins with tests of whether it goes on. One that counts can be a range, and has them

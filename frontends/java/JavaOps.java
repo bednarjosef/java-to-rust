@@ -172,7 +172,7 @@ final class JavaOps {
             isWhitespace/1=char.is_space isUpperCase/1=char.is_upper isLowerCase/1=char.is_lower
             toUpperCase/1=char.upper toLowerCase/1=char.lower getNumericValue/1=char.number toString/1=text
             valueOf/1=same_value compare/2=compare charValue/0=same_value isAlphabetic/1=char.is_letter hashCode/1=hash
-            codePointAt/2=str.char_at toChars/1=char.alone isSpaceChar/1=char.is_space
+            codePointAt/2=str.char_at toChars/1=char.alone isSpaceChar/1=char.is_blank
             isJavaIdentifierStart/1=char.starts_name isUnicodeIdentifierStart/1=char.starts_name
             isJavaIdentifierPart/1=char.is_in_name isIdentifierIgnorable/1=char.is_unseen isBmpCodePoint/1=char.is_basic digit/2=char.digit forDigit/2=char.from_digit""");
         ops("java.lang.Integer java.lang.Long java.lang.Short java.lang.Byte java.lang.Double java.lang.Float java.lang.Boolean", """
@@ -181,7 +181,8 @@ final class JavaOps {
             booleanValue/0=same_value byteValue/0=num.to_i8 shortValue/0=num.to_i16 sum/2=num.add max/2=math.max min/2=math.min
             signum/1=int.signum bitCount/1=int.bit_count toHexString/1=int.hex toBinaryString/1=int.binary
             numberOfTrailingZeros/1=int.trailing_zeros numberOfLeadingZeros/1=int.leading_zeros
-            isNaN/1=float.is_nan isNaN/0=float.is_nan isInfinite/1=float.is_infinite rotateLeft/2=int.rotate_left
+            isNaN/1=float.is_nan isNaN/0=float.is_nan isInfinite/1=float.is_infinite isInfinite/0=float.is_infinite
+            rotateLeft/2=int.rotate_left
             rotateRight/2=int.rotate_right highestOneBit/1=int.highest_one doubleToLongBits/1=float.bits
             doubleToRawLongBits/1=float.bits floatToIntBits/1=float.bits floatToRawIntBits/1=float.bits
             longBitsToDouble/1=float.from_bits intBitsToFloat/1=float.from_bits logicalXor/2=bool.xor logicalAnd/2=bool.and logicalOr/2=bool.or
@@ -209,7 +210,8 @@ final class JavaOps {
             addExact/2=math.add_exact multiplyExact/2=math.mul_exact subtractExact/2=math.sub_exact
             negateExact/1=math.neg_exact incrementExact/1=math.add_exact+1 decrementExact/1=math.sub_exact+1
             toIntExact/1=math.narrow_exact sinh/1=math.sinh cosh/1=math.cosh tanh/1=math.tanh log1p/1=math.ln_1p
-            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
+            expm1/1=math.exp_m1 nextUp/1=math.next_up nextDown/1=math.next_down fma/3=math.mul_add multiplyHigh/2=math.mul_high
+            unsignedMultiplyHigh/2=math.mul_high_unsigned copySign/2=math.copysign ceilDiv/2=math.ceil_div absExact/1=math.abs_exact""");
         String collection = """
             size/0=len isEmpty/0=is_empty clear/0=clear contains/1=has addAll/1=add_all addAll/2=list.insert_all removeIf/1=remove_if
             forEach/1=for_each stream/0=stream parallelStream/0=stream iterator/0=iter removeAll/1=remove_all retainAll/1=retain_all
@@ -307,7 +309,8 @@ final class JavaOps {
             append/1=sb.push appendCodePoint/1=sb.push append/3=sb.push_range length/0=str.len toString/0=sb.text insert/2=sb.insert
             reverse/0=sb.reverse setLength/1=sb.set_len charAt/1=str.char_at setCharAt/2=sb.set_char
             deleteCharAt/1=sb.delete_at delete/2=sb.delete indexOf/1=str.index_of isEmpty/0=str.is_empty
-            replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from""");
+            replace/3=sb.replace lastIndexOf/1=str.last_index_of substring/2=str.sub substring/1=str.sub_from
+            ensureCapacity/1=list.reserve trimToSize/0=list.trim""");
         ops("java.lang.Appendable", "append/1=sb.push append/3=sb.push_range");
         ops("java.lang.System", """
             nanoTime/0=time.nanos currentTimeMillis/0=time.millis exit/1=sys.exit arraycopy/5=array.copy

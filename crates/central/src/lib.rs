@@ -17,6 +17,7 @@ mod afresh;
 mod again;
 mod ahead;
 mod aliases;
+mod alone;
 mod always;
 mod among;
 mod any_kind;
@@ -90,18 +91,22 @@ mod parts;
 mod passed;
 mod patterns;
 mod phantom;
+mod pieces;
 mod plan;
 mod pointers;
 mod polish;
 mod positions;
 mod printing;
 mod ranges;
+mod said;
 mod same;
+mod selfsame;
 mod sentinels;
 mod settings;
 mod settled;
 mod shadowed;
 mod shifted;
+mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
@@ -661,6 +666,7 @@ fn accepted(
 fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusal> {
     for (name, run) in [
         ("statics", constants::improve as fn(&mut _)),
+        ("alone", alone::improve),
         ("drained", drained::improve),
         ("ahead", ahead::improve),
         ("made", made::improve),
@@ -675,6 +681,10 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty()
         && let Some(with) = left::tried("collections", || collections::improve(&closed, &facts)).flatten()
     {
+        facts = infer::infer(&with);
+        closed = with;
+    }
+    if let Some(with) = shortcuts::improve(&closed, &facts) {
         facts = infer::infer(&with);
         closed = with;
     }
@@ -727,6 +737,7 @@ fn improved(mut closed: specialize::Closed) -> Result<specialize::Closed, Refusa
     if !facts.errors.is_empty() {
         return Err(Refusal::program(facts.errors));
     }
+    passed_step("  passed, layout, asked, parts");
     let with = left::tried("missing", || missing::improve(&closed, || positions::find(&closed, &facts)));
     let mut out = with.flatten().unwrap_or(closed);
     passed_step("  missing");

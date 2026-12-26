@@ -31,6 +31,7 @@ pub fn again(params: &[Param], body: &mut Vec<Stmt>) {
 fn reading(body: &mut Vec<Stmt>, shared: &HashSet<String>) {
     let mut at = 0;
     while at < body.len() {
+        steps_apart(&mut body[at]);
         if let Some((declared, name)) = round(body, at)
             && !shared.contains(&name)
         {
@@ -57,6 +58,42 @@ fn reading(body: &mut Vec<Stmt>, shared: &HashSet<String>) {
         inner_bodies(&mut body[at], &mut |b| reading(b, shared));
         at += 1;
     }
+}
+
+/// `while (e != null && (e = e.next) != null) { .. }` takes its step in the body, after the test that
+/// comes before it, and `do { .. } while ((e = e.next) != null);` at the end of it.
+fn steps_apart(s: &mut Stmt) {
+    let line = s.line;
+    let StmtKind::Loop { cond: Some(cond), body, after, .. } = &mut s.kind else { return };
+    if *after {
+        let mut goes_on = false;
+        walk(body, &mut |_| {}, &mut |s| goes_on |= matches!(s.kind, StmtKind::Continue(_)));
+        if !goes_on && let Some(step) = stepped(cond) {
+            body.push(Stmt { line, kind: StmtKind::Expr(step) });
+        }
+        return;
+    }
+    let ExprKind::Logic { and: true, l, r } = &mut cond.kind else { return };
+    let Some(ExprKind::Assign { target, .. }) = first(r).map(|e| &e.kind) else { return };
+    let mut tested = false;
+    walk_expr(l, &mut |e| tested |= named(e) == named(target), &mut |_| {});
+    if tested && let Some(step) = stepped(r) {
+        let end = Stmt { line, kind: StmtKind::Break(None) };
+        let test = StmtKind::If { c: not(r), t: vec![end], e: Vec::new() };
+        body.splice(..0, [Stmt { line, kind: StmtKind::Expr(step) }, Stmt { line, kind: test }]);
+        *cond = (**l).clone();
+    }
+}
+
+/// Takes the step out that working out the test begins with: the variable has the value there.
+fn stepped(test: &mut Expr) -> Option<Expr> {
+    let step = first(test)?;
+    let ExprKind::Assign { target, value } = &step.kind else { return None };
+    if value.ty != target.ty {
+        return None;
+    }
+    let after = (**target).clone();
+    Some(std::mem::replace(step, after))
 }
 
 fn local(name: &str, ty: &Type, line: u32) -> Expr {

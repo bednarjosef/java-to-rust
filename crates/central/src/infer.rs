@@ -1045,7 +1045,7 @@ impl Infer<'_> {
                 }
                 ends && otherwise && !e.is_empty()
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop { cond, update, body, after, .. } => {
                 let names: Vec<String> = self.known.iter().cloned().collect();
                 for n in names {
                     let one = Stmt { line: 0, kind: s.kind.clone() };
@@ -1056,7 +1056,9 @@ impl Infer<'_> {
                 let mut inside = Vec::new();
                 if let Some(c) = cond {
                     self.expr(c);
-                    inside = narrows(c, true);
+                    if !after {
+                        inside = narrows(c, true);
+                    }
                 }
                 self.scope(body, &inside);
                 // The steps run where the test held and the body has not changed what it showed.
@@ -1497,6 +1499,20 @@ impl Infer<'_> {
                 }
                 if name.starts_with("input.next") {
                     self.mark(out.wide);
+                }
+                // The failure says what it could not read.
+                if name.ends_with(".parse")
+                    && let Some(from) = tys.first().filter(|t| *self.f.shape(**t) == Shape::Str).copied()
+                {
+                    let number = "java.lang.NumberFormatException";
+                    let told: Vec<Q> = self
+                        .f
+                        .messages
+                        .iter()
+                        .filter(|(k, _)| self.p.extends(number, k))
+                        .map(|m| m.1.wide)
+                        .collect();
+                    told.into_iter().for_each(|to| self.edge(from.wide, to));
                 }
                 out
             }

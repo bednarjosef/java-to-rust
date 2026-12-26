@@ -42,11 +42,34 @@ impl Gen<'_> {
         places.into_iter().cloned().collect()
     }
 
+    /// The array that `s` copies into another one, if it gets another value before anything looks at
+    /// it again: `System.arraycopy(rows, 0, more, 0, size); rows = more;`.
+    pub fn copied_and_left(&self, s: &Stmt, rest: &[Stmt]) -> Option<Expr> {
+        let StmtKind::Expr(Expr { kind: ExprKind::Op(name, args), .. }) = &s.kind else { return None };
+        (name == "array.copy" && steady_path(&args[0]) && self.filled_after(&args[0], None, rest))
+            .then(|| args[0].clone())
+    }
+
+    /// Two places have the same elements from here on, which is one thing where they can change.
+    pub fn held_twice(&mut self, from: &Expr, elem: Ty) {
+        if self.is_value(elem) || self.emptied.iter().chain(&self.given_up).any(|p| same_spot(p, from)) {
+            return;
+        }
+        if let Some(r) = self.sharing(elem) {
+            self.d.repair(r);
+        }
+    }
+
     fn filled_later(&self, place: &Expr, value: &Expr, name: Option<&String>, rest: &[Stmt]) -> bool {
         let seen = self.sees(value, place);
-        if seen.reads != 1 || seen.other || self.can_stop(value) {
-            return false;
-        }
+        seen.reads == 1
+            && !seen.other
+            && !self.can_stop(value)
+            && self.filled_after(place, name.map(|n| (n, value)), rest)
+    }
+
+    /// `named`: what the statement before them gives a value, and that value.
+    fn filled_after(&self, place: &Expr, named: Option<(&String, &Expr)>, rest: &[Stmt]) -> bool {
         for (i, s) in rest.iter().enumerate() {
             if let StmtKind::Expr(Expr { kind: ExprKind::Assign { target, value }, .. }) = &s.kind
                 && same_spot(target, place)
@@ -66,7 +89,7 @@ impl Gen<'_> {
             }
             // `if (x == null) return ..;` right after `x = place`: the place had nothing either.
             if i == 0
-                && let (Some(n), StmtKind::If { c, t, e }) = (name, &s.kind)
+                && let (Some((n, value)), StmtKind::If { c, t, e }) = (named, &s.kind)
                 && e.is_empty()
                 && body::is_null_test(c, n)
                 && body::diverges(t)
@@ -341,7 +364,7 @@ impl Gen<'_> {
             Some(l) if l.mode == Mode::Own && self.parting.contains(&e.id) => self.local_val(&l),
             _ => self.moved_out(obj)?,
         };
-        if from.boxed && self.pointer(class) == "Rc" {
+        if from.boxed && self.pointer(class) == "Rc" || self.is_counted(from.ty) {
             return None;
         }
         let from = self.solid(from, false);

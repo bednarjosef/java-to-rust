@@ -5,12 +5,14 @@
 
 use crate::afresh::Links;
 use crate::generate::Wanted;
+use crate::generate::closing;
 use crate::generate::ids::{self, Pool};
 use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
-    alike, arms, cases, certain, direct, first, flat, guards, hashes, holders, iterated, lookups, maker,
-    methods, named, outright, parted, root, shorter, stacks, steady, syntax, tails, unfolded, usual, whole,
+    alike, arms, cases, certain, changed, direct, fields, first, flat, function_names, guards, hashes,
+    holders, iterated, looked, lookups, maker, maybe, methods, named, outright, parted, root, shorter,
+    stacks, steady, syntax, tails, twins, unfolded, usual, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -42,6 +44,8 @@ const WORKERS: usize = 4;
 const TRIES: usize = 16;
 /// The same for a large program.
 const FEW: usize = 1;
+/// How many rounds it takes at the most to write a large program again.
+const AGAIN: usize = 12;
 
 /// Writes the program, and its support library, another way.
 type Step<'a> = &'a dyn Fn(&str, Option<String>) -> Option<(String, Option<String>)>;
@@ -262,6 +266,7 @@ pub fn settle(
     let whole: Step = &|main, support| Some((whole::whole(main)?, support));
     let steady: Step = &|main, support| Some((steady::steady(main, &HashSet::new())?, support));
     let elements: Step = &|main, support| Some((steady::elements(main, &HashSet::new())?, support));
+    let lent: Step = &|main, support| Some((steady::lent(main, &HashSet::new())?, support));
     let cases: Step = &|main, support| Some((cases::cases(main, &HashSet::new())?, support));
     let direct: Step = &|main, support| Some((direct::direct(main)?, support));
     let flat: Step = &|main, support| Some((flat::flat(main)?, support));
@@ -269,6 +274,13 @@ pub fn settle(
     let tails: Step = &|main, support| Some((tails::tails(main)?, support));
     let guards: Step = &|main, support| Some((guards::guarded(main, &HashSet::new())?, support));
     let lookups: Step = &|main, support| Some((lookups::lookups(main)?, support));
+    let changed: Step = &|main, support| Some((changed::changed(main)?, support));
+    let names: Step = &|main, support| Some((function_names::function_names(main)?, support));
+    let looked: Step = &|main, support| Some((looked::looked(main)?, support));
+    let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
+    let fields: Step = &|main, support| Some((fields::named(main)?, support));
+    let kept: Step = &|main, support| Some((fields::kept(main)?, support));
+    let defaults: Step = &|main, support| Some((fields::defaults(main)?, support));
     let steps = [
         certain,
         made,
@@ -278,12 +290,21 @@ pub fn settle(
         steady,
         guards,
         elements,
+        lent,
         cases,
+        changed,
         flat,
         direct,
         shorter,
         tails,
         lookups,
+        looked,
+        maybe,
+        names,
+        fields,
+        maybe,
+        kept,
+        defaults,
     ];
     let (main, support) = oracle.stepped(main, support, &steps)?;
     let main = named::plain(&main).unwrap_or(main);
@@ -606,11 +627,30 @@ impl Oracle<'_> {
         Err(Refusal::mistake("the decisions about the program do not settle"))
     }
 
+    /// The program written again by someone who knows from the start what is shared: what the places
+    /// around it needed before that was known may be needless.
+    fn known_better(&self, best: &Draft) -> Option<(Draft, Checked)> {
+        let stays = |r: &&Repair| {
+            cost(r) >= POOL || matches!(r, Repair::Wrap(_) | Repair::Parts(_) | Repair::Level(..))
+        };
+        let kept: HashSet<Repair> = best.repairs.iter().filter(stays).cloned().collect();
+        self.last.take();
+        let again = self.repaired(kept, &HashSet::new(), AGAIN, &mut |_| Answer::No);
+        let Ok(Repaired::Fine(draft, checked)) = again else { return None };
+        self.say(|| format!("known from the start, it costs {} for {}", draft.cost(), best.cost()));
+        (draft.cost() < best.cost()).then_some((draft, checked))
+    }
+
     /// Takes back the repairs that the program does without: those that a later one made needless,
     /// and those that never were the remedy.
     fn reconsidered(&self, mut best: Draft, mut accepted: Checked) -> Result<(Draft, Checked), Refusal> {
         let mut tries = 0;
         let most = if self.large { FEW } else { TRIES };
+        if self.large
+            && let Some(better) = self.known_better(&best)
+        {
+            return Ok(better);
+        }
         // What wraps around has to stay: only a build can tell.
         let mut open: Vec<Repair> =
             best.repairs.iter().filter(|r| !matches!(r, Repair::Wrap(_))).cloned().collect();
@@ -974,7 +1014,8 @@ impl Oracle<'_> {
         let main = without_marks(&main);
         let alike: Step = &|main, support| Some((alike::merged(main)?, support));
         let quick: Step = &|main, support| hashes::quick(main, support.as_deref());
-        let (main, support) = self.stepped(main, support, &[alike, quick])?;
+        let twins: Step = &|main, support| Some((twins::merged(main)?, support));
+        let (main, support) = self.stepped(main, support, &[alike, twins, quick])?;
         passed_step("one function for those that are alike");
         let main = self.methods(main, &support, &pools, root)?;
         passed_step("methods");
@@ -1252,31 +1293,31 @@ impl Checker {
             let directory = self.directory.join(i.to_string());
             let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
             std::fs::create_dir_all(&directory).map_err(fail)?;
-            let file = directory.join("main.rs");
-            std::fs::write(&file, &draft.written.main).map_err(fail)?;
+            let laid = crate::pieces::write(&directory, &draft.written.main).map_err(fail)?;
             std::fs::write(directory.join("support.rs"), draft.support.as_deref().unwrap_or_default())
                 .map_err(fail)?;
             let mut run = Command::new("rustc");
             if let [one] = drafts {
                 with_threads(&mut run, one.written.main.len());
             }
+            remembers(&mut run, draft.written.main.len(), &directory);
             let run = run
                 .args(crate::kinds::externs(&draft.written.main)?)
                 .args(["--edition", "2024", "--error-format=json"])
                 .arg(if built { "--emit=mir" } else { "--emit=metadata" })
                 .args(["-C", "overflow-checks=off", "--out-dir"])
                 .arg(&directory)
-                .arg(&file)
+                .arg(directory.join("main.rs"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            runs.push(Ok((run, kept)));
+            runs.push(Ok((run, laid, kept)));
         }
         let mut out = Vec::new();
         for run in runs {
-            let (run, kept) = match run {
+            let (run, laid, kept) = match run {
                 Ok(run) => run,
                 Err(report) => {
                     out.push(read(&report));
@@ -1284,7 +1325,8 @@ impl Checker {
                 }
             };
             let run = run.wait_with_output().map_err(|e| format!("rustc, which checks the program: {e}"))?;
-            let mut checked = read(&String::from_utf8_lossy(&run.stderr));
+            let report = laid.back(&String::from_utf8_lossy(&run.stderr));
+            let mut checked = read(&report);
             // A full disk or memory says nothing about the text.
             if let Some(e) = checked
                 .errors
@@ -1305,7 +1347,7 @@ impl Checker {
             }
             if let Some(kept) = kept {
                 let part = kept.with_extension(std::process::id().to_string());
-                let _ = std::fs::write(&part, &run.stderr).and_then(|()| std::fs::rename(&part, &kept));
+                let _ = std::fs::write(&part, &report).and_then(|()| std::fs::rename(&part, &kept));
             }
             out.push(checked);
         }
@@ -1321,6 +1363,14 @@ const WIDE: usize = 500_000;
 /// Whether rustc has threads for its check: for one large program at a time.
 fn wide(drafts: &[&Draft]) -> bool {
     matches!(drafts, [one] if one.written.main.len() > WIDE)
+}
+
+/// Has rustc keep in the directory what it knows of a program of the size, if it is a large one: most
+/// functions of the next text are those of the last one.
+pub(crate) fn remembers(run: &mut Command, size: usize, directory: &std::path::Path) {
+    if size > crate::pieces::LARGE {
+        run.arg("-C").arg(format!("incremental={}", directory.join("known").display()));
+    }
 }
 
 /// Has rustc look at a program of the size with several threads, if it is a large one.
@@ -1531,6 +1581,12 @@ fn remedy(
         && let Some(r) = declared(text, e, marks, &new)
     {
         return Some(r.clone());
+    }
+    // `let big = 4 * 3_000_000_000;`, which nothing says the kind of.
+    if e.message.starts_with("literal out of range") {
+        let start = e.spans.first()?.0;
+        let before = marks.iter().rev().filter(|m| m.1 <= start && !text[m.1..start].contains(";\n"));
+        return before.filter_map(|m| new(m.2)).find(|r| matches!(r, Repair::Typed(..))).cloned();
     }
     if e.overflow {
         let all = Repair::Wrap(0);
@@ -1790,8 +1846,43 @@ fn longer(p: &Closed) -> Vec<(String, String)> {
 }
 
 fn format(text: &str) -> String {
-    crate::tightened(&formatted(text))
+    let mut text = formatted(text);
+    // What stood in a line that is too long can have others in it that are.
+    for _ in 0..3 {
+        let Some(open) = opened(&text) else { break };
+        text = formatted(&open);
+    }
+    crate::tightened(&text)
 }
+
+/// The text with each test for a pattern and more, `matches!(x, P if y)`, on several lines where it is
+/// in a line that is too long: rustfmt leaves these as they are, and all of the function with them.
+fn opened(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, line) in crate::pieces::lines(text) {
+        let Some(from) = line.find("matches!(").filter(|_| line.chars().count() > WIDTH) else { continue };
+        let from = at + from + "matches!".len();
+        let Some(end) = closing(&text[from..]).map(|n| from + n) else { continue };
+        let said = &text[from + 1..end];
+        if from < done || said.contains('\n') {
+            continue;
+        }
+        let Some(comma) = said.find(", ") else { continue };
+        let (of, pattern) = (&said[..comma], &said[comma + 2..]);
+        let Some((kind, test)) = pattern.split_once(" if ") else { continue };
+        let between = if kind.len() + test.len() > SHORT { "\n        if " } else { " if " };
+        out.push_str(&text[done..from]);
+        out.push_str(&format!("(\n    {of},\n    {kind}{between}{test}\n)"));
+        done = end + 1;
+    }
+    out.push_str(&text[done..]);
+    (done > 0).then_some(out)
+}
+
+/// How long a line can be, and how long a pattern and its test can be in one.
+const WIDTH: usize = 100;
+const SHORT: usize = 70;
 
 fn formatted(text: &str) -> String {
     use std::io::Write;
@@ -1808,5 +1899,16 @@ fn formatted(text: &str) -> String {
             String::from_utf8(out.stdout).unwrap_or_else(|_| text.to_string())
         }
         _ => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_test_for_a_pattern_and_more_is_written_on_several_lines() {
+        let text = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live].iter().filter(|&&entity| matches!(&self.entities[entity].kind, Kind::Tower(tower) if tower.placed_side == self.enemy)).count()\n    }\n}\n";
+        let good = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live]\n            .iter()\n            .filter(|&&entity| {\n                matches!(\n                    &self.entities[entity].kind,\n                    Kind::Tower(tower) if tower.placed_side == self.enemy\n                )\n            })\n            .count()\n    }\n}\n";
+        assert_eq!(super::format(text), good);
+        assert_eq!(super::format(good), good);
     }
 }

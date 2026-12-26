@@ -48,18 +48,17 @@ fn block(body: &str) -> Option<String> {
     let first_part = begun(rest[..first].split_once("= ")?.1)?;
     let rest = &rest[first + 2..];
     let mut out = body[..start].to_string() + &first_part;
-    let mut at = 0;
+    let (mut at, mut seen) = (0, 0);
     let ends = [
         format!("f.write_str(&{name})"),
         format!("f.write_str(&mut {name})"),
         format!("write!(f, \"{{{name}}}\")"),
     ];
     let mut written = false;
-    while let Some(i) = rest[at..].find(name).map(|i| i + at) {
+    while let Some(i) = rest[seen..].find(name).map(|i| i + seen) {
         let letter = |c: char| c.is_alphanumeric() || c == '_';
         if rest[..i].ends_with(letter) || rest[i + name.len()..].starts_with(letter) {
-            out.push_str(&rest[at..i + name.len()]);
-            at = i + name.len();
+            seen = i + name.len();
             continue;
         }
         let (before, after) = (&rest[at..i], &rest[i + name.len()..]);
@@ -74,6 +73,7 @@ fn block(body: &str) -> Option<String> {
             }
             out.push_str(&format!("{before}{to}{given})?"));
             at = end;
+            seen = at;
             continue;
         }
         // `write!(text, ..).unwrap()`
@@ -87,16 +87,18 @@ fn block(body: &str) -> Option<String> {
             }
             out.push_str(&format!("{before}write!(f{given})?"));
             at = rest.len() - checked.len();
+            seen = at;
             continue;
         }
         let end = ends.iter().find(|e| {
-            let from = e.find(name).unwrap_or(0);
-            i >= from && rest[i - from..].starts_with(e.as_str())
+            let start = e.rfind(name).unwrap_or(0);
+            i >= start && rest[i - start..].starts_with(e.as_str())
         })?;
-        let from = i - end.find(name)?;
-        out.push_str(rest.get(at..from)?);
+        let start = i - end.rfind(name)?;
+        out.push_str(rest.get(at..start)?);
         out.push_str("Ok(())");
-        at = from + end.len();
+        at = start + end.len();
+        seen = at;
         written = true;
     }
     out.push_str(&rest[at..]);
@@ -196,6 +198,15 @@ mod tests {
         assert_eq!(of("\"a{(\".to_string()").as_deref(), Some("write!(f, \"a{{()\")"));
         assert_eq!(of("format!(\"{}(\", self.name)").as_deref(), Some("write!(f, \"{}()\", self.name)"));
         assert_eq!(of("self.head()"), None);
+    }
+
+    #[test]
+    fn a_text_whose_name_is_in_other_words() {
+        let body = "let mut s = String::new();\nfor x in &self.sums {\nwrite!(s, \"{x} \").unwrap();\n}\nf.write_str(&s)";
+        assert_eq!(
+            straight(body).as_deref(),
+            Some("for x in &self.sums {\nwrite!(f, \"{x} \")?;\n}\nOk(())")
+        );
     }
 
     #[test]

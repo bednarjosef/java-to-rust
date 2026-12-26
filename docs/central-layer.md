@@ -64,6 +64,8 @@ Those whose names do not say enough are explained at `Op` in `ir.rs`.
 A class of the library that is more than a few operations can be written in the language itself: Java's
 `StringTokenizer`, `Writer` and `ByteArrayInputStream` are classes of our own in
 [`frontends/java/library`](../frontends/java/library), which are ported with the program that names them.
+Single methods that few programs call are there as well: `IntegerMethods.java` has `Integer.decode` and
+its like as static methods, and a call of the library's becomes a call of ours.
 So is an iterator that is kept or handed on where the program has iterators of its own besides the
 library's: a library's iterator is a place in what it goes through, which only a loop can say.
 Where languages differ in meaning, the names do too, and the front end takes the one it means:

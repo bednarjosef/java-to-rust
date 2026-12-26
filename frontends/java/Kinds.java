@@ -226,8 +226,8 @@ final class Kinds {
             }
             return to;
         }
-        if (name.equals("clone") && call.meth instanceof JCFieldAccess f) {
-            flow(of(f.selected), to, null);
+        if (name.equals("clone")) {
+            flow(call.meth instanceof JCFieldAccess f ? of(f.selected) : self((ClassSymbol) m.owner), to, null);
         }
         if (m.isStatic() || m.getReturnType().tsym != m.owner) {
             give(call.type, to);
@@ -235,6 +235,8 @@ final class Kinds {
         } else if (call.meth instanceof JCFieldAccess f) {
             // What gives its own kind gives itself, for all that is known: `out.append(..)`.
             flow(of(f.selected), to, null);
+        } else {
+            flow(self((ClassSymbol) m.owner), to, null);
         }
         return to;
     }

@@ -9,15 +9,20 @@ mod body;
 pub mod cases;
 pub mod certain;
 mod chains;
+pub mod changed;
+mod compared;
 pub mod direct;
 pub mod edits;
 mod exceptions;
 mod expr;
+pub mod fields;
 pub mod first;
 pub mod flat;
+pub mod function_names;
 mod given;
 pub mod guards;
 pub mod hashes;
+mod hidden;
 pub mod holders;
 pub mod ids;
 mod items;
@@ -27,10 +32,12 @@ mod lasting;
 mod lent;
 mod library;
 mod literal;
+pub mod looked;
 pub mod lookups;
 mod made;
 pub mod maker;
 mod matches;
+pub mod maybe;
 pub mod methods;
 mod moves;
 pub mod named;
@@ -43,6 +50,7 @@ pub mod outright;
 pub mod parted;
 pub mod parts;
 mod present;
+
 mod queues;
 mod regexes;
 mod renewed;
@@ -62,6 +70,7 @@ pub mod tails;
 mod text;
 pub mod together;
 mod tries;
+pub mod twins;
 pub mod typed;
 mod types;
 mod unchanged;
@@ -313,6 +322,10 @@ pub struct Gen<'a> {
     /// The names that the messages of caught failures have where they were taken out of them, and
     /// whether the message can be missing.
     pub messages: HashMap<String, (String, bool)>,
+    /// The kinds of failures that the variable of a `catch` can hold.
+    pub caught: HashMap<String, Vec<String>>,
+    /// Those of these variables that the program has one use for, and once at the most.
+    pub asked_once: HashSet<String>,
     /// The program shows the text of a failure, which begins with its class.
     pub errors_shown: bool,
     /// The expressions being written, and which failures of each have a form that was chosen for
@@ -364,6 +377,8 @@ pub struct Gen<'a> {
     this_changed: bool,
     /// The functions that are called like something in the support library.
     like_helpers: BTreeSet<String>,
+    /// Whether the program compares exceptions.
+    kinds_compared: bool,
     names_used: HashSet<String>,
     /// The parameters that lend what the method made itself, each with the local that keeps it, and
     /// whether that one gets several values.
@@ -378,6 +393,8 @@ pub struct Gen<'a> {
     names_functions: bool,
     /// The next function that is written is what a local begins with: nothing else says its type.
     alone: bool,
+    /// The function that is written next goes straight to a call, which says what it takes.
+    given_away: bool,
     /// The program can print many lines: they are written many at a time.
     buffered: bool,
     /// The locals that the parts of a text after the one at hand give other values.
@@ -412,6 +429,10 @@ pub struct Gen<'a> {
     /// Places that are given their next value before anything looks at them again: what the
     /// statement at hand reads of them, it can move out.
     emptied: Vec<Expr>,
+    /// The new arrays that something is asked of at once: no place says their type.
+    untold: HashSet<u32>,
+    /// The array that the copy at hand is of, if it is given up right after that.
+    given_up: Option<Expr>,
     /// What is read once of an object that a name took out of its place: it moves out of it.
     parting: HashSet<ExprId>,
     /// The lists that explicit iterators walk.
@@ -513,6 +534,10 @@ pub fn camel(name: &str) -> String {
     for word in name.split(|c: char| !c.is_alphanumeric()) {
         let mut chars = word.chars();
         if let Some(c) = chars.next() {
+            // `JDK1_2` is no `JDK12`.
+            if c.is_ascii_digit() && out.ends_with(|c: char| c.is_ascii_digit()) {
+                out.push('_');
+            }
             out.extend(c.to_uppercase());
             if shouted {
                 out.extend(chars.flat_map(char::to_lowercase));
@@ -521,7 +546,12 @@ pub fn camel(name: &str) -> String {
             }
         }
     }
-    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) { format!("N{out}") } else { out }
+    match out.as_str() {
+        // A word of Rust's own.
+        "Self" => "Itself".to_string(),
+        text if text.is_empty() || text.starts_with(|c: char| c.is_ascii_digit()) => format!("N{out}"),
+        _ => out,
+    }
 }
 
 pub fn shout(name: &str) -> String {
@@ -588,6 +618,8 @@ impl<'a> Gen<'a> {
             error_names: BTreeSet::new(),
             errors_shown: false,
             messages: HashMap::new(),
+            caught: HashMap::new(),
+            asked_once: HashSet::new(),
             doing: Vec::new(),
             chosen: Default::default(),
             sources: Default::default(),
@@ -620,8 +652,10 @@ impl<'a> Gen<'a> {
             without: Vec::new(),
             compared: None,
             like_helpers: BTreeSet::new(),
+            kinds_compared: false,
             handed: 0,
             alone: false,
+            given_away: false,
             names_functions: false,
             buffered: start.buffered,
             given_later: HashSet::new(),
@@ -644,6 +678,8 @@ impl<'a> Gen<'a> {
             worth: None,
             offered: None,
             emptied: Vec::new(),
+            untold: HashSet::new(),
+            given_up: None,
             parting: HashSet::new(),
         };
         g.name_families();

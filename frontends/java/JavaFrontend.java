@@ -63,6 +63,12 @@ public class JavaFrontend {
     /** Whether the program reads its standard input. */
     static boolean reads;
 
+    /** Whether the program names a language whose texts are not those of no language in particular. */
+    static boolean foreign;
+
+    /** The languages of which that is not so. */
+    static final Set<String> PLAIN = Set.of("ROOT", "US", "ENGLISH", "UK", "CANADA");
+
     /** Notes the file that a text of the program names, if there is one. */
     static void resource(String name) {
         if (name.isBlank() || name.length() > 200 || name.contains("\n") || resources.containsKey(name)) {
@@ -282,6 +288,8 @@ public class JavaFrontend {
         });
         if (parsed) {
             task.analyze();
+            library.methods.use(units);
+            Sequences.rewrite(units);
         }
         // What javac says of code that can run stands in the way; the rest of the program may name
         // classes that are not there.
@@ -422,6 +430,7 @@ final class Lowering {
         }
         reached = new Reachability(classes, broken.keySet());
         JavaFrontend.reads = false;
+        JavaFrontend.foreign = false;
         JavaFrontend.asks = false;
         JavaFrontend.resources.clear();
         new com.sun.tools.javac.tree.TreeScanner() {
@@ -429,6 +438,8 @@ final class Lowering {
             public void visitSelect(JCFieldAccess s) {
                 JavaFrontend.reads |= s.name.contentEquals("in") && s.sym instanceof VarSymbol
                         && s.sym.owner.getQualifiedName().contentEquals("java.lang.System");
+                JavaFrontend.foreign |= s.sym instanceof VarSymbol && s.sym.owner.getQualifiedName().contentEquals("java.util.Locale")
+                        && !JavaFrontend.PLAIN.contains(s.name.toString());
                 super.visitSelect(s);
             }
         }.scan(com.sun.tools.javac.util.List.from(classes.values()));
@@ -922,7 +933,8 @@ final class Lowering {
         JavaOps.NAMES.forEach((k, v) -> kinds.addAll(List.of(k, Json.string(v))));
         return entry == null ? null : Json.object("core", "1", "language", "\"java\"", "overflow", "\"Wrap\"", "manner",
                 Json.object("texts", "\"Bare\""), "entry", entry,
-                "failures", Json.object(failures.toArray(String[]::new)), "names", Json.object(kinds.toArray(String[]::new)),
+                "failures", Json.object(failures.toArray(String[]::new)),
+                "messages", Json.object("Arithmetic", Json.string("/ by zero")), "names", Json.object(kinds.toArray(String[]::new)),
                 "resources", Json.object(resources()), "containers", Json.object("java.lang.Iterable",
                         Json.object("iterator/0", "\"iter\"", "forEach/1", "\"for_each\""), "java.util.Iterator", Json.object("hasNext/0", "\"iter.has_next\"",
                                 "next/0", "\"iter.next\"", "remove/0", "\"iter.remove\"")),

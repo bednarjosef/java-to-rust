@@ -69,8 +69,14 @@ fn generic(main: &str) -> Vec<(String, Vec<Part>)> {
             change.extend(t.word.map(|at| (true, at, at, "mut ".to_string())));
             for args in calls {
                 let Some(syn::Expr::Reference(r)) = args.get(t.which) else { continue };
-                let syn::Expr::Closure(c) = &*r.expr else { continue };
                 let start = r.span().byte_range().start;
+                if let syn::Expr::Path(p) = &*r.expr
+                    && let Some(name) = p.path.get_ident()
+                    && heads.known.contains_key(&(String::new(), name.to_string()))
+                {
+                    change.push((true, start, p.span().byte_range().start, String::new()));
+                }
+                let syn::Expr::Closure(c) = &*r.expr else { continue };
                 if let Some(path) = heads.path(c, &t.gives) {
                     change.push((true, start, r.span().byte_range().end, path));
                     continue;
@@ -291,6 +297,16 @@ mod tests {
                 fn main() {\n    println!(\"{}\", twice(&|x: i32| x + 1, 3));\n    twice(&add, 1);\n}\n"),
             "fn twice(f: impl Fn(i32) -> i32, n: i32) -> i32 {\n    f(f(n))\n}\n\
              fn main() {\n    println!(\"{}\", twice(|x| x + 1, 3));\n    twice(&add, 1);\n}\n"
+        );
+    }
+
+    #[test]
+    fn one_that_gets_a_function_by_its_name() {
+        assert_eq!(
+            of("fn twice(f: &dyn Fn(i32) -> i32) -> i32 {\n    f(f(1))\n}\n\
+                fn add(n: i32) -> i32 {\n    n + 1\n}\nfn main() {\n    twice(&add);\n}\n"),
+            "fn twice(f: impl Fn(i32) -> i32) -> i32 {\n    f(f(1))\n}\n\
+             fn add(n: i32) -> i32 {\n    n + 1\n}\nfn main() {\n    twice(add);\n}\n"
         );
     }
 

@@ -5,7 +5,7 @@ use super::body::{Ret, Tail, diverges};
 use super::exceptions::Fate;
 use super::expr::*;
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// A way out of a part of a function, but with a value or a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +279,13 @@ impl Gen<'_> {
             self.names_used.insert(name.clone());
             self.messages.insert(c.name.clone(), (name.clone(), *null));
         }
+        self.caught.insert(c.name.clone(), mine.to_vec());
+        if asked_once(&c.body, &c.name) {
+            self.asked_once.insert(c.name.clone());
+        }
         let handler = self.block(&c.body, tail);
+        self.asked_once.remove(&c.name);
+        self.caught.remove(&c.name);
         self.messages.remove(&c.name);
         self.locals = locals;
         if let Some((name, _, pattern)) = alone {
@@ -654,16 +660,22 @@ impl Gen<'_> {
             _ => {
                 let next = if exits.next { Tail::Next } else { Tail::None };
                 code.push_str(&self.stmts(body, &next));
+                let mut now = Vec::new();
                 for core in &exits.first {
                     let l = self.locals[core].clone();
                     if l.mode != Mode::Own && !self.is_copy(l.ty) {
                         self.d.repair(Repair::Own(self.method.clone(), core.clone()));
                     }
+                    // The code knows by now that it is there.
+                    now.push(match self.narrow.get(core) {
+                        Some(there) if l.null && !there.null => format!("Some({})", there.rust),
+                        _ => l.rust.clone(),
+                    });
                     first.push((l.rust, self.ty(l.ty)));
                 }
-                let given = match &first[..] {
+                let given = match &now[..] {
                     [] => exits.other(&Exit::On),
-                    names => one_or_all(names.iter().map(|n| n.0.as_str())),
+                    now => one_or_all(now.iter().map(String::as_str)),
                 };
                 code.push_str(&format!("Ok({given})\n"));
             }
@@ -934,6 +946,31 @@ impl Gen<'_> {
     }
 }
 
+/// Whether `body` names the exception once, where it runs once at the most: it can be moved then.
+fn asked_once(body: &[Stmt], name: &str) -> bool {
+    let times = |body: &[Stmt]| {
+        let mut n = 0;
+        let is = |e: &Expr| matches!(&e.kind, ExprKind::Local(m) if m == name);
+        walk(body, &mut |e| n += usize::from(is(e)), &mut |_| {});
+        n
+    };
+    let again = Cell::new(false);
+    walk(
+        body,
+        &mut |e| {
+            if let ExprKind::Lambda { body, .. } = &e.kind {
+                again.set(again.get() || times(body) > 0);
+            }
+        },
+        &mut |s| {
+            if let StmtKind::Loop { body, .. } | StmtKind::Each { body, .. } = &s.kind {
+                again.set(again.get() || times(body) > 0);
+            }
+        },
+    );
+    times(body) == 1 && !again.get()
+}
+
 /// Whether all that `body` does with the exception `name` is to ask for its message.
 fn only_message(body: &[Stmt], name: &str) -> bool {
     let (mut all, mut asked) = (0, 0);
@@ -1147,6 +1184,15 @@ fn without_error(result: String) -> (String, bool) {
         if let Some(inner) = result[..start].strip_suffix(name) {
             return (inner.to_string(), option);
         }
+    }
+    // What is made of something that has to be there: `x.and_then(|x| x.parse().ok())`.
+    if let Some(there) = result[..start].strip_suffix(".and_then")
+        && let (there, true) = without_error(there.to_string())
+        && let Some((param, made)) = result[start + 1..result.len() - 1].split_once("| ")
+        && let (made, false) = without_error(made.to_string())
+        && made.len() < result.len() - start - param.len() - 4
+    {
+        return (format!("{there}.and_then({param}| {made}.ok())"), true);
     }
     (result, false)
 }

@@ -179,6 +179,8 @@ pub struct Found {
     pub touches: Option<Arc<Touches>>,
     /// The containers that something changes after the start, by their nodes.
     pub changed: Option<Arc<HashSet<u32>>>,
+    /// The parameters that lend words of the program.
+    pub said: Option<Arc<HashSet<(MethodKey, usize)>>>,
     /// Which failures there are, given what stands for each method.
     pub failures: Option<(Vec<MethodKey>, Arc<Failures>)>,
     /// What the last generators started with.
@@ -380,6 +382,8 @@ pub struct Plan {
     pub touches: Arc<Touches>,
     /// The containers that something changes after the start, by their nodes.
     pub changed: Arc<HashSet<u32>>,
+    /// The parameters that lend words of the program, by their places.
+    pub said: Arc<HashSet<(MethodKey, usize)>>,
 }
 
 /// The classes of every variable, method and field that the program really uses, and those with code
@@ -467,10 +471,12 @@ impl Plan {
         for n in &names {
             groups.entry(find(&group, n)).or_default().push(n.to_string());
         }
-        let (touches, changed) = {
+        let (touches, changed, said) = {
             let mut known = d.known();
             let touches = known.touches.get_or_insert_with(|| Arc::new(Touches::find(p))).clone();
-            (touches, known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone())
+            let changed = known.changed.get_or_insert_with(|| Arc::new(changed_later(p, f))).clone();
+            let said = known.said.get_or_insert_with(|| Arc::new(crate::said::said(p))).clone();
+            (touches, changed, said)
         };
         let mut plan = Plan {
             families: Vec::new(),
@@ -485,6 +491,7 @@ impl Plan {
             dispatched: HashSet::new(),
             touches,
             changed,
+            said,
         };
         plan.effects(p, f);
         for classes in groups.into_values() {

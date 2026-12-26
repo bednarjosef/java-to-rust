@@ -166,6 +166,7 @@ impl<'a> Unions<'a> {
     fn done(mut self) -> Result<(Unions<'a>, Closed), Vec<Place>> {
         let mut out = self.p.clone();
         self.program(&mut out);
+        // What the families are made of is known now.
         let caught = crate::simplify::caught(self.p, "Cast");
         let mut fields = HashMap::new();
         for (name, c) in &out.classes {
@@ -833,7 +834,8 @@ impl<'a> Unions<'a> {
             expr(Type::Bool, line, kind)
         };
         let found = if left && right {
-            let kinds: Vec<Type> = self.all[0].members.iter().map(|m| m.of.clone()).collect();
+            let of = self.union(&l.ty).expect("a family");
+            let kinds: Vec<Type> = self.all[of].members.iter().map(|m| m.of.clone()).collect();
             let start = equal(l.clone(), r.clone());
             kinds.iter().fold(start, |all, k| {
                 let both = holds(&l, k, "this#one", &|a| holds(&r, k, "other#one", &|b| equal(a.clone(), b)));

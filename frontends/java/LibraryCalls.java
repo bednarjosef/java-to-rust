@@ -15,6 +15,21 @@ final class LibraryCalls {
         this.at = at;
     }
 
+    /** Whether {@link #lowered} knows the call, so that no method of {@link Methods} has to stand for it. */
+    static boolean takes(MethodSymbol method, JCExpression on, List<JCExpression> given) {
+        return switch (method.name.toString()) {
+            case "regionMatches" -> on != null && steady(on) && given.subList(given.size() - 4, given.size()).stream().allMatch(LibraryCalls::steady);
+            case "isValidCodePoint" -> steady(given.getFirst());
+            case "setAll" -> filled(given);
+            default -> false;
+        };
+    }
+
+    /** Whether {@code Arrays.setAll(a, i -> ..)} is a loop over the array. */
+    static boolean filled(List<JCExpression> given) {
+        return given.getLast() instanceof JCLambda each && each.body instanceof JCExpression && steady(given.getFirst());
+    }
+
     /** What the call is, with the receiver first in {@code args}, if it has one; or null where it is nothing special. */
     String lowered(ClassSymbol owner, String name, JCExpression site, List<String> args, List<JCExpression> given, Type result) {
         return switch (owner.getQualifiedName().toString()) {
@@ -89,11 +104,11 @@ final class LibraryCalls {
         List<String> tests = new ArrayList<>();
         String end = binary("Add", number, from, count);
         String last = binary("Add", number, start, count);
-        if (!(plain.get(0).type.constValue() instanceof Integer)) {
+        if (!(plain.get(0).type.constValue() instanceof Integer i && i >= 0)) {
             tests.add(binary("Ge", null, from, to.literal(0, number, at)));
         }
         tests.add(binary("Le", null, end, length(text)));
-        if (!(plain.get(2).type.constValue() instanceof Integer)) {
+        if (!(plain.get(2).type.constValue() instanceof Integer i && i >= 0)) {
             tests.add(binary("Ge", null, start, to.literal(0, number, at)));
         }
         if (!whole) {

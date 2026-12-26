@@ -627,9 +627,19 @@ impl Walker<'_> {
                 }
                 a && b
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop { cond, update, body, after, .. } => {
                 self.forget_all(std::slice::from_ref(s));
                 let before = self.known.clone();
+                if let Some(c) = cond.as_ref().filter(|_| *after) {
+                    // The first time, nothing has been asked yet.
+                    self.stmts(body);
+                    self.known = before;
+                    self.expr(c);
+                    if !crate::infer::breaks(body) {
+                        self.learn_from(c, false);
+                    }
+                    return false;
+                }
                 if let Some(c) = cond {
                     self.expr(c);
                     self.learn_from(c, true);

@@ -51,7 +51,7 @@ struct Look<'t> {
 }
 
 /// The only expression in a block that does nothing else.
-fn only(b: &Block) -> Option<&Expr> {
+pub fn only(b: &Block) -> Option<&Expr> {
     match &b.stmts[..] {
         [Stmt::Expr(e, None)] => Some(e),
         _ => None,
@@ -118,10 +118,45 @@ fn maker(e: &Expr) -> Option<&Expr> {
 
 /// Whether it is one of the library's containers or texts with nothing in it.
 pub fn is_empty(e: &Expr) -> bool {
-    const OF: [&str; 9] =
-        ["Vec", "String", "VecDeque", "BTreeMap", "BTreeSet", "FxHashMap", "FxHashSet", "HashMap", "HashSet"];
+    const OF: [&str; 11] = [
+        "Vec",
+        "String",
+        "VecDeque",
+        "BTreeMap",
+        "BTreeSet",
+        "FxHashMap",
+        "FxHashSet",
+        "HashMap",
+        "HashSet",
+        "IndexMap",
+        "IndexSet",
+    ];
     let Some(Expr::Path(p)) = maker(e) else { return false };
     p.path.segments.first().is_some_and(|s| OF.iter().any(|o| s.ident == o))
+}
+
+/// The container that can be missing, for one that is used as if there were nothing in it then:
+/// `all.get(k)`, for `all.get(k).unwrap_or(&FxHashSet::default())`.
+fn or_nothing(e: &Expr) -> Option<&Expr> {
+    let Expr::MethodCall(m) = e else { return None };
+    let (Expr::MethodCall(from), Some(Expr::Reference(other))) = (&*m.receiver, m.args.first()) else {
+        return None;
+    };
+    let nothing = matches!(&*other.expr, Expr::Array(a) if a.elems.is_empty()) || is_empty(&other.expr);
+    if m.method != "unwrap_or" || !nothing || is_text(&other.expr) {
+        return None;
+    }
+    let slice = |e: &Expr| matches!(e, Expr::Path(p) if p.to_token_stream().to_string() == "Vec :: as_slice");
+    match from.method.to_string().as_str() {
+        "map" if from.args.first().is_some_and(slice) => Some(&from.receiver),
+        "get" | "as_deref" | "as_ref" => Some(&m.receiver),
+        _ => None,
+    }
+}
+
+/// `String::new()`
+fn is_text(e: &Expr) -> bool {
+    maker(e).is_some_and(|m| m.to_token_stream().to_string().starts_with("String"))
 }
 
 impl Look<'_> {
@@ -324,7 +359,7 @@ fn fits_closure(e: &Expr) -> bool {
 }
 
 /// Whether the expression is a place that is the same each time.
-fn is_steady(e: &Expr) -> bool {
+pub fn is_steady(e: &Expr) -> bool {
     match e {
         Expr::Path(_) | Expr::Lit(_) => true,
         Expr::Field(f) => is_steady(&f.base),
@@ -369,6 +404,21 @@ impl<'a> Visit<'a> for Look<'_> {
         };
         if let Some(new) = new {
             self.found.push((at(e), new));
+            return;
+        }
+        // `for x in all.get(k).unwrap_or(&Vec::new())`
+        let (all, whole) = match e {
+            Expr::ForLoop(f) => (&*f.expr, at(&*f.expr)),
+            Expr::MethodCall(m) if m.method == "iter" || m.method == "into_iter" => (&*m.receiver, at(m)),
+            _ => (e, 0..0),
+        };
+        if !whole.is_empty()
+            && let Some(there) = or_nothing(all)
+        {
+            self.found.push((whole, format!("{}.into_iter().flatten()", self.at(there))));
+            if let Expr::ForLoop(f) = e {
+                self.visit_block(&f.body);
+            }
             return;
         }
         if let Expr::If(i) = e
@@ -482,6 +532,16 @@ mod tests {
         assert_eq!(shorter(text).as_deref(), Some(new));
         assert_eq!(shorter(&text.replace("= x ", "= y ")), None);
         assert_eq!(shorter(&text.replace("{ n }", "{ n + 1 }")), None);
+    }
+
+    #[test]
+    fn what_can_be_missing_is_walked_as_it_is() {
+        let text = "fn f(&self) -> i32 {\nfor x in self.all.get(1).unwrap_or(&Vec::new()) {\ng(x);\n}\n\
+                    self.all.get(2).map(Vec::as_slice).unwrap_or(&[]).iter().sum()\n}\n";
+        let new = "fn f(&self) -> i32 {\nfor x in self.all.get(1).into_iter().flatten() {\ng(x);\n}\n\
+                   self.all.get(2).into_iter().flatten().sum()\n}\n";
+        let whole = |f: &str| format!("impl A {{\n{f}}}\n");
+        assert_eq!(shorter(&whole(text)), Some(whole(new)));
     }
 
     #[test]

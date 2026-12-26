@@ -94,6 +94,9 @@ fn into_fields(code: &mut String, entries: &mut [(String, String)], inner: &[(St
 /// How many lines a class's part of a dispatch can have without a mark of its own.
 const SHORT_ARM: usize = 4;
 
+/// More kinds than a pattern lists where what they have in common is asked for by its name.
+const MANY_KINDS: usize = 5;
+
 /// How many statements the short arms of a function have at most together.
 const MUCH: usize = 40;
 
@@ -187,6 +190,10 @@ impl Gen<'_> {
             }
             Wanted::Hash(i) => {
                 let name = self.names[&i].clone();
+                if let Some(text) = self.hash_of_compared(i) {
+                    self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\n{text}}}\n}}\n"));
+                    return;
+                }
                 self.want(Wanted::HashCode(i));
                 self.put_impl(i, "hash", format!("impl Hash for {name} {{\nfn hash<H: Hasher>(&self, state: &mut H) {{\nstate.write_i32(self.hash_code());\n}}\n}}\n"));
             }
@@ -321,6 +328,7 @@ impl Gen<'_> {
         self.chars.clear();
         self.cursors.clear();
         self.emptied.clear();
+        self.given_up = None;
         self.pre.clear();
         self.top = false;
         self.pair = false;
@@ -340,7 +348,9 @@ impl Gen<'_> {
         self.assignments.clear();
         let Some(m) = self.p.methods.get(key) else { return };
         let mut targets = HashSet::new();
-        let (reads, called, assignments) = (&mut self.reads, &mut self.called, &mut self.assignments);
+        self.untold.clear();
+        let (reads, called, assignments, untold) =
+            (&mut self.reads, &mut self.called, &mut self.assignments, &mut self.untold);
         walk(
             m.body.as_deref().unwrap_or_default(),
             &mut |e| match &e.kind {
@@ -354,6 +364,10 @@ impl Gen<'_> {
                 }
                 ExprKind::Local(n) if !targets.contains(&e.id) => {
                     reads.insert(n.clone());
+                }
+                ExprKind::Op(_, args) => {
+                    let new = args.first().filter(|a| matches!(a.kind, ExprKind::NewArray(_)));
+                    untold.extend(new.map(|a| a.id));
                 }
                 ExprKind::Call { recv: None, method, .. } => {
                     called.insert(snake(method.split('/').next().unwrap_or(method)));
@@ -1129,10 +1143,20 @@ impl Gen<'_> {
             .filter(|(key, body)| !alone(self, key, body))
             .collect();
         let loan = self.mark_for(&here);
+        // What most kinds do alike asks for a field by its name: a pattern would list them all.
+        let most_kinds = owners
+            .iter()
+            .filter(|(_, classes)| {
+                all && call && loan != "&mut " && family.form == Form::Enum && classes.len() > MANY_KINDS
+            })
+            .max_by_key(|(_, classes)| classes.len())
+            .map(|(owner, _)| owner);
+        let mut others = None;
         for (owner, classes) in owners {
             let key = (owner.clone(), method.to_string());
             let m = &self.p.methods[&key];
             let body = m.body.clone().unwrap_or_default();
+            let of_most = most_kinds == Some(owner) && self.reads_kind(&body);
             let mut pattern = self.pattern_of(classes);
             if alone(self, &key, &body) {
                 self.want(Wanted::Method(key.clone()));
@@ -1156,9 +1180,11 @@ impl Gen<'_> {
             for n in names {
                 self.names_used.insert(n.clone());
             }
-            let fields = self.bind_fields(owner, loan);
+            let fields = if of_most { Vec::new() } else { self.bind_fields(owner, loan) };
             let mut code = self.body_text(&body);
-            if family.form == Form::Enum || !fields.is_empty() {
+            if of_most {
+                pattern = "_".into();
+            } else if family.form == Form::Enum || !fields.is_empty() {
                 let parts = self.fields_bound(&fields, &code);
                 let more: Vec<String> = lent(&parts).into_iter().filter(|f| !bound.contains(f)).collect();
                 bound.extend(more);
@@ -1176,21 +1202,20 @@ impl Gen<'_> {
             } else {
                 code = format!("{{\n{code}}}");
             }
-            arms.push((pattern, code));
+            if of_most {
+                others = Some((pattern, code));
+            } else {
+                arms.push((pattern, code));
+            }
         }
-        if !all && matches!(method, "equals/1" | "hashCode/0") {
-            // Every object has the method.
-            self.error(format!(
-                "{} of a class that leaves it to Object, among others that have their own",
-                method.split('/').next().unwrap_or(method)
-            ));
-        }
-        if !all {
-            // Every object has these, also one whose class leaves them as they are.
-            if ["equals/1", "hashCode/0"].contains(&method) {
-                self.error(format!(
-                    "{method} of a class that leaves it to Object, next to one that does not"
-                ));
+        if !all && method == "hashCode/0" {
+            // Any number does for an object that is equal to itself only.
+            let number = if family.storage == Storage::Pooled { "self.0 as i32," } else { "0," };
+            arms.push(("_".into(), number.into()));
+        } else if !all {
+            if method == "equals/1" {
+                // Every object has it.
+                self.error("equals of a class that leaves it to Object, among others that have their own");
             }
             self.panics = true;
             arms.push(("_".into(), "unreachable!(),".into()));
@@ -1211,6 +1236,7 @@ impl Gen<'_> {
                 _ => shared.push((p, c)),
             }
         }
+        shared.extend(others);
         if let [(p, code)] = &shared[..]
             && !p.replace("{ .. }", "").contains('{')
         {
@@ -1235,7 +1261,7 @@ impl Gen<'_> {
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
-            return "f.write_str(self.name())".into();
+            return format!("f.write_str(self.{}())", self.constant_named(i));
         };
         let key = (first.clone(), method.to_string());
         self.start(&key);
@@ -1550,9 +1576,28 @@ impl Gen<'_> {
 
     // ---- the program
 
+    /// Whether a value of the type has numbers in it that Rust has no `Eq` for.
     fn fractions_in(&self, t: Ty) -> bool {
-        let n = self.f.node(t);
-        matches!(n.shape, Shape::Prim(Type::F32 | Type::F64)) || n.args.iter().any(|a| self.fractions_in(*a))
+        fn within(g: &Gen<'_>, t: Ty, seen: &mut HashSet<String>) -> bool {
+            let n = g.f.node(t);
+            if let Shape::Class(c) = &n.shape {
+                let family = g.family(c);
+                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                // One that has an equality of its own has all of it.
+                return !g.is_exception(c)
+                    && !family.members.is_empty()
+                    && family.storage == Storage::Value
+                    && seen.insert(family.name.clone())
+                    && (records() || g.compares_all(family))
+                    && family.members.iter().any(|m| {
+                        let mut fields = g.p.classes[m].fields.iter();
+                        fields.any(|f| within(g, g.f.fields[&(m.clone(), f.name.clone())], seen))
+                    });
+            }
+            matches!(n.shape, Shape::Prim(Type::F32 | Type::F64))
+                || n.args.iter().any(|a| within(g, *a, seen))
+        }
+        within(self, t, &mut HashSet::new())
     }
 
     /// Whether a failure of the program holds an object of the family.
@@ -1646,7 +1691,10 @@ impl Gen<'_> {
                     .iter()
                     .map(|c| format!("{name}::{} => {},\n", camel(c), super::text::literal(c)))
                     .collect();
-                own.push_str(&format!("fn name(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"));
+                let named = self.constant_named(i);
+                own.push_str(&format!(
+                    "fn {named}(self) -> &'static str {{\nmatch self {{\n{arms}}}\n}}\n\n"
+                ));
             }
             own.push_str(&self.section(Section::Type(i)));
             if !own.is_empty() {
@@ -2144,6 +2192,7 @@ impl Gen<'_> {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
         let uses = self.uses(&code);
+        let code = super::hidden::by_whole_names(code, &crate::support::names(&self.helpers));
         format!("{uses}{code}")
     }
 
