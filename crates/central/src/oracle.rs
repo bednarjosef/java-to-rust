@@ -435,7 +435,14 @@ impl Oracle<'_> {
             if ask && written.is_ok() {
                 ask = false;
                 let (looked_at, asked) = self.asked(&decisions);
-                if instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes {
+                let mut other = instead(Ask::Unasked(&looked_at, &asked)) == Answer::Yes;
+                // What is in a pool now is so in the last text as well.
+                for r in &decisions.repairs {
+                    if let Repair::PoolNode(node) = r {
+                        other |= instead(Ask::Arrays(*node)) == Answer::Yes;
+                    }
+                }
+                if other {
                     return Ok(Drafted::Instead(decisions.repairs));
                 }
             }
@@ -473,6 +480,12 @@ impl Oracle<'_> {
             if self.large {
                 self.say(|| format!("the draft moved others: {}", decisions.others(&old).join(", ")));
                 settled = false;
+                if pools(&decisions.repairs) != before {
+                    // What the methods need of what is shared is found with that known.
+                    before = pools(&decisions.repairs);
+                    decisions = again(decisions);
+                    continue;
+                }
                 some = links.get_or_insert_with(|| self.links(&decisions)).affected(&old, &decisions);
             }
         }
@@ -1312,6 +1325,7 @@ impl Checker {
     fn check(&self, drafts: &[&Draft], built: bool) -> Result<Vec<Checked>, Refusal> {
         // Checks of the translator run the same texts by rustc again and again.
         let kept = std::env::var_os("CENTRAL_CHECKED").map(std::path::PathBuf::from);
+        passed_step("  a text for rustc");
         let mut runs = Vec::new();
         for (i, draft) in drafts.iter().enumerate() {
             let kept = kept.as_ref().map(|d| d.join(key(draft, built)));
