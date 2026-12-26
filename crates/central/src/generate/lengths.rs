@@ -24,6 +24,8 @@ struct Fact {
     end: End,
     from: usize,
     to: usize,
+    /// Its length was asked for.
+    asked: bool,
 }
 
 pub struct Lengths<'a> {
@@ -72,6 +74,10 @@ impl Names {
     /// Whether all that has the name stays what it is.
     pub fn stay(&self, name: &str) -> bool {
         self.0.get(name).is_some_and(|n| !n.1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -257,6 +263,12 @@ impl<'a> Lengths<'a> {
         }
     }
 
+    /// Whether something before the place has asked the list for its length, so that it is there.
+    pub fn asked(&self, list: &Expr, here: usize) -> bool {
+        let list = tokens(list);
+        self.facts.iter().any(|f| f.asked && f.list == list && f.from <= here && here < f.to)
+    }
+
     /// How many elements the list has at a place in the text.
     pub fn of(&self, list: &Expr, here: usize) -> Vec<End> {
         let mut ends = Vec::new();
@@ -294,7 +306,15 @@ struct Facts<'a> {
 impl Facts<'_> {
     fn add(&mut self, list: String, of_rows: bool, end: Option<End>, from: usize, to: usize) {
         if let Some(end) = end {
-            self.found.facts.push(Fact { list, of_rows, end, from, to });
+            self.found.facts.push(Fact { list, of_rows, end, from, to, asked: false });
+        }
+    }
+
+    /// What asked the list itself for its length has said it.
+    fn asked(&mut self, list: &Expr, end: Option<End>, from: usize) {
+        if let Some(end) = end {
+            let to = self.to;
+            self.found.facts.push(Fact { list: tokens(list), of_rows: false, end, from, to, asked: true });
         }
     }
 
@@ -315,6 +335,56 @@ impl Facts<'_> {
             self.rounds.push((row, list, from, to));
         }
     }
+
+    /// `for row in rows { assert!(row.len() == n); }`: from then on each row of the list is known.
+    fn each_row(&mut self, l: &syn::ExprForLoop) -> Option<()> {
+        let stops = |s: &Stmt, word: &str| {
+            let mut words = HashSet::new();
+            super::syntax::names_in(s.to_token_stream(), &mut words);
+            words.contains(word)
+        };
+        let at_first = l.body.stmts.iter().take_while(|s| !stops(s, "continue"));
+        let (row, end) = at_first.chain(l.body.stmts.first()).find_map(checked)?;
+        if l.body.stmts.iter().any(|s| stops(s, "break")) {
+            return None;
+        }
+        let list = match (row, &*l.pat, bare(&l.expr)) {
+            (Expr::Index(i), Pat::Ident(at_), Expr::Range(r))
+                if is_name(&i.index, &at_.ident.to_string()) =>
+            {
+                let first =
+                    matches!(r.limits, syn::RangeLimits::HalfOpen(_)) && whole(r.start.as_ref()?) == Some(0);
+                let to = self.found.end(r.end.as_ref()?)?;
+                let all = first && self.found.of(&i.expr, at(l).start).contains(&to);
+                all.then(|| tokens(&*i.expr))?
+            }
+            (row, pat, over) => {
+                let some = |word: &str| tokens(over).contains(word);
+                let (name, list) = round(pat, over).filter(|_| !some(". skip") && !some(". take"))?;
+                is_name(row, &name).then_some(list)?
+            }
+        };
+        let end = self.found.end(end)?;
+        self.add(list, true, Some(end), at(l).end, self.to);
+        Some(())
+    }
+}
+
+/// The list and its length, where the statement is `if row.len() != n { return; }` or
+/// `assert!(row.len() == n);`.
+fn checked(s: &Stmt) -> Option<(&Expr, &Expr)> {
+    let test = match s {
+        Stmt::Expr(Expr::If(i), _) if i.else_branch.is_none() && leaves(&i.then_branch) => &*i.cond,
+        Stmt::Macro(m) if m.mac.path.is_ident("assert") => *arguments(&m.mac)?.first()?,
+        _ => return None,
+    };
+    let Expr::Binary(b) = test else { return None };
+    let is = match b.op {
+        syn::BinOp::Ne(_) => matches!(s, Stmt::Expr(..)),
+        syn::BinOp::Eq(_) => matches!(s, Stmt::Macro(_)),
+        _ => false,
+    };
+    Some((measured(&b.left).filter(|_| is)?, &b.right))
 }
 
 /// The name that a loop or a closure gives to the elements of what it goes over, and the list.
@@ -357,7 +427,7 @@ impl<'a> Visit<'a> for Facts<'_> {
         let (name, from, to) = (name.ident.to_string(), at(l).end, self.to);
         if let Some(list) = measured(&init.expr) {
             if self.found.names.stay(&name) {
-                self.add(tokens(list), false, Some(End { base: name, more: 0 }), from, to);
+                self.asked(list, Some(End { base: name, more: 0 }), from);
             }
         } else if let Some((value, n)) = many(&init.expr) {
             let end = self.found.end(&n);
@@ -369,23 +439,18 @@ impl<'a> Visit<'a> for Facts<'_> {
         }
     }
 
-    fn visit_expr_if(&mut self, i: &'a syn::ExprIf) {
-        visit::visit_expr_if(self, i);
-        // `if row.len() != n { return; }`
-        if let Expr::Binary(b) = &*i.cond
-            && matches!(b.op, syn::BinOp::Ne(_))
-            && i.else_branch.is_none()
-            && leaves(&i.then_branch)
-            && let Some(list) = measured(&b.left)
-        {
-            let end = self.found.end(&b.right);
-            self.add(tokens(list), false, end, at(i).end, self.to);
+    fn visit_stmt(&mut self, s: &'a Stmt) {
+        visit::visit_stmt(self, s);
+        if let Some((list, end)) = checked(s) {
+            let end = self.found.end(end);
+            self.asked(list, end, at(s).end);
         }
     }
 
     fn visit_expr_for_loop(&mut self, l: &'a syn::ExprForLoop) {
         self.round(&l.pat, &l.expr, at(&l.body).start, at(&l.body).end);
         visit::visit_expr_for_loop(self, l);
+        self.each_row(l);
     }
 
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {

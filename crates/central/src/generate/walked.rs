@@ -46,8 +46,55 @@ fn once(text: &str) -> Option<String> {
             names: Names::of(sig, block),
             takes: &takes,
             edits: &mut edits,
+            around: Vec::new(),
             found: false,
         };
+        look.visit_block(block);
+        found |= look.found;
+    }
+    found.then(|| edits.rendered(&(0..text.len())))
+}
+
+/// Without what makes a copy as long as it is already: `row.resize(n, 0);`, where `row` is the copy of
+/// a row that has `n` elements.
+pub fn sized(text: &str) -> Option<String> {
+    struct Resized<'a, 't> {
+        lengths: Lengths<'a>,
+        edits: &'a mut Edits<'t>,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Resized<'_, '_> {
+        fn visit_block(&mut self, block: &'a syn::Block) {
+            for two in block.stmts.windows(2) {
+                if let Stmt::Local(l) = &two[0]
+                    && let Pat::Ident(name) = &l.pat
+                    && let Some(init) = &l.init
+                    && let Expr::MethodCall(copy) = &*init.expr
+                    && (copy.method == "clone" || copy.method == "to_vec")
+                    && let Stmt::Expr(Expr::MethodCall(resize), Some(_)) = &two[1]
+                    && resize.method == "resize"
+                    && is_name(&resize.receiver, &name.ident.to_string())
+                    && let Some(end) = self.lengths.end(&resize.args[0])
+                    && self.lengths.of(&copy.receiver, at(l).start).contains(&end)
+                {
+                    self.edits.without(at(&two[1]));
+                    self.found = true;
+                }
+            }
+            visit::visit_block(self, block);
+        }
+    }
+    if !text.contains(".resize(") {
+        return None;
+    }
+    let file = parsed(text)?;
+    let (types, params) = (Types::new(&file), params(&file));
+    let mut edits = Edits::new(text);
+    let mut found = false;
+    for (of, _, sig, block) in all_functions(&file) {
+        let locals = Locals::new(&of, sig, block);
+        let lengths = Lengths::new(&types, &locals, &params, sig, block);
+        let mut look = Resized { lengths, edits: &mut edits, found: false };
         look.visit_block(block);
         found |= look.found;
     }
@@ -162,10 +209,79 @@ struct Look<'a, 't> {
     names: Names,
     takes: &'a Takes,
     edits: &'a mut Edits<'t>,
+    /// The positions of the loops around: the first one, and where they end.
+    around: Vec<(String, i64, Vec<End>)>,
     found: bool,
 }
 
 impl Look<'_, '_> {
+    /// Whether the place of the list is one that is there, or that the loop asks for before it does
+    /// anything else. `grid[r]` can be missing where the loop has no rounds, or has printed something.
+    fn is_there(&self, list: &Expr, round: &Round, body: Body) -> bool {
+        let Expr::Index(row) = list else { return true };
+        let here = at(round.to).start;
+        let inner = self.is_there(&row.expr, round, body);
+        let ends = self.lengths.of(&row.expr, here);
+        let below = |end: &End| ends.iter().any(|l| l.base == end.base && l.more >= end.more);
+        let known = match self.lengths.end(&row.index) {
+            Some(End { base, more }) if base.is_empty() => below(&End { base, more: more + 1 }),
+            _ => self.position(&row.index).is_some_and(|(from, ends)| from >= 0 && ends.iter().any(below)),
+        };
+        let asked = self.lengths.asked(list, here) || tokens(round.to).contains(&tokens(list));
+        let rounds = self.lengths.end(round.to).filter(|e| e.base.is_empty());
+        let runs = rounds.is_some_and(|e| {
+            i64::try_from(round.from).is_ok_and(|from| from < e.more + i64::from(round.inclusive))
+        });
+        inner && known || asked || runs && body.begins_with(&tokens(list))
+    }
+
+    /// The least and the ends of what a position of a loop around can be, `i` or `i - 1`.
+    fn position(&self, e: &Expr) -> Option<(i64, Vec<End>)> {
+        match bare(e) {
+            Expr::Path(p) => {
+                let name = p.path.get_ident()?.to_string();
+                let (_, from, ends) = self.around.iter().rev().find(|a| a.0 == name)?;
+                self.names.stay(&name).then(|| (*from, ends.clone()))
+            }
+            Expr::Binary(b) => {
+                let n = self.lengths.end(&b.right).filter(|n| n.base.is_empty())?.more;
+                let n = match b.op {
+                    syn::BinOp::Add(_) => n,
+                    syn::BinOp::Sub(_) => -n,
+                    _ => return None,
+                };
+                let (from, ends) = self.position(&b.left)?;
+                Some((from + n, ends.into_iter().map(|e| End { more: e.more + n, ..e }).collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the pattern of a loop or a closure says of positions.
+    fn enter(&mut self, pat: &Pat, over: &Expr) {
+        let mut pat = pat;
+        if let Pat::Reference(r) = pat {
+            pat = &r.pat;
+        }
+        let (name, from, ends) = match (pat, round(over), over) {
+            (Pat::Ident(i), Some(round), _) => {
+                let more = i64::from(round.inclusive);
+                let end = self.lengths.end(round.to).map(|e| End { more: e.more + more, ..e });
+                (i, i64::try_from(round.from).unwrap_or(0), end.into_iter().collect())
+            }
+            (Pat::Tuple(t), _, Expr::MethodCall(m)) if m.method == "enumerate" => {
+                let Some(Pat::Ident(i)) = t.elems.first() else { return };
+                let Expr::MethodCall(m) = &*m.receiver else { return };
+                if !(m.method == "iter" || m.method == "iter_mut") {
+                    return;
+                }
+                (i, 0, self.lengths.of(&m.receiver, at(over).start))
+            }
+            _ => return,
+        };
+        self.around.push((name.ident.to_string(), from, ends));
+    }
+
     /// What the loop with the position `i` goes over, if that is all that it needs.
     fn elements<'e>(&mut self, i: &'e syn::Ident, round: &Round, body: Body<'e>) -> Option<Elements> {
         let mut lists = Lists { at: i, found: Vec::new(), other: false, cast: false };
@@ -175,6 +291,9 @@ impl Look<'_, '_> {
             return None;
         }
         let root = self.root(list)?;
+        if !self.is_there(list, round, body) {
+            return None;
+        }
         // Another loop inside can have such a position, too.
         let mut bound = Bound(HashSet::new());
         body.show(&mut bound);
@@ -356,7 +475,10 @@ impl Look<'_, '_> {
 impl<'a> Visit<'a> for Look<'_, '_> {
     fn visit_expr_for_loop(&mut self, l: &'a syn::ExprForLoop) {
         if self.for_loop(l).is_none() {
+            let around = self.around.len();
+            self.enter(&l.pat, &l.expr);
             visit::visit_expr_for_loop(self, l);
+            self.around.truncate(around);
         }
     }
 
@@ -366,7 +488,14 @@ impl<'a> Visit<'a> for Look<'_, '_> {
         {
             m.args.iter().for_each(|a| self.visit_expr(a));
         } else if self.closure(m, None).is_none() {
+            let around = self.around.len();
+            if let Some(Expr::Closure(c)) = m.args.first()
+                && let Some(pat) = c.inputs.first()
+            {
+                self.enter(pat, &m.receiver);
+            }
             visit::visit_expr_method_call(self, m);
+            self.around.truncate(around);
         }
     }
 
@@ -385,6 +514,14 @@ enum Body<'a> {
 }
 
 impl<'a> Body<'a> {
+    /// Whether the first thing that it does asks for the place.
+    fn begins_with(self, place: &str) -> bool {
+        match self {
+            Body::Block(b) => b.stmts.first().is_some_and(|s| tokens(s).contains(place)),
+            Body::Value(e) => tokens(e).contains(place),
+        }
+    }
+
     fn show(self, to: &mut impl Visit<'a>) {
         match self {
             Body::Block(b) => to.visit_block(b),
@@ -570,6 +707,34 @@ mod tests {
             "let m = rows.len();\nfor i in 0..m {\nif rows[i].len() != m {\nreturn false;\n}\nfor j in 0..m {\ng(rows[i][j]);\n}\n}",
             "let m = rows.len();\nfor row in rows.iter() {\nif row.len() != m {\nreturn false;\n}\nfor &x in row.iter() {\ng(x);\n}\n}",
         );
+    }
+
+    #[test]
+    fn rows_that_can_be_missing() {
+        let wrap = |body: &str| format!("fn f(a: &[[i32; 3]], r: usize) {{\n{body}\n}}\n");
+        let becomes = |before: &str, after: &str| {
+            assert_eq!(walked(&wrap(before)).unwrap_or(wrap(before)), wrap(after));
+        };
+        becomes("for i in 0..3 {\ng(a[r][i]);\n}", "for &x in a[r].iter() {\ng(x);\n}");
+        let later = "for i in 0..3 {\nh();\ng(a[r][i]);\n}";
+        becomes(later, later);
+        let all = "for r in 0..a.len() {\ng(r, a);\nfor i in 0..3 {\nh();\ng(a[r][i]);\n}\n}";
+        let rows =
+            "for (r, row) in a.iter().enumerate() {\ng(r, a);\nfor &x in row.iter() {\nh();\ng(x);\n}\n}";
+        becomes(all, rows);
+        let after = all.replace("0..a.len()", "0..=a.len()");
+        becomes(&after, &after);
+    }
+
+    #[test]
+    fn copies_as_long_as_they_should_be() {
+        let wrap = |body: &str| {
+            format!(
+                "fn f(rows: &[Vec<i32>]) {{\nlet n = rows.len();\nfor row in rows {{\nif row.len() != n {{\nreturn;\n}}\n}}\nlet mut copy = rows[0].clone();\n{body}g(copy);\n}}\n"
+            )
+        };
+        assert_eq!(super::sized(&wrap("copy.resize(n, 0);\n")), Some(wrap("")));
+        assert_eq!(super::sized(&wrap("copy.resize(n + 1, 0);\n")), None);
     }
 
     #[test]

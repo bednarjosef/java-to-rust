@@ -43,6 +43,7 @@ pub mod looked;
 pub mod lookups;
 mod made;
 pub mod maker;
+pub mod matched;
 mod matches;
 pub mod maybe;
 pub mod methods;

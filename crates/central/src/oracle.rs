@@ -13,9 +13,9 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, alike, arms, attempted, cases, caught, certain, changed, direct, fields, first, flat,
-    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, maybe,
-    methods, named, one_name, otherwise, outright, parted, pieces, plainly, repeated, root, shorter, spared,
-    stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, walked, whole,
+    function_names, gathered, guards, hashes, holders, iterated, locks, looked, lookups, maker, matched,
+    maybe, methods, named, one_name, otherwise, outright, parted, pieces, plainly, repeated, root, shorter,
+    spared, stacks, steady, stripped, syntax, tails, twins, unfolded, unlocked, usual, walked, whole,
 };
 use crate::infer::Facts;
 use crate::ir::{Overflow, Program};
@@ -276,6 +276,8 @@ pub fn settle(
     let pieces: Step = &|main, support| Some((pieces::pieces(main)?, support));
     let looked: Step = &|main, support| Some((looked::looked(main)?, support));
     let stripped: Step = &|main, support| Some((stripped::stripped(main)?, support));
+    let matched: Step = &|main, support| Some((matched::matched(main)?, support));
+    let sized: Step = &|main, support| Some((walked::sized(main)?, support));
     let walked: Step = &|main, support| Some((walked::walked(main)?, support));
     let repeated: Step = &|main, support| Some((repeated::repeated(main)?, support));
     let maybe: Step = &|main, support| Some((maybe::maybe(main)?, support));
@@ -299,8 +301,10 @@ pub fn settle(
         elements,
         lent,
         cases,
+        matched,
         changed,
         flat,
+        sized,
         gathered,
         walked,
         direct,

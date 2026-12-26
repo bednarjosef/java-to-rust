@@ -65,21 +65,24 @@ pub fn cases(text: &str, refused: &HashSet<String>) -> Option<String> {
     found.then(|| edits.rendered(&(0..text.len())))
 }
 
-/// `match self { Self::Object(object) => object, _ => unreachable!() }`
 fn gives_case(block: &syn::Block) -> bool {
-    let [Stmt::Expr(Expr::Match(m), None)] = &block.stmts[..] else { return false };
-    let [one, other] = &m.arms[..] else { return false };
-    let bound = match &one.pat {
-        Pat::TupleStruct(p) => match p.elems.first() {
-            Some(Pat::Ident(i)) if p.elems.len() == 1 => i.ident.to_string(),
-            _ => return false,
-        },
-        _ => return false,
+    kind_given(block).is_some()
+}
+
+/// `Object` for `match self { Self::Object(object) => object, _ => unreachable!() }`.
+pub fn kind_given(block: &syn::Block) -> Option<String> {
+    let [Stmt::Expr(Expr::Match(m), None)] = &block.stmts[..] else { return None };
+    let [one, other] = &m.arms[..] else { return None };
+    let Pat::TupleStruct(p) = &one.pat else { return None };
+    let bound = match p.elems.first() {
+        Some(Pat::Ident(i)) if p.elems.len() == 1 => i.ident.to_string(),
+        _ => return None,
     };
-    is_name(&m.expr, "self")
+    let is = is_name(&m.expr, "self")
         && is_name(&one.body, &bound)
         && matches!(other.pat, Pat::Wild(_))
-        && matches!(&*other.body, Expr::Macro(m) if m.mac.path.is_ident("unreachable"))
+        && matches!(&*other.body, Expr::Macro(m) if m.mac.path.is_ident("unreachable"));
+    is.then(|| p.path.segments.last().map(|s| s.ident.to_string())).flatten()
 }
 
 /// `let value = &mut values[id];`
