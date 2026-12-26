@@ -670,6 +670,31 @@ final class ClassLowering {
                 Json.list(List.of(stmt(at, Json.tuple("Expr", body))))));
     }
 
+    /** Whether the type is one of work that can split itself: {@code RecursiveTask} and its like. */
+    static boolean isForked(Type t) {
+        return t.tsym != null && List.of("java.util.concurrent.RecursiveTask", "java.util.concurrent.RecursiveAction",
+                "java.util.concurrent.ForkJoinTask").contains(t.tsym.getQualifiedName().toString());
+    }
+
+    /** What such work, which is an object of one of the program's own classes, does when it runs. */
+    private String computing(Type of, JCTree at) {
+        Type above = JavaFrontend.types.supertype(of);
+        while (!isForked(above)) {
+            above = JavaFrontend.types.supertype(above);
+        }
+        MethodSymbol compute = member((ClassSymbol) above.tsym, "compute");
+        MethodSymbol own = compute == null ? null : compute.implementation(of.tsym, JavaFrontend.types, true);
+        String name = fresh("work");
+        String work = expr(type(of), at, Json.tuple("Local", Json.string(name)));
+        Type result = own == null ? of : JavaFrontend.types.memberType(of, own).getReturnType();
+        String body = own == null || !all.ours(own.owner) ? unsupported(at, "work that has nothing to do")
+                : invoke(at, own, JavaFrontend.types.erasure(own.type), work, of, null, List.of(), null, result, false);
+        boolean nothing = result.hasTag(TypeTag.VOID);
+        return expr(Json.tuple("Fn", Json.list(List.of(type(of))), type(result)), at, Json.node("Lambda", "params",
+                Json.list(List.of(Json.object("name", Json.string(name), "ty", type(of)))), "body",
+                Json.list(List.of(stmt(at, Json.tuple(nothing ? "Expr" : "Return", body))))));
+    }
+
     /** A call of the method of a library's function type that a class or an interface of the program leaves to those below it. */
     String left(JCTree at, MethodSymbol wanted, Type from, String object, List<String> args, Type result) {
         return expr(type(result), at, Json.node("Call", "class", Json.string(all.name((ClassSymbol) from.tsym)), "on", type(from), "method",
@@ -1795,6 +1820,25 @@ final class ClassLowering {
         if (owner.getQualifiedName().contentEquals(Library.PREFIX + "java.util.AbstractList") && (name.equals("subList") || name.equals("listIterator"))
                 && siteType != null && !frozen(siteType)) {
             return unsupported(at, result, "a part of a list of the program's own, which can be changed through it");
+        }
+        if (receiver != null && siteType != null && all.ours(siteType.tsym) && isForked(owner.type) && args.isEmpty()
+                && List.of("fork", "join", "invoke", "get", "getRawResult").contains(name)) {
+            String what = name.equals("fork") || name.equals("invoke") ? name : "join";
+            return op(name.equals("fork") ? "\"Void\"" : type(result), at, "fork." + what, List.of(receiver, computing(siteType, at)));
+        }
+        if (isForked(owner.type) && name.equals("invokeAll") && args.size() == 2
+                || owner.getQualifiedName().contentEquals("java.util.concurrent.ForkJoinPool") && name.equals("invoke")) {
+            List<String> work = new ArrayList<>();
+            for (int i = 0; i < args.size() && given != null; i++) {
+                Type of = given.get(i).type;
+                if (all.ours(of.tsym)) {
+                    work.add(args.get(i));
+                    work.add(computing(of, at));
+                }
+            }
+            if (work.size() == 2 * args.size()) {
+                return op(result, at, name.equals("invoke") ? "fork.invoke" : "fork.both", work);
+            }
         }
         if (receiver != null && siteType != null && all.ours(siteType.tsym) && isThread(owner.type) && args.isEmpty()
                 && (name.equals("start") || name.equals("join"))) {
@@ -3713,7 +3757,7 @@ final class ClassLowering {
             Type s = JavaFrontend.types.supertype(self.type);
             if (all.ours(s.tsym) || Lowering.isException(s)) {
                 supers.add(type(s));
-            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !isThread(s) && !self.isAnonymous()
+            } else if (!s.tsym.getQualifiedName().contentEquals("java.lang.Object") && !isThread(s) && !isForked(s) && !self.isAnonymous()
                     && all.reached.created.contains(self)) {
                 leftOut(tree, "a class that extends " + s.tsym.getQualifiedName());
             }

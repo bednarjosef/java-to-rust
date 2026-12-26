@@ -2157,7 +2157,7 @@ impl Gen<'_> {
         } else {
             code.push_str(&format!("fn main() {{\n{start}{main}}}\n"));
         }
-        if code.contains("thread::scope") {
+        if code.contains("thread::scope") || code.contains("rayon::") {
             // Several threads can have it at once.
             code = super::ops::replace_word(&code, "Rc", "Arc");
         }

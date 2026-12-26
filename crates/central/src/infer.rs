@@ -1934,6 +1934,17 @@ impl Infer<'_> {
                 let of = self.arg(t[0], 0);
                 self.view(of)
             }
+            crate::forks::TWO => {
+                let r = out(self);
+                for (i, f) in t.iter().enumerate() {
+                    let made = self.call(*f, &[]);
+                    if e.ty != Type::Void {
+                        let to = self.arg(r, i);
+                        self.flow(made, to);
+                    }
+                }
+                r
+            }
             "task.join_all" => {
                 let r = out(self);
                 let of = self.arg(t[0], 0);

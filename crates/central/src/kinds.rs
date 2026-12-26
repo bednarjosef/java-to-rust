@@ -68,6 +68,9 @@ pub fn crates(text: &str) -> Vec<(&'static str, &'static str)> {
     if text.contains("num_traits::") {
         out.push(("num-traits", "\"0.2\""));
     }
+    if text.contains("rayon::") {
+        out.push(("rayon", "\"1\""));
+    }
     out
 }
 

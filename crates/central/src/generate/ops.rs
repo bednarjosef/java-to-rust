@@ -6616,6 +6616,7 @@ impl Gen<'_> {
             }
             "task.join_all" => {
                 let t = self.f.of(&args[0]);
+            crate::forks::TWO => out!("{}", self.at_once(e, args)),
                 let all = self.own(&args[0], t);
                 out!("{all}.into_iter().map(|task| task.join().unwrap()).collect::<Vec<_>>()")
             }
