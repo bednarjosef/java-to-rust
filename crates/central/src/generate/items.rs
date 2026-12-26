@@ -116,11 +116,13 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
         let call = format!("{name}(");
         after.iter().any(|l| l.code.contains(&call)) || main.contains(&call)
     };
-    let mut first = String::new();
+    let mut first: Vec<Shared> = Vec::new();
     let mut left = String::new();
     // What gets its value later, and whether code has run that could change any.
     let mut late: Vec<&str> = Vec::new();
     let mut open = true;
+    // What the code that is left for later reads.
+    let mut wanted: Vec<&str> = Vec::new();
     for later in &after {
         let Some((name, code)) = &later.of else {
             open = false;
@@ -136,21 +138,43 @@ fn before_the_world(mut fields: Vec<Shared>, after: Vec<Later>, main: &str) -> (
             own.push_str(part);
         }
         let known = |n: &&str| fields.iter().any(|(f, ..)| f == n) && !late.contains(n) && !calls(n);
-        let whole = open && !mentions(&own, "world") && read.iter().chain([&name.as_str()]).all(known);
+        let whole = open
+            && !mentions(&own, "world")
+            && !wanted.contains(&name.as_str())
+            && read.iter().chain([&name.as_str()]).all(known);
         if !whole {
+            // What it calls can change any of them.
+            open &= !mentions(&own, "world") && read.iter().all(|n| fields.iter().any(|(f, ..)| f == n));
+            wanted.extend(&read);
             late.push(name);
             left.push_str(&later.code);
             continue;
         }
-        for (field, _, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str())) {
+        for (field, ty, value) in fields.iter_mut().filter(|(f, ..)| f == name || read.contains(&f.as_str()))
+        {
             let new = if field == name { &own } else { &*value };
             if new != field {
-                first.push_str(&format!("let {field} = {new};\n"));
+                first.push((field.clone(), ty.clone(), new.clone()));
             }
             value.clone_from(field);
         }
     }
-    (first, fields, left)
+    // A number that a method is called on has to say of what type it is.
+    let asked = |name: &str| {
+        let method = format!("{name}.");
+        first.iter().any(|(_, _, code)| {
+            code.match_indices(&method).any(|(i, m)| {
+                !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+                    && code[i + m.len()..].starts_with(char::is_alphabetic)
+            })
+        })
+    };
+    let lets = first.iter().map(|(name, ty, code)| {
+        let number = code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '_' || c == '.');
+        let ty = if number && asked(name) { format!(": {ty}") } else { String::new() };
+        format!("let {name}{ty} = {code};\n")
+    });
+    (lets.collect(), fields, left)
 }
 
 impl Gen<'_> {
