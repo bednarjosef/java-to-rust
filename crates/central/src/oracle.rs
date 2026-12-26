@@ -1193,7 +1193,7 @@ fn place(written: &Written, e: &Complaint) -> Place {
     let at = e.spans.first().map_or(0, |s| s.0);
     let methods = innermost(&places, at).map_or_else(Vec::new, |(_, methods)| methods.to_vec());
     let first = e.message.lines().next().unwrap_or_default();
-    Place { text: e.rendered.clone(), what: format!("rustc: {first}"), methods, line: 0 }
+    Place { text: e.rendered.clone(), what: format!("rustc: {first}"), methods, ..Place::default() }
 }
 
 /// What became of some methods: from where to where it goes in the text, and the methods.

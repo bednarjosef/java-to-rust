@@ -897,7 +897,8 @@ impl Infer<'_> {
 
     /// Brings together places that hold unlike values.
     fn refuse(&mut self, text: String, what: String, line: u32) {
-        self.f.errors.push(Place { text, what, methods: vec![self.method.clone()], line });
+        let methods = vec![self.method.clone()];
+        self.f.errors.push(Place { text, what, methods, line, records: Vec::new() });
     }
 
     fn mix(&mut self, a: u32, b: u32) {

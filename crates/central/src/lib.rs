@@ -119,6 +119,7 @@ mod shortcuts;
 mod simplify;
 mod sorters;
 mod specialize;
+mod spelled;
 mod spread;
 mod still;
 mod stores;
@@ -442,8 +443,8 @@ pub fn translate(json: &str, options: &Options) -> Result<Output, Refusal> {
     any_kind::improve(&mut program);
     characters::improve(&mut program);
     ranges::count(&mut program);
-    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     delegated::improve(&mut program);
+    let apart = |done: Output| if options.one_file { done } else { done.apart(options.explain) };
     // With functions for the objects that are no more than that, if all of the program works out so. In
     // a large one something is left open either way, and starting again takes as long as all of it.
     let large = program.classes.iter().map(|c| c.methods.len()).sum::<usize>() > MANY;
@@ -691,6 +692,16 @@ fn accepted(
             of_kinds.push((repair, facts.spots(kind)));
             false
         });
+        // Records can be compared by what they are given for it.
+        if let (true, Err(refusal)) = (next.is_none(), &done) {
+            let of_places = refusal.places().iter().flat_map(|p| &p.records);
+            let records: Vec<String> =
+                of_places.collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect();
+            if spelled::improve(&mut closed, &records) {
+                first.less.push(Box::new(move |p| _ = spelled::improve(p, &records)));
+                continue;
+            }
+        }
         // What is refused of a large program is left open where it is.
         if let (true, Err(refusal)) = (large && !options.strict && next.is_none(), &done)
             && left::leave(&mut closed, refusal.places())

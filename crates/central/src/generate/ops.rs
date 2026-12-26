@@ -53,7 +53,7 @@ fn callee(v: &Val) -> String {
 }
 
 /// The elements of a list or a set that is written out, if there are some.
-fn listed(e: &Expr) -> Option<&[Expr]> {
+pub fn listed(e: &Expr) -> Option<&[Expr]> {
     let ExprKind::Op(name, args) = &e.kind else { return None };
     match (name.as_str(), &args[..]) {
         ("list.of" | "set.of" | "array.to_list", [Expr { kind: ExprKind::Items(items), .. }]) => {
@@ -369,7 +369,8 @@ impl Gen<'_> {
             let v = self.val(a, false);
             let v = if self.p.needed.contains(&a.id) { self.solid(v, false) } else { v };
             let other = self.val(b, false);
-            let (mut left, mut right) = (tight(&v.code, v.prec, ATOM), tight(&other.code, other.prec, ATOM));
+            let mut left = if v.null { self.for_equals(&v) } else { tight(&v.code, v.prec, ATOM) };
+            let mut right = self.for_equals(&other);
             if !v.null {
                 let equals = self.asks_equals(&class, &left, &right, other.null);
                 return if not { (format!("!{equals}"), UNARY) } else { (equals, ATOM) };
@@ -386,9 +387,11 @@ impl Gen<'_> {
             }
             let equals = if other.null {
                 let equals = self.asks_equals(&class, "one", "other", false);
+                let missing =
+                    if self.is_copy(one) { "one == other" } else { "one.is_none() && other.is_none()" };
                 format!(
                     "match ({left}, {right}) {{\n(Some(one), Some(other)) => {equals},\n\
-                     (one, other) => one == other,\n}}"
+                     (one, other) => {missing},\n}}"
                 )
             } else {
                 let equals = self.asks_equals(&class, "it", &right, false);
@@ -447,7 +450,7 @@ impl Gen<'_> {
         Self::compared(operands, false)
     }
 
-    /// The class of objects that are places in a pool, and equal where their own `equals` says so.
+    /// The class of objects that only their own `equals` can compare: see [`Self::told_equal`].
     fn own_equals(&self, t: Ty) -> Option<String> {
         self.says_equals(t).filter(|_| !self.f.null(t))
     }
@@ -455,7 +458,35 @@ impl Gen<'_> {
     /// The same, for one that may be missing too.
     fn says_equals(&self, t: Ty) -> Option<String> {
         let Shape::Class(c) = self.f.shape(t) else { return None };
-        (self.pooled(c) && self.asks_contents(c)).then(|| c.clone())
+        self.told_equal(c).then(|| c.clone())
+    }
+
+    /// Whether only `equals` of the program can compare the objects: as places in a pool they know
+    /// nothing of what is there, or what several places share is asked for what they hold.
+    pub fn told_equal(&self, class: &str) -> bool {
+        if self.is_exception(class) {
+            return false;
+        }
+        (self.pooled(class) || self.compared_in_world(class)) && self.asks_contents(class)
+    }
+
+    fn compared_in_world(&self, class: &str) -> bool {
+        let family = self.family(class);
+        let asks = |method: &str| {
+            let owner = family.members.iter().find_map(|m| self.p.implementation(m, method));
+            let level = |c: String| self.d.world.get(&self.group_of(&(c, method.to_string()))).copied();
+            owner.and_then(level).unwrap_or(0) > 0
+        };
+        family.form != Form::Constants && (asks("equals/1") || asks("hashCode/0"))
+    }
+
+    /// What `equals` is given: a place in a pool, or a loan.
+    pub fn for_equals(&mut self, v: &Val) -> String {
+        if self.pooled_node(v.ty) || matches!(self.f.shape(v.ty), Shape::Class(c) if self.pooled(c)) {
+            tight(&v.code, v.prec, ATOM)
+        } else {
+            self.adapt_ref(v, v.null)
+        }
     }
 
     /// Whether some object of the class is equal to another one: one whose `equals` is
@@ -1002,7 +1033,12 @@ impl Gen<'_> {
 
     pub fn need(&mut self, t: Ty, what: &'static str, depth: u32) {
         if self.contents_apart(t) {
-            self.error("a comparison of containers that hold what several places share, by what is in them");
+            let records = match self.f.shape(t) {
+                Shape::Class(c) => self.family(c).members.clone(),
+                _ => Vec::new(),
+            };
+            let what = "a comparison of containers that hold what several places share, by what is in them";
+            self.error_for(what, records);
             return;
         }
         self.need_contents(t, what, depth);
@@ -1028,6 +1064,10 @@ impl Gen<'_> {
                 }
                 return;
             }
+            if what != "Ord" && self.told_equal(c) {
+                self.error(by_their_equals(&family.name));
+                return;
+            }
             if self.is_exception(c) {
                 return;
             }
@@ -1049,9 +1089,11 @@ impl Gen<'_> {
                 return;
             }
             let equal = own(self, "equals/1");
-            // What Rust derives compares each field, as a record does.
-            let record = family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record)
-                || equal.is_some() && self.compares_all(&family);
+            // What Rust derives compares each field, as a record does that says nothing else.
+            let record = match equal {
+                None => family.members.iter().all(|m| self.p.classes[m].kind == ClassKind::Record),
+                Some(_) => self.compares_all(&family),
+            };
             if equal.is_none() && !record && family.shared {
                 self.derives.entry(index).or_default().insert(if what == "Hash" {
                     "same Hash"
@@ -1080,12 +1122,26 @@ impl Gen<'_> {
                 }
                 let mut errors = std::mem::replace(&mut self.errors, before);
                 if !errors.is_empty() {
-                    self.refused.insert((index, what), errors.iter().map(|e| e.what.clone()).collect());
+                    // Records can say it themselves, part by part.
+                    let records = |m: &&String| self.p.classes[*m].kind == ClassKind::Record;
+                    let records: Vec<String> = family.members.iter().filter(records).cloned().collect();
+                    errors = errors
+                        .into_iter()
+                        .map(|mut e| {
+                            if equal.is_none() {
+                                e.records.extend(records.iter().cloned());
+                            }
+                            e
+                        })
+                        .collect();
+                    self.refused.insert((index, what), errors.iter().cloned().collect());
                     self.errors.append(&mut errors);
                 }
             } else if let Some(refused) = self.refused.get(&(index, what)).cloned() {
                 // Here as well: each place is left open by itself.
-                refused.into_iter().for_each(|what| _ = self.error(what));
+                for Place { what, records, .. } in refused {
+                    self.error_for(what, records);
+                }
             }
             return;
         }
@@ -3203,6 +3259,10 @@ impl Gen<'_> {
             self.helpers.insert("hash_sets");
         }
         if let Shape::Class(c) = self.f.shape(t).clone() {
+            if self.told_equal(&c) {
+                self.error(by_their_equals(&c));
+                return;
+            }
             let i = self.family_index(&c);
             if self.names.contains_key(&i) {
                 self.want(Wanted::HashCode(i));
@@ -3259,14 +3319,15 @@ impl Gen<'_> {
         if v.null && self.f.null(elem) {
             return (String::new(), self.equals_element(x, elem));
         }
-        let (mut lets, mut other) = (String::new(), tight(&v.code, v.prec, ATOM));
+        let (mut lets, mut other) = (String::new(), self.for_equals(&v));
         if !crate::infer::pure(x) {
             let name = self.free_name("other");
-            lets = format!("let {name} = {};\n", v.code);
+            lets = format!("let {name} = {other};\n");
             other = name;
         }
         let test = self.asks_equals(&class, "it", &other, v.null);
-        let test = if self.f.null(elem) { format!("it.is_some_and(|it| {test})") } else { test };
+        let lent = if self.is_copy(elem) { "" } else { ".as_ref()" };
+        let test = if self.f.null(elem) { format!("it{lent}.is_some_and(|it| {test})") } else { test };
         (lets, format!("|it| {test}"))
     }
 
@@ -6894,6 +6955,13 @@ impl Gen<'_> {
             let v = g.val(a, false);
             if !v.null && matches!(g.f.shape(v.ty), Shape::Prim(Type::I32)) {
                 return v.code;
+            }
+            if let Some(class) = g.says_equals(v.ty) {
+                if !v.null {
+                    return g.asks_code(&class, &tight(&v.code, v.prec, ATOM));
+                }
+                let (it, code) = (g.for_equals(&v), g.asks_code(&class, "it"));
+                return format!("{it}.map_or(0, |it| {code})");
             }
             g.need_code(v.ty);
             let code = if g.is_copy(v.ty) { v.code.clone() } else { g.adapt_ref(&v, v.null) };

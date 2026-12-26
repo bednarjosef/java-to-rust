@@ -728,6 +728,9 @@ whole-program/KeptFunctions
 whole-program/KeptOrder
 whole-program/KeptOrders
 whole-program/KeptWhenFound
+whole-program/KeysAboutOthers
+whole-program/KeysGathered
+whole-program/KeysInRecords
 whole-program/KeysThatMayMiss
 whole-program/KeysThatSayEqual
 whole-program/KeysWithOwnEquals
@@ -803,6 +806,7 @@ whole-program/MovedEntries
 whole-program/NamedAfterwards
 whole-program/NamedAtTheirStart
 whole-program/NamedInTests
+whole-program/NamedKeys
 whole-program/NamesGivenLater
 whole-program/NamesInSets
 whole-program/NamesInText
@@ -892,6 +896,7 @@ whole-program/ReceiverFirst
 whole-program/RecordsFromRows
 whole-program/RecordsInBytes
 whole-program/RecordsInTables
+whole-program/RecordsThatSayEqual
 whole-program/RefinedInPlace
 whole-program/RegisteredWhileMade
 whole-program/ReturnedCastOfBorrowedParameter

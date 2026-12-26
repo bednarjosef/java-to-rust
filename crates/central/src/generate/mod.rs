@@ -296,7 +296,7 @@ pub struct Gen<'a> {
     pub failures: Arc<Failures>,
     pub errors: BTreeSet<Place>,
     /// What comparing or hashing the objects of a family is refused for.
-    refused: HashMap<(usize, &'static str), Vec<String>>,
+    refused: HashMap<(usize, &'static str), Vec<Place>>,
     /// The tests an arm still needs, for what its pattern cannot look at.
     pub deeper: Vec<String>,
     /// Whether to leave a mark at each place that has another form to fall back to.
@@ -799,6 +799,14 @@ impl<'a> Gen<'a> {
         self.error_in(what, vec![self.method.clone()])
     }
 
+    /// One that is gone if the records say themselves what is equal to them.
+    pub fn error_for(&mut self, what: impl Into<String>, records: Vec<String>) {
+        let before = std::mem::take(&mut self.errors);
+        self.error(what);
+        let errors = std::mem::replace(&mut self.errors, before);
+        self.errors.extend(errors.into_iter().map(|e| Place { records: records.clone(), ..e }));
+    }
+
     /// One that is gone only when all of the methods are left open.
     pub fn error_in(&mut self, what: impl Into<String>, methods: Vec<MethodKey>) -> String {
         let place = if self.line > 0 {
@@ -808,7 +816,7 @@ impl<'a> Gen<'a> {
         };
         let what = what.into();
         let text = format!("{place}{what}");
-        self.errors.insert(Place { text, what, methods, line: self.line });
+        self.errors.insert(Place { text, what, methods, line: self.line, records: Vec::new() });
         "unreachable!()".to_string()
     }
 

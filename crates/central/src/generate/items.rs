@@ -1258,6 +1258,10 @@ impl Gen<'_> {
     /// `other`: the name of its parameter, and what reads a copy through it.
     fn of_objects(&mut self, i: usize, method: &str, ret: Ret, other: &str, star: &str) -> String {
         let (owners, all) = self.implementations(i, method);
+        if !all && !owners.is_empty() && matches!(method, "equals/1" | "hashCode/0") {
+            let name = self.plan.families[i].name.clone();
+            self.error(format!("comparing objects of {name}, where not all say what is equal"));
+        }
         let Some((first, _)) = owners.first() else {
             // An enum's own name.
             self.derives.entry(i).or_default().insert("name");
@@ -1541,7 +1545,12 @@ impl Gen<'_> {
             let n = g.f.node(t);
             if let Shape::Class(c) = &n.shape {
                 let family = g.family(c);
-                let records = || family.members.iter().all(|m| g.p.classes[m].kind == ClassKind::Record);
+                let records = || {
+                    family.members.iter().all(|m| {
+                        g.p.classes[m].kind == ClassKind::Record
+                            && g.p.implementation(m, "equals/1").is_none()
+                    })
+                };
                 // One that has an equality of its own has all of it.
                 return !g.is_exception(c)
                     && !family.members.is_empty()
