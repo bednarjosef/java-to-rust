@@ -35,6 +35,7 @@ pub fn defaulted(text: &str, refused: &HashSet<String>) -> Option<(String, HashS
                     let (Some(name), Some(ty)) = (&f.ident, inside(&f.ty, "Option")) else { continue };
                     let ty = match &text[at(ty)] {
                         "String" => "&str",
+                        ty if ty.starts_with("&'static ") => ty,
                         ty if copied.contains(ty) => ty,
                         _ => continue,
                     };
