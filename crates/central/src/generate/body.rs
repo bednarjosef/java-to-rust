@@ -1402,7 +1402,14 @@ impl Gen<'_> {
                         stays &= !matches!(&target.kind, ExprKind::Index { array, .. }
                             if self.f.root(self.f.of(array).node) == kind);
                     }
-                    ExprKind::Call { .. } | ExprKind::New { .. } => stays &= own,
+                    ExprKind::Call { .. } | ExprKind::New { .. } => {
+                        // Nothing that runs meanwhile puts another row there, or moves the rows.
+                        let kinds = [kind, self.f.root(ty.node)];
+                        stays &= own
+                            || crate::there::targets(self.p, e)
+                                .iter()
+                                .all(|k| !kinds.iter().any(|n| self.plan.resizes(k, *n)));
+                    }
                     _ => {}
                 }
             },

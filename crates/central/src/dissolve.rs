@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// them fails.
 pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool> {
     type Step = (&'static str, fn(&mut Closed) -> bool);
-    let steps: [Step; 23] = [
+    let steps: [Step; 24] = [
         ("nobody", crate::nobody::without),
         ("aliases", crate::aliases::without),
         ("iterators", crate::iterators::alone),
@@ -38,6 +38,7 @@ pub fn dissolve(p: &mut Closed, idle: &mut HashSet<&'static str>) -> Option<bool
         ("results", results),
         ("receivers", receivers),
         ("unread", unread),
+        ("unheard", crate::unheard::unheard),
         ("quiet", quiet),
         ("over nothing", over_nothing),
         ("stores", stores),
@@ -75,12 +76,12 @@ pub struct Wanted {
 }
 
 impl Wanted {
-    fn contains(&self, e: &ExprId) -> bool {
+    pub fn contains(&self, e: &ExprId) -> bool {
         self.needed.contains(e)
     }
 }
 
-fn wanted(p: &Closed) -> Wanted {
+pub fn wanted(p: &Closed) -> Wanted {
     let caught = crate::tidy::caught(p);
     let needed = if caught.contains("Null") { p.needed.clone() } else { HashSet::new() };
     let places = ["ArrayIndex", "Index", "TextIndex"].iter().any(|k| caught.contains(k));
@@ -175,7 +176,7 @@ pub fn made_empty(name: &str) -> bool {
 
 /// Whether the operation makes a container of what is in another, and asks nothing of the values but
 /// their hash codes.
-fn copies(name: &str) -> bool {
+pub fn copies(name: &str) -> bool {
     let ordered = name.ends_with("_tree") || name.starts_with("heap.") || name.starts_with("array.");
     let (_, what) = name.split_once('.').unwrap_or(("", name));
     what.starts_with("copy") && !ordered || what == "frozen_copy" || name == "array.clone"
@@ -2686,8 +2687,9 @@ pub fn what_acts<'e>(e: &'e Expr, wanted: &Wanted) -> Option<&'e Expr> {
 }
 
 /// The container that a statement only puts something into, and what it puts there.
-fn put_into(e: &Expr) -> Option<(&Expr, &[Expr])> {
-    const PUTS: [&str; 19] = [
+pub fn put_into(e: &Expr) -> Option<(&Expr, &[Expr])> {
+    const PUTS: [&str; 20] = [
+        "clear",
         "array.push",
         "deque.clear",
         "deque.offer",
@@ -2710,7 +2712,7 @@ fn put_into(e: &Expr) -> Option<(&Expr, &[Expr])> {
     ];
     let ExprKind::Op(op, args) = &e.kind else { return None };
     let (on, what) = args.split_first()?;
-    (PUTS.contains(&op.as_str()) && matches!(on.kind, ExprKind::Local(_))).then_some((on, what))
+    PUTS.contains(&op.as_str()).then_some((on, what))
 }
 
 /// Takes away the locals that are only given values, or read for nothing but the next one, as a sum

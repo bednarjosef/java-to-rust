@@ -16,10 +16,10 @@ use crate::generate::narrowed::{self, Less};
 use crate::generate::{Gen, Written, together};
 use crate::generate::{
     added, adders, alike, arms, asides, assured, attempted, branches, cases, caught, certain, chained,
-    changed, direct, displayed, fields, first, flat, function_names, gathered, goes_last, guarded, guards,
-    hashes, holders, iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods, named,
-    one_name, otherwise, outright, owned, parted, passes_on, peeks, pieces, placed, plainly, repeated, root,
-    selected, shorter, spared, spelled, stacks, steady, stripped, sure, syntax, tails, through, twins,
+    changed, defaulted, direct, displayed, fields, first, flat, function_names, gathered, goes_last, guarded,
+    guards, hashes, holders, iterated, itself, locks, lone, looked, lookups, maker, matched, maybe, methods,
+    named, one_name, otherwise, outright, owned, parted, passes_on, peeks, pieces, placed, plainly, repeated,
+    root, selected, shorter, spared, spelled, stacks, steady, stripped, sure, syntax, tails, through, twins,
     unbraced, uncopied, unfolded, unlocked, unused, usual, walked, which, whole,
 };
 use crate::infer::Facts;
@@ -783,6 +783,7 @@ impl Oracle<'_> {
         let main = self.where_fine(main, &support, &dressed::counted)?;
         let main = self.where_fine(main, &support, &dressed::owned)?;
         let main = self.where_fine(main, &support, &dressed::taking)?;
+        let main = self.where_fine(main, &support, &defaulted::defaulted)?;
         let in_hex: Act = &|main, refused| dressed::in_hex(main, &self.closed.hex, refused);
         let main = self.where_fine(main, &support, in_hex)?;
         let main = self.used(main, &support)?;

@@ -6,6 +6,7 @@ mod closures;
 mod counted;
 mod derives;
 mod fields;
+mod found;
 mod loops;
 mod numbers;
 mod order;
@@ -30,6 +31,7 @@ pub fn dressed(main: String, support: Option<String>) -> (String, Option<String>
         fields::in_order,
         bytes::bytes,
         plain::unwrapped,
+        found::at_once,
         plain::called,
         plain::short,
         closures::named,
@@ -59,6 +61,7 @@ pub fn touch(name: &str, text: &str) -> Option<String> {
         "derives" => Some(derives::shown(text.to_string(), None).0),
         "direct" => fields::direct(text),
         "fields" => fields::in_order(text),
+        "found" => found::at_once(text),
         "first" => order::made_first(text),
         "loops" => Some(loops::taking(text, &HashSet::new())?.0),
         "order" => order::together(text),
