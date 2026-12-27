@@ -128,9 +128,13 @@ impl Gen<'_> {
             .then(|| args[0].clone())
     }
 
-    /// Two places have the same elements from here on, which is one thing where they can change.
+    /// Two places have the same elements from here on, which is one thing where they can change. An
+    /// array without elements cannot.
     pub fn held_twice(&mut self, from: &Expr, elem: Ty) {
-        if self.is_value(elem) || self.emptied.iter().chain(&self.given_up).any(|p| same_spot(p, from)) {
+        if self.is_value(elem)
+            || crate::sentinels::stands_alone(from)
+            || self.emptied.iter().chain(&self.given_up).any(|p| same_spot(p, from))
+        {
             return;
         }
         if let Some(r) = self.sharing(elem) {

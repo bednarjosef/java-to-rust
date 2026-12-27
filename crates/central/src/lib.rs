@@ -175,6 +175,7 @@ mod truths;
 mod turned;
 mod twice;
 mod unchanged;
+mod unheard;
 mod unions;
 mod unrelated;
 mod until;
@@ -415,10 +416,10 @@ impl Output {
 pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
         added, adders, alike, apart, asides, assured, attempted, branches, cases, caught, certain, chained,
-        changed, direct, displayed, fields, flat, function_names, gathered, goes_last, guarded, guards,
-        heads, itself, locks, lone, looked, lookups, maker, matched, maybe, one_name, otherwise, passes_on,
-        peeks, pieces, placed, plainly, repeated, selected, shorter, spared, spelled, steady, stripped, sure,
-        tails, through, twins, unbraced, unlocked, unused, usual, walked, which, whole,
+        changed, defaulted, direct, displayed, fields, flat, function_names, gathered, goes_last, guarded,
+        guards, heads, itself, locks, lone, looked, lookups, maker, matched, maybe, one_name, otherwise,
+        passes_on, peeks, pieces, placed, plainly, repeated, selected, shorter, spared, spelled, steady,
+        stripped, sure, tails, through, twins, unbraced, unlocked, unused, usual, walked, which, whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -427,6 +428,7 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "assured" => assured::assured(text),
         "certain" => certain::certain(text, &none),
         "chained" => chained::chained(text),
+        "defaulted" => defaulted::defaulted(text, &none).map(|(new, _)| new),
         "direct" => direct::direct(text),
         "displayed" => displayed::displayed(text, &none).map(|(new, _)| new),
         "elements" => steady::elements(text, &none),
