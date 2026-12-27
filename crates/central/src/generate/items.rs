@@ -2406,7 +2406,7 @@ impl Gen<'_> {
         }
         let world = !self.pools.is_empty() || !statics.is_empty();
         if world {
-            code.push_str("/// Everything that the functions of the program share.\nstruct World {\n");
+            code.push_str("struct World {\n");
             for (ty, name) in &self.pools {
                 code.push_str(&format!("{name}: Vec<{ty}>,\n"));
             }

@@ -12,7 +12,7 @@ import sys
 import traceback
 
 from modules import linked
-from output import Output
+from output import Output, in_hex
 from program import Declared
 from scopes import Refused
 from shapes import Again, Types
@@ -23,6 +23,7 @@ sys.setrecursionlimit(20_000)
 def core(file):
     text = file.read_text()
     tree = linked(file, text)
+    hexadecimal = in_hex(tree)
     types = Types()
     found = -1
     while found < types.found:
@@ -30,7 +31,7 @@ def core(file):
         # An empty dict or `None` can say later what it is: then everything is read again.
         types.start()
         try:
-            return Output(Declared(tree, types), file, text).program()
+            return Output(Declared(tree, types), file, text).program(hexadecimal)
         except Again:
             continue
     raise Refused(tree, "types that do not settle")

@@ -1138,5 +1138,9 @@ Table {{ name, a: 0, b: 0, c: 1, d: 0, e: 0, f: 0, g: false, rows: Vec::new() }}
         let new = defaults(&text).unwrap();
         assert!(new.contains("#[derive(Clone, Debug, Default)]"));
         assert!(new.contains("Table {\nname,\nc: 1,\n..Default::default()\n}"), "{new}");
+        let pair = "struct Pair {\na: i32,\nb: String,\nc: bool,\n}\nfn pair() -> Pair {
+Pair { a: 0, b: String::new(), c: false }\n}\n";
+        assert!(defaults(pair).unwrap().contains("{\nPair::default()\n}"));
+        assert_eq!(defaults(&pair.replace("a: 0", "a: 1")), None);
     }
 }

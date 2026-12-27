@@ -8,6 +8,7 @@ pub mod known_bodies;
 mod stepped;
 
 use crate::afresh::Links;
+use crate::dressed;
 use crate::generate::Wanted;
 use crate::generate::closing;
 use crate::generate::ids::{self, Pool};
@@ -779,6 +780,11 @@ impl Oracle<'_> {
         let one_name: Step = &|main, support| Some((one_name::one_name(main)?, support));
         let again = [certain, assured, sure, guarded, repeated, plain, maybe, one_name];
         let (main, support) = self.stepped(texts.main.clone(), texts.support.clone(), &[(&again, false)])?;
+        let main = self.where_fine(main, &support, &dressed::counted)?;
+        let main = self.where_fine(main, &support, &dressed::owned)?;
+        let main = self.where_fine(main, &support, &dressed::taking)?;
+        let in_hex: Act = &|main, refused| dressed::in_hex(main, &self.closed.hex, refused);
+        let main = self.where_fine(main, &support, in_hex)?;
         let main = self.used(main, &support)?;
         let uncalled: Step = &|main, support| Some((unused::uncalled(main)?, support));
         let (main, support) = self.but_refused((main, support), uncalled)?;

@@ -42,11 +42,24 @@ LIBRARY = {"pattern": "Pattern", "captures": "Captures", "found": "Found", "line
 NAMES = {"Bool": "bool", "Char": "str", "I64": "int", "F64": "float", "Str": "str"}
 
 
+def in_hex(tree):
+    """The ints that the program writes in base 16, and never in base 10."""
+    lines = {}
+    written = {True: set(), False: set()}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and type(n.value) is int and n.value < 1 << 63 and hasattr(n, "source"):
+            if n.source not in lines:
+                lines[n.source] = n.source.read_bytes().splitlines()
+            start = lines[n.source][n.lineno - 1][n.col_offset:][:2]
+            written[start.lower() == b"0x"].add(n.value)
+    return sorted(written[True] - written[False])
+
+
 class Output(Lowering):
     def __init__(self, declared, file, text):
         super().__init__(declared, file)
 
-    def program(self):
+    def program(self, hex):
         d = self.d
         d.scopes()
         self.find_globals()
@@ -79,6 +92,7 @@ class Output(Lowering):
             "failures": {k: c for k, (c, _) in FAILURES.items()},
             "messages": messages,
             "names": NAMES,
+            "hex": hex,
             "command": self.command_core(),
             "classes": classes,
         }

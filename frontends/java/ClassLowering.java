@@ -1095,6 +1095,27 @@ final class ClassLowering {
         };
     }
 
+    private String written(JCLiteral l) {
+        written(l, l.getValue());
+        return literal(l.getValue(), l.type, l);
+    }
+
+    /** Remembers whether the source writes a whole number, or what it is worked out from, in base 16. */
+    private void written(JCTree e, Object value) {
+        JCCompilationUnit unit = all.unitOf.get(self);
+        if (unit == null || !(value instanceof Integer || value instanceof Long)) {
+            return;
+        }
+        boolean[] hex = {false};
+        new com.sun.tools.javac.tree.TreeScanner() {
+            @Override
+            public void visitLiteral(JCLiteral l) {
+                hex[0] |= l.typetag != TypeTag.CLASS && Lowering.isHex(unit, l.getStartPosition());
+            }
+        }.scan(e);
+        (hex[0] ? JavaFrontend.hex : JavaFrontend.decimal).add(((Number) value).longValue());
+    }
+
     /** Whether the expression names a constant of the program, which the output keeps by its name. */
     boolean namesConstant(JCTree e) {
         boolean[] found = {false};
@@ -1118,11 +1139,12 @@ final class ClassLowering {
         }
         Object constant = e.type == null ? null : e.type.constValue();
         if (constant != null && !(e instanceof JCLiteral) && !namesConstant(e)) {
+            written(e, constant);
             return literal(constant, e.type, e);
         }
         return switch (e) {
             case JCParens p -> value(p.expr);
-            case JCLiteral l -> l.type.hasTag(TypeTag.BOT) ? expr("\"Null\"", l, "\"Null\"") : literal(l.getValue(), l.type, l);
+            case JCLiteral l -> l.type.hasTag(TypeTag.BOT) ? expr("\"Null\"", l, "\"Null\"") : written(l);
             case JCIdent id -> ident(id);
             case JCFieldAccess s -> select(s);
             case JCBinary b -> binary(b);

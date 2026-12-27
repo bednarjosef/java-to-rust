@@ -52,6 +52,7 @@ interface; its types are the reference. Python's:
 | `messages` | what those say; `{}` is the value they are about, `{text}` its text | `"Index": "list index out of range"` |
 | `names` | what the program calls plain types | `"I64": "int"` |
 | `containers` | interfaces that containers have as well as classes, and the operations that their methods are then; a function that takes one names the function for a container | none; Java's `Iterable` |
+| `hex` | the whole numbers that the source writes in base 16, and nowhere in base 10 | `0xFFFF` |
 | `classes` | the classes, with fields and methods | one for the module, one for each `class` |
 
 **Everything has a type.** Each expression carries its type (`t`) and line (`l`). Numbers have a
@@ -437,10 +438,30 @@ A failure holds what its message is made of, and its `Display` has the words
 rustfmt and clippy's own suggestions come after that, if they are installed; a statement with a text in it
 that is too long for a line is laid out as if the text were short. A suggestion that the program
 does not build with is found by the function that the error is in, all such functions at once. Some of the
-steps come once more at the end, for what the suggestions have made simpler. Of a large program, clippy
+steps come once more at the end, for what the suggestions have made simpler, and with them those that would
+be in the way of others earlier: a function owns what it makes, `let mut game = Game::new();`, and lends it,
+`play(&mut game)` ([`owned.rs`](../crates/central/src/dressed/owned.rs)); a loop takes a list that nobody needs
+after it, `for word in words` ([`loops.rs`](../crates/central/src/dressed/loops.rs)); a place is used before it
+is counted on ([`counted.rs`](../crates/central/src/dressed/counted.rs)); and a number is in base 16 where
+the source has it so ([`numbers.rs`](../crates/central/src/dressed/numbers.rs)). Of a large program, clippy
 sees all at first and at the end, and in between what it does not know yet. If all of the text does not
 build in the end though the parts did, what made it so is done again with rustc looking at everything
 each time.
+
+The last touches need no word of rustc's ([`dressed.rs`](../crates/central/src/dressed.rs)). Until then, some
+things look the same everywhere, so that the steps can go by them: what a closure gets is `it`, and what a
+constructor makes is `this`. Now each has a name for what it is, `units.iter().any(|unit| unit.near)`
+([`closures.rs`](../crates/central/src/dressed/closures.rs),
+[`plain.rs`](../crates/central/src/dressed/plain.rs)). A variant with one part has a name for it only if that
+says something, `Num(i32)` but `Expired { minutes: i32 }`
+([`variants.rs`](../crates/central/src/dressed/variants.rs)); a type stands next to what is implemented for it,
+in one `impl` that starts with the functions that make one
+([`order.rs`](../crates/central/src/dressed/order.rs)), can be shown with `{:?}` if all that is
+in it can ([`derives.rs`](../crates/central/src/dressed/derives.rs)), and is made with its parts in their
+order ([`fields.rs`](../crates/central/src/dressed/fields.rs)). A function that looks at the bytes of a text at
+several places has them as `bytes` ([`bytes.rs`](../crates/central/src/dressed/bytes.rs)). Blocks of ten lines or more have empty lines
+between their parts, by the kinds of the statements and by whether the next one uses what the ones before it
+have made ([`paragraphs.rs`](../crates/central/src/dressed/paragraphs.rs)).
 
 A program of more than about 1,200 lines that is written to a project is in several files, each about
 one subject ([`files.rs`](../crates/central/src/files.rs)). They follow from who names whom in the Rust,
