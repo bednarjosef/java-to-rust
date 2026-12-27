@@ -2428,8 +2428,8 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 mod tests {
     #[test]
     fn a_test_for_a_pattern_and_more_is_written_on_several_lines() {
-        let text = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live].iter().filter(|&&entity| matches!(&self.entities[entity].kind, Kind::Tower(tower) if tower.placed_side == self.enemy)).count()\n    }\n}\n";
-        let good = "impl W {\n    fn count(&self) -> usize {\n        self.lives[self.holder.live]\n            .iter()\n            .filter(|&&entity| {\n                matches!(\n                    &self.entities[entity].kind,\n                    Kind::Tower(tower) if tower.placed_side == self.enemy\n                )\n            })\n            .count()\n    }\n}\n";
+        let text = "impl W {\n    fn count(&self) -> usize {\n        self.lists[self.holder.live].iter().filter(|&&record| matches!(&self.articles[record].kind, Kind::Table(table) if table.placed_side == self.owner)).count()\n    }\n}\n";
+        let good = "impl W {\n    fn count(&self) -> usize {\n        self.lists[self.holder.live]\n            .iter()\n            .filter(|&&record| {\n                matches!(\n                    &self.articles[record].kind,\n                    Kind::Table(table) if table.placed_side == self.owner\n                )\n            })\n            .count()\n    }\n}\n";
         assert_eq!(super::format(text), good);
         assert_eq!(super::format(good), good);
     }

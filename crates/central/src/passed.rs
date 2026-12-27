@@ -1,5 +1,5 @@
-//! Parameters that say nothing new. Where each call hands over `battle` and `battle.random`, the
-//! method can ask the battle: one parameter less, and the battle can own what is only its own.
+//! Parameters that say nothing new. Where each call hands over `order` and `order.customer`, the
+//! method can ask the order: one parameter less, and the order can own what is only its own.
 
 use crate::dissolve::Made;
 use crate::generate::{same_value, unwrapped};

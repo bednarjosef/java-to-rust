@@ -1,11 +1,11 @@
 //! Builders, which languages without named arguments have so that a call can say what it gives:
-//! `Card.builder().name("Knight").cost(3).build()`. Rust has a word for that, the struct itself:
-//! `Card { name: "Knight", cost: 3, .. }`.
+//! `Book.builder().title("Emma").price(3).build()`. Rust has a word for that, the struct itself:
+//! `Book { title: "Emma", price: 3, .. }`.
 //!
 //! A chain of calls that starts with a new builder, sets some of its fields and ends with what is
 //! built from them is one `new` of that, by a constructor that takes what the chain sets, in the
 //! chain's order, and gives the rest what the builder starts with. The same goes for a chain that
-//! starts with what a whole object has: `card.toBuilder().cost(4).build()`.
+//! starts with what a whole object has: `book.toBuilder().price(4).build()`.
 //!
 //! Where a builder does more than to set fields, or any other object gives itself back so that the next
 //! call can follow, the chain is a step at a time, `builder.stop("Mill"); builder.fare(3);`, and there is

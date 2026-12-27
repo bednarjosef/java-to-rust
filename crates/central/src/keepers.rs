@@ -2,11 +2,11 @@
 //! is in them instead.
 //!
 //! ```text
-//! Unit(int id) { this.id = id; this.weapon = new Weapon(this); }   // reads unit.id
+//! Order(int id) { this.id = id; this.receipt = new Receipt(this); }   // reads order.id
 //! ```
 //!
-//! is `Unit { id, weapon: Weapon { unit_id: id } }`: a part that leads back to what it is a part of
-//! needs a list of all units and the place in it where that one is.
+//! is `Order { id, receipt: Receipt { order_id: id } }`: a part that leads back to what it is a part of
+//! needs a list of all orders and the place in it where that one is.
 
 use crate::construct;
 use crate::ir::*;

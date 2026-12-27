@@ -62,7 +62,7 @@ pub fn named(
         !words.contains(name) || name == "World" && whole.first().is_some_and(|c| short(c) == name)
     };
     let of = ways.into_iter().find(|of| free(of) && of.starts_with(char::is_uppercase))?;
-    // `battle` for a `Standard1v1Battle`: what it is, without what kind of one.
+    // `ledger` for a `DoubleEntryLedger`: what it is, without what kind of one.
     let whole = snake(&of);
     let noun = whole.rsplit('_').next().unwrap_or(&whole);
     let mut locals = Locals::default();

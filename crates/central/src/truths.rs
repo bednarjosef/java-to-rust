@@ -4,7 +4,7 @@
 //!
 //! A number that something counts, prints or finds a place with stays one, and so does all that gets
 //! its value from it or gives it one. Where nothing says that the two mean no and yes, they can as well
-//! be two players: those stay, too.
+//! be two columns: those stay, too.
 
 use crate::dissolve::{Numbers, is_fixed};
 use crate::infer::Facts;

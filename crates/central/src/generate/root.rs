@@ -1,5 +1,5 @@
-//! A program with one object that all the others belong to, such as a battle, has all that it shares
-//! in that object: `battle.run()`, with `self.units[unit]` in it, for `world.run(battle)`.
+//! A program with one object that all the others belong to, such as a ledger, has all that it shares
+//! in that object: `ledger.run()`, with `self.accounts[account]` in it, for `world.run(ledger)`.
 
 use super::edits::{At, Edits, at};
 use super::ids::Pool;
@@ -478,7 +478,7 @@ impl<'a> Walk<'a> {
         self.fewer(paren.span, left, args.len());
     }
 
-    /// What takes the place of the statements that make the object: `let mut battle = Battle { .. };`.
+    /// What takes the place of the statements that make the object: `let mut ledger = Ledger { .. };`.
     fn makes(&mut self, stmts: &'a [syn::Stmt], i: usize) -> Option<usize> {
         let push = |s: &'a syn::Stmt| match s {
             syn::Stmt::Expr(Expr::MethodCall(c), _)
@@ -488,7 +488,7 @@ impl<'a> Walk<'a> {
             }
             _ => None,
         };
-        // `let battle = Battle { .. };` can come before `world.battles.push(battle);`.
+        // `let ledger = Ledger { .. };` can come before `world.ledgers.push(ledger);`.
         let named = match &stmts[i] {
             syn::Stmt::Local(l) => match (&l.pat, &l.init) {
                 (syn::Pat::Ident(n), Some(init)) => Some((n.ident.to_string(), &*init.expr)),

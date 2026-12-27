@@ -353,22 +353,22 @@ mod tests {
         let zeros =
             |but: usize| -> String { (0..24).filter(|i| *i != but).map(|i| format!("n{i}: 0, ")).collect() };
         let text = format!(
-            "struct Unit {{ name: String, kind: Kind, owner: usize, {} }}\n\
-             fn a(name: String) -> Unit {{ Unit {{ name, kind: Kind::Tower, owner: usize::MAX, n3: 7, {} }} }}\n\
-             fn b(name: String, n: i32) -> Unit {{ Unit {{ name, kind: Kind::Troop(n), owner: usize::MAX, n5: n, {} }} }}\n",
+            "struct Item {{ name: String, kind: Kind, owner: usize, {} }}\n\
+             fn a(name: String) -> Item {{ Item {{ name, kind: Kind::Folder, owner: usize::MAX, n3: 7, {} }} }}\n\
+             fn b(name: String, n: i32) -> Item {{ Item {{ name, kind: Kind::File(n), owner: usize::MAX, n5: n, {} }} }}\n",
             fields.join(", "),
             zeros(3),
             zeros(5)
         );
         let new = mostly(&text).expect("most fields are zero");
         assert!(new.contains("fn new(kind: Kind) -> Self {\nSelf {\nname: String::new(),\nkind,\nowner: usize::MAX,\nn0: 0,"), "{new}");
-        assert!(new.contains("{ Unit { name, n3: 7, ..Unit::new(Kind::Tower) } }"), "{new}");
-        assert!(new.contains("{ Unit { name, n5: n, ..Unit::new(Kind::Troop(n)) } }"), "{new}");
+        assert!(new.contains("{ Item { name, n3: 7, ..Item::new(Kind::Folder) } }"), "{new}");
+        assert!(new.contains("{ Item { name, n5: n, ..Item::new(Kind::File(n)) } }"), "{new}");
         assert_eq!(mostly(&new), None);
         // What is worked out after the kind can see what that did.
-        let late = text.replace("n5: n,", "n5: next(),").replace("Kind::Troop(n)", "troop()");
+        let late = text.replace("n5: n,", "n5: next(),").replace("Kind::File(n)", "file()");
         let late = mostly(&late).expect("the first of them can still take it");
-        assert!(late.contains("kind: troop(), owner: usize::MAX, n5: next(), n0: 0"), "{late}");
-        assert!(mostly(&text.replace("Kind::Troop(n)", "troop()")).is_some());
+        assert!(late.contains("kind: file(), owner: usize::MAX, n5: next(), n0: 0"), "{late}");
+        assert!(mostly(&text.replace("Kind::File(n)", "file()")).is_some());
     }
 }

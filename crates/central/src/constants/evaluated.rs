@@ -1,5 +1,5 @@
 //! A static whose value is a number or a text that takes work to find, such as
-//! `KING_TOWER = Functions.id("king_tower")`, is known when the program is ported: the work is done here,
+//! `EURO = Currencies.id("euro")`, is known when the program is ported: the work is done here,
 //! and the static is written out. What the work needs - tables, objects, calls - is run as the program
 //! would run it, in the order of the statics. Whatever this does not know ends the work, and the static
 //! stays as it is.

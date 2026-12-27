@@ -1,5 +1,5 @@
 //! A number or a text that several classes declare, each for itself, under the same name is declared
-//! once: `TICK_MS`, where Java has a private one in each class that counts in ticks.
+//! once: `PAGE_SIZE`, where Java has a private one in each class that counts in pages.
 
 use crate::ir::*;
 use crate::specialize::Closed;

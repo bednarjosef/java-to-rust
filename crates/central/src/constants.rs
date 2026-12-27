@@ -3,7 +3,7 @@
 //!
 //! - `checked`: an object whose constructor finds nothing wrong with such values is written out, too.
 //! - `evaluated`: a number or a text that takes calls and tables to find is found when the program is
-//!   ported: `const KING_TOWER: i32 = 31`.
+//!   ported: `const EURO: i32 = 31`.
 //! - `filled`: a block of code that only puts such values into a table is part of the table's value.
 //! - `sets`: one that is only asked whether it has something is a list: `const KEYWORDS: [&str; 4]`, and
 //!   `KEYWORDS.contains(&word)`. Looking through a few values is quicker than hashing one.

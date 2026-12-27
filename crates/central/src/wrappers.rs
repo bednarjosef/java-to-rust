@@ -3,8 +3,8 @@
 //! that they were made with: that list or text goes where the object did.
 //!
 //! And an object of an inner class that has nothing but the object around it is that object: the host
-//! that a hook asks for what it has to know of the tower that threw it, `new HookHost() { .. }` in the
-//! tower, is the tower, and what it answers are methods of the tower.
+//! that a reader asks for what it has to know of the page it reads, `new PageSource() { .. }` in the
+//! page, is the page, and what it answers are methods of the page.
 
 use crate::dissolve::takes_fields;
 use crate::ir::*;

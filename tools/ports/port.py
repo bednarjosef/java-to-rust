@@ -205,4 +205,5 @@ def main():
         print(f"{name}: {port(name, central, work, options, main)}", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

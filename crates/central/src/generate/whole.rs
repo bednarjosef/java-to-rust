@@ -347,7 +347,7 @@ mod tests {
                  impl View {{ fn new() -> Self {{ Self {{ name: String::new(), side: 0 }} }} }}\n\
                  impl World {{\nfn add_view(&mut self, view: View) -> usize {{\nself.views.push(view);\n\
                  self.views.len() - 1\n}}\n\
-                 fn tower(&mut self, name: String) -> usize {{\n{made}view\n}}\n}}\n"
+                 fn page(&mut self, name: String) -> usize {{\n{made}view\n}}\n}}\n"
             )
         };
         let old = "let view = self.add_view(View::new());\nlet this = &mut self.views[view];\n\

@@ -1,7 +1,7 @@
 //! A name for what an object's kind has, where several statements in a row are about it.
 //!
-//! `self.projectile_mut().x = x; self.projectile_mut().y = y;` asks each time what kind of object it is.
-//! With `let projectile = self.projectile_mut();` it is asked once, for as long as nothing else needs
+//! `self.circle_mut().x = x; self.circle_mut().y = y;` asks each time what kind of object it is.
+//! With `let circle = self.circle_mut();` it is asked once, for as long as nothing else needs
 //! the object.
 
 use super::elements::{Need, Needs, Reads, Takes, head};
@@ -48,7 +48,7 @@ fn gives(sig: &syn::Signature, block: &Block) -> bool {
     lends && lent && sig.inputs.len() == 1 && m.arms.iter().all(|a| a.guard.is_none() && known(&a.body))
 }
 
-/// `unit.projectile_mut()`: where it is, the local, the kind's name, and whether it is changed.
+/// `device.circle_mut()`: where it is, the local, the kind's name, and whether it is changed.
 struct Asked {
     at: At,
     on: At,
@@ -142,7 +142,7 @@ fn named(
     Some(edits.rendered(&(0..text.len())))
 }
 
-/// `projectile`; `run` rather than `goblin_drill_relocate_run`.
+/// `circle`; `run` rather than `monthly_report_export_run`.
 fn names(part: &str) -> Vec<String> {
     let last = part.rsplit('_').next().unwrap_or(part).to_string();
     let long = part.matches('_').count() > 1;
@@ -204,7 +204,7 @@ fn longest<'a>(
     best
 }
 
-/// `let unit = &mut world.units[id]; let run = unit.run_mut();` without a name for what is only there
+/// `let device = &mut world.units[id]; let run = device.run_mut();` without a name for what is only there
 /// to find the other.
 fn direct(text: &str) -> Option<String> {
     let f: ImplItemFn = syn::parse_str(text).ok()?;
@@ -244,13 +244,13 @@ fn direct(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const HEAD: &str = "struct Unit {\nx: i32,\nkind: UnitKind,\n}\n
-enum UnitKind {\nTower(Tower),\nMover(Mover),\n}\n
-struct Tower {\nheight: i32,\n}\n
+    const HEAD: &str = "struct Device {\nx: i32,\nkind: DeviceKind,\n}\n
+enum DeviceKind {\nFrame(Frame),\nMover(Mover),\n}\n
+struct Frame {\nheight: i32,\n}\n
 struct Mover {\nspeed: i32,\nturn: i32,\n}\n
-impl Unit {\nfn mover(&self) -> &Mover {\nmatch &self.kind {\nUnitKind::Mover(mover) => mover,\n_ => unreachable!(),\n}\n}\n
-fn mover_mut(&mut self) -> &mut Mover {\nmatch &mut self.kind {\nUnitKind::Mover(mover) => mover,\n_ => unreachable!(),\n}\n}\n
-fn tick(&mut self) {\nself.x += 1;\n}\n}\n\n";
+impl Device {\nfn mover(&self) -> &Mover {\nmatch &self.kind {\nDeviceKind::Mover(mover) => mover,\n_ => unreachable!(),\n}\n}\n
+fn mover_mut(&mut self) -> &mut Mover {\nmatch &mut self.kind {\nDeviceKind::Mover(mover) => mover,\n_ => unreachable!(),\n}\n}\n
+fn step(&mut self) {\nself.x += 1;\n}\n}\n\n";
 
     fn check(old: &str, new: &str) {
         let done = lent(&format!("{HEAD}{old}"), &HashSet::new());
@@ -260,16 +260,16 @@ fn tick(&mut self) {\nself.x += 1;\n}\n}\n\n";
     #[test]
     fn what_a_kind_has_gets_a_name_where_it_is_needed_often() {
         check(
-            "fn stop(unit: &mut Unit) {
-unit.mover_mut().speed = 0;
-unit.mover_mut().turn = unit.mover().speed;
-unit.tick();
+            "fn stop(device: &mut Device) {
+device.mover_mut().speed = 0;
+device.mover_mut().turn = device.mover().speed;
+device.step();
 }\n",
-            "fn stop(unit: &mut Unit) {
-let mover = unit.mover_mut();
+            "fn stop(device: &mut Device) {
+let mover = device.mover_mut();
 mover.speed = 0;
 mover.turn = mover.speed;
-unit.tick();
+device.step();
 }\n",
         );
     }
@@ -277,14 +277,14 @@ unit.tick();
     #[test]
     fn the_rest_of_the_object_can_be_read_meanwhile() {
         check(
-            "fn ahead(unit: &Unit) -> i32 {
-let way = unit.mover().speed * unit.mover().turn;
-unit.x + way + unit.mover().speed
+            "fn ahead(device: &Device) -> i32 {
+let way = device.mover().speed * device.mover().turn;
+device.x + way + device.mover().speed
 }\n",
-            "fn ahead(unit: &Unit) -> i32 {
-let mover = unit.mover();
+            "fn ahead(device: &Device) -> i32 {
+let mover = device.mover();
 let way = mover.speed * mover.turn;
-unit.x + way + mover.speed
+device.x + way + mover.speed
 }\n",
         );
     }
@@ -292,35 +292,35 @@ unit.x + way + mover.speed
     #[test]
     fn a_name_is_free_where_nobody_needs_it_any_more() {
         check(
-            "fn slow(unit: &mut Unit) {
-let mover = unit.mover();
+            "fn slow(device: &mut Device) {
+let mover = device.mover();
 let slow = mover.speed < 3;
-unit.x = i32::from(slow);
-unit.mover_mut().speed = 0;
-unit.mover_mut().turn = unit.mover().speed;
+device.x = i32::from(slow);
+device.mover_mut().speed = 0;
+device.mover_mut().turn = device.mover().speed;
 }\n",
-            "fn slow(unit: &mut Unit) {
-let mover = unit.mover();
+            "fn slow(device: &mut Device) {
+let mover = device.mover();
 let slow = mover.speed < 3;
-unit.x = i32::from(slow);
-let mover = unit.mover_mut();
+device.x = i32::from(slow);
+let mover = device.mover_mut();
 mover.speed = 0;
 mover.turn = mover.speed;
 }\n",
         );
-        let text = "fn turn(unit: &mut Unit, mover: i32) {
-unit.mover_mut().speed = 0;
-unit.mover_mut().turn = unit.mover().speed + mover;
+        let text = "fn turn(device: &mut Device, mover: i32) {
+device.mover_mut().speed = 0;
+device.mover_mut().turn = device.mover().speed + mover;
 }\n";
         check(text, text);
     }
 
     #[test]
     fn what_changes_the_object_ends_it() {
-        let text = "fn stop(unit: &mut Unit) {
-unit.mover_mut().speed = 0;
-unit.x = unit.mover().turn;
-unit.mover_mut().turn = 0;
+        let text = "fn stop(device: &mut Device) {
+device.mover_mut().speed = 0;
+device.x = device.mover().turn;
+device.mover_mut().turn = 0;
 }\n";
         check(text, text);
     }
