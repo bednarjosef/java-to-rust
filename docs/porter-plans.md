@@ -32,7 +32,7 @@ program that uses each, and compares it with Java. Known results:
 
 | Project | Result |
 |---|---|
-| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 61,400 lines, ported in 343 s |
+| crforge (`fight`), a battle simulator, 70,000 lines within reach of `main` | same as Java, no `todo!`: 63,600 lines, ported in 456 s |
 | commons-lang (`lang`), commons-cli, commons-codec, commons-csv, chesslib, commonmark, t-digest, exp4j, JAMA, java-diff-utils, Lox, qrcodegen, javaluator, sql-formatter | same as Java, no `todo!` |
 | commons-lang (`lang-text`) | refused: its guard against cycles looks for objects of any class by where they are, and the program for the same ones by their `equals` |
 | minimal-json | same as Java, with one `todo!` that is not reached: `indexOf` of an object that several places share, by its own `equals` |
@@ -79,7 +79,7 @@ simulator.
    eight parameters or more. Those with more than 150 lines should fall into parts.
 3. **`unwrap` and `unreachable!()`.** 613 and 293. 142 of the first are results that nobody catches,
    and about 250 of the second are accessors of enums whose kind is known.
-4. **Speed.** The battle takes about 10 minutes of one core and 1 GB of memory, of which the rounds with
+4. **Speed.** The battle takes 6 to 8 minutes and 1 GB of memory, of which the rounds with
    rustc are the larger part. Next are the three passes over all steps in "names and constructors"
    (about 64 s) and "what the program does without".
 5. **Further projects**, one at a time, each with general rules for what stops it: the table above, from
