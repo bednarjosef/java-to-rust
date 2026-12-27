@@ -127,7 +127,9 @@ inner class that has nothing but the object around it is that object
 ([`wrappers.rs`](../crates/central/src/wrappers.rs)): a hook has the tower that threw it for a host, and
 what it asks the host are methods of the tower. Loops and tests take the shape that Rust has a word
 for: a hand-walked iterator is a `for`, a list that is only filled is a `map(..).collect()`, `-1` for
-"none" is an `Option`. So is an empty list that stands for none, which a program tells from other empty
+"none" is an `Option`. An array with a count of what is in use is a `Vec`, and so is each of the arrays in
+an array that have such counts in a second one ([`grown.rs`](../crates/central/src/grown.rs)):
+`next[a].push(b)` for `next[a][degree[a]++] = b`. An `Option` is also what is left of an empty list that stands for none, which a program tells from other empty
 ones by asking whether it is that very list ([`sentinels.rs`](../crates/central/src/sentinels.rs)); where it
 cannot be followed everywhere, asking becomes a `todo!`. One that nobody asks about is a new list in
 each place. Numbers that are only ever 0 or 1, and that the program takes for no and yes, are `bool`s

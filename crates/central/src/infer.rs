@@ -1823,7 +1823,7 @@ impl Infer<'_> {
                 while let Type::Array(inner) = of {
                     of = inner;
                 }
-                let none = matches!(dims[0].kind, ExprKind::Int(0));
+                let none = dims.iter().any(|d| matches!(d.kind, ExprKind::Int(0)));
                 let shape = self.f.shape(element);
                 if !none && *shape == Shape::Unknown {
                     self.made.push(element);

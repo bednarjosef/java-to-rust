@@ -4,6 +4,11 @@
 //!
 //! An array and a count become a list only where every use of both fits one. A position past the
 //! count, which Java would find in the spare room, is then past the end.
+//!
+//! The arrays in an array can each have a count of their own, `next[a][degree[a]++] = b`: then each
+//! of them becomes such a list ([`rows`]).
+
+mod rows;
 
 use crate::fill::same;
 use crate::infer::pure;
@@ -17,6 +22,8 @@ enum Place {
     Field(String, String),
     Static(String, String),
     Local(MethodKey, String),
+    /// Any element of it.
+    Row(Box<Place>),
 }
 
 impl Place {
@@ -25,6 +32,10 @@ impl Place {
             ExprKind::Field { class, name, .. } => Place::Field(class.clone(), name.clone()),
             ExprKind::Static { class, name } => Place::Static(class.clone(), name.clone()),
             ExprKind::Local(n) => Place::Local(method.clone(), n.clone()),
+            ExprKind::Index { array, index } if pure(index) => match Place::of(array, method)? {
+                Place::Row(_) => return None,
+                of => Place::Row(Box::new(of)),
+            },
             _ => return None,
         })
     }
@@ -34,8 +45,14 @@ impl Place {
             (Place::Field(c, n), ExprKind::Field { class, name, .. })
             | (Place::Static(c, n), ExprKind::Static { class, name }) => c == class && n == name,
             (Place::Local(_, n), ExprKind::Local(name)) => n == name,
+            (Place::Row(of), ExprKind::Index { array, .. }) => of.is(array),
             _ => false,
         }
+    }
+
+    /// What holds it: itself, if it is no element of another array.
+    fn holder(&self) -> &Place {
+        if let Place::Row(of) = self { of } else { self }
     }
 
     fn is_local(&self, name: &str) -> bool {
@@ -72,7 +89,8 @@ fn appended(body: &[Stmt], method: &MethodKey, out: &mut BTreeSet<Pair>) {
             && matches!(array.ty, Type::Array(_))
             && count.ty == Type::I32
             && let (Some(array), Some(count)) = (Place::of(array, method), Place::of(count, method))
-            && std::mem::discriminant(&array) == std::mem::discriminant(&count)
+            && matches!(array, Place::Row(_)) == matches!(count, Place::Row(_))
+            && std::mem::discriminant(array.holder()) == std::mem::discriminant(count.holder())
         {
             out.insert(Pair { array, count });
         }
@@ -109,6 +127,10 @@ fn appended(body: &[Stmt], method: &MethodKey, out: &mut BTreeSet<Pair>) {
                 }
             }
         };
+        // `a[i] = x; n = i + 1;`
+        if let Some((count, _)) = rows::one_more(b) {
+            written(a, count);
+        }
         if let Some((count, 1)) = stepped(b) {
             written(a, count);
         }
@@ -165,18 +187,19 @@ fn stepped(s: &Stmt) -> Option<(&Expr, i64)> {
 }
 
 fn convert(p: &mut Closed, pair: &Pair) {
-    let mut keys: Vec<MethodKey> = match &pair.array {
+    let mut keys: Vec<MethodKey> = match pair.array.holder() {
         Place::Local(k, _) => vec![k.clone()],
         _ => p.methods.keys().cloned().collect(),
     };
     let ours = |body: &[Stmt]| {
         let mut found = false;
-        walk(body, &mut |e| found |= pair.array.is(e) || pair.count.is(e), &mut |_| {});
+        let (array, count) = (pair.array.holder(), pair.count.holder());
+        walk(body, &mut |e| found |= array.is(e) || count.is(e), &mut |_| {});
         found
     };
     keys.retain(|k| ours(p.methods[k].body.as_deref().unwrap_or_default()));
     let mut it = Grow { pair, reach: HashSet::new(), room: HashSet::new(), fits: true };
-    if !matches!(pair.array, Place::Local(..)) {
+    if !matches!(pair.array.holder(), Place::Local(..)) {
         it.reach = reaching(p, &keys);
         let named =
             |name: &str| p.methods.iter().filter(|(k, _)| k.1 == name).map(|(_, m)| m).collect::<Vec<_>>();
@@ -192,6 +215,10 @@ fn convert(p: &mut Closed, pair: &Pair) {
     for k in &keys {
         let m = &p.methods[k];
         let mut body = m.body.clone().unwrap_or_default();
+        it.by_place(&mut body);
+        if matches!(pair.array, Place::Row(_)) {
+            it.rows(&p.statics, &mut body);
+        }
         it.block(&mut body, m.kind == MethodKind::Ctor);
         it.finish(&mut body);
         if !it.fits {
@@ -199,17 +226,21 @@ fn convert(p: &mut Closed, pair: &Pair) {
         }
         new.push((k.clone(), body));
     }
-    if let (Place::Static(ac, an), Place::Static(nc, nn)) = (&pair.array, &pair.count) {
+    if let (Place::Static(ac, an), Place::Static(nc, nn)) = (pair.array.holder(), pair.count.holder()) {
         let at = |c: &str, n: &str| p.statics.iter().position(|s| s.class == c && s.name == n);
         let (Some(a), Some(n)) = (at(ac, an), at(nc, nn)) else { return };
-        if !matches!(p.statics[n].init.as_ref().map(|e| &e.kind), None | Some(ExprKind::Int(0))) {
+        let rows = matches!(pair.array, Place::Row(_));
+        let starts =
+            |e: &Expr| if rows { rows::sizes(e).is_some() } else { matches!(e.kind, ExprKind::Int(0)) };
+        if !p.statics[n].init.as_ref().is_none_or(starts) {
             return;
         }
-        let Some(init) = p.statics[a].init.as_ref().and_then(empty) else { return };
+        let made = if rows { rows::empty_rows } else { empty };
+        let Some(init) = p.statics[a].init.as_ref().and_then(made) else { return };
         p.statics[a].init = Some(init);
         p.statics.remove(n);
     }
-    if let Place::Field(class, name) = &pair.count {
+    if let Place::Field(class, name) = pair.count.holder() {
         let Some(c) = p.classes.get_mut(class) else { return };
         c.fields.retain(|f| f.is_static || f.name != *name);
     }
@@ -342,12 +373,16 @@ impl Grow<'_> {
 
     /// Whether the array and the count are those of one object.
     fn together(&self, array: &Expr, count: &Expr) -> bool {
-        self.pair.array.is(array)
-            && self.pair.count.is(count)
-            && match (&array.kind, &count.kind) {
+        fn of_one(array: &Expr, count: &Expr) -> bool {
+            match (&array.kind, &count.kind) {
                 (ExprKind::Field { obj: a, .. }, ExprKind::Field { obj: b, .. }) => same(a, b),
+                (ExprKind::Index { array: a, index: i }, ExprKind::Index { array: b, index: j }) => {
+                    same(i, j) && of_one(a, b)
+                }
                 _ => true,
             }
+        }
+        self.pair.array.is(array) && self.pair.count.is(count) && of_one(array, count)
     }
 
     /// The array that belongs to a count.
@@ -363,11 +398,12 @@ impl Grow<'_> {
     /// Whether running `e` can come to the array or the count.
     fn touches(&self, e: &Expr) -> bool {
         let mut found = false;
+        let (array, count) = (self.pair.array.holder(), self.pair.count.holder());
         walk_expr(
             e,
             &mut |e| {
-                found |= self.pair.count.is(e)
-                    || self.pair.array.is(e)
+                found |= count.is(e)
+                    || array.is(e)
                     || match &e.kind {
                         ExprKind::Call { method, .. } => self.reach.contains(method),
                         ExprKind::New { ctor, .. } => self.reach.contains(ctor),
@@ -402,12 +438,24 @@ impl Grow<'_> {
         self.room(body, &mut locals, &mut copies) == Some(true)
     }
 
+    /// Whether working it out does nothing. That there is such a list, and such a count, is known.
+    fn is_pure(&self, e: &Expr) -> bool {
+        let mut e = e.clone();
+        rewrite(&mut e, &mut |e| {
+            let place = self.pair.array.is(e) || self.pair.count.is(e);
+            if place && matches!(e.kind, ExprKind::Index { .. }) {
+                *e = Expr { kind: ExprKind::Int(0), ..e.clone() };
+            }
+        });
+        pure(&e)
+    }
+
     /// The same, step by step: whether the copy is in its place, or `None` if anything else happens.
     fn room(&self, body: &[Stmt], locals: &mut Vec<String>, copies: &mut Vec<String>) -> Option<bool> {
         let (array, count) = (&self.pair.array, &self.pair.count);
         let copy = |e: &Expr| {
             matches!(&e.kind, ExprKind::Op(name, args)
-                if name == "array.copy_of" && array.is(&args[0]) && pure(&args[1]))
+                if name == "array.copy_of" && array.is(&args[0]) && self.is_pure(&args[1]))
         };
         let whole = |e: &Expr| {
             count.is(e)
@@ -420,7 +468,9 @@ impl Grow<'_> {
                 StmtKind::Let { name, init: Some(e), .. } => {
                     if copy(e) {
                         copies.push(name.clone());
-                    } else if !matches!(&e.kind, ExprKind::NewArray(d) if d.iter().all(pure)) && !pure(e) {
+                    } else if !matches!(&e.kind, ExprKind::NewArray(d) if d.iter().all(|e| self.is_pure(e)))
+                        && !self.is_pure(e)
+                    {
                         return None;
                     }
                     locals.push(name.clone());
@@ -478,17 +528,18 @@ impl Grow<'_> {
                 StmtKind::Expr(Expr {
                     kind: ExprKind::Assign { target, value } | ExprKind::Update { target, value, .. },
                     ..
-                }) if matches!(&target.kind, ExprKind::Local(n) if locals.contains(n)) && pure(value) => {}
+                }) if matches!(&target.kind, ExprKind::Local(n) if locals.contains(n))
+                    && self.is_pure(value) => {}
                 StmtKind::Expr(Expr { kind: ExprKind::Call { method, recv, args, .. }, .. })
                     if self.room.contains(method) && recv.iter().map(|r| &**r).chain(args).all(pure) =>
                 {
                     done = true;
                 }
-                StmtKind::If { c, t, e } if pure(c) => {
+                StmtKind::If { c, t, e } if self.is_pure(c) => {
                     done |= self.room(t, locals, copies)?;
                     done |= self.room(e, locals, copies)?;
                 }
-                StmtKind::Loop { cond: Some(c), body, update, .. } if pure(c) => {
+                StmtKind::Loop { cond: Some(c), body, update, .. } if self.is_pure(c) => {
                     if self.room(body, locals, copies)? || self.room(update, locals, copies)? {
                         return None;
                     }
@@ -590,15 +641,30 @@ impl Grow<'_> {
 
     /// The array that belongs to a count, where nothing around names it.
     fn example(&self, count: &Expr) -> Expr {
-        let kind = match (&self.pair.array, &count.kind) {
+        self.beside(&self.pair.array, count)
+    }
+
+    fn beside(&self, array: &Place, count: &Expr) -> Expr {
+        let mut ty = self.type_of_array();
+        let kind = match (array, &count.kind) {
             (Place::Field(class, name), ExprKind::Field { obj, .. }) => {
                 ExprKind::Field { obj: obj.clone(), class: class.clone(), name: name.clone() }
             }
             (Place::Static(class, name), _) => ExprKind::Static { class: class.clone(), name: name.clone() },
             (Place::Local(_, n), _) => ExprKind::Local(n.clone()),
+            (Place::Row(of), ExprKind::Index { array, index }) => {
+                let mut of = self.beside(of, array);
+                of.ty = Type::Array(Box::new(ty.clone()));
+                ExprKind::Index { array: Box::new(of), index: index.clone() }
+            }
             _ => unreachable!("both are of one kind"),
         };
-        Expr { id: 0, ty: self.type_of_array(), line: count.line, kind }
+        if let ExprKind::Index { array, .. } = &kind
+            && let Type::Array(row) = &array.ty
+        {
+            ty = (**row).clone();
+        }
+        Expr { id: 0, ty, line: count.line, kind }
     }
 
     /// Takes the next statements off `rest`, which is in reverse, if together they are one step of a
@@ -1006,11 +1072,11 @@ impl Grow<'_> {
         let ty = ty.unwrap_or(Type::Array(Box::new(Type::Any)));
         rewrite_stmts(body, &mut |e| {
             if array.is(e) {
-                e.ty = ty.clone();
+                rows::set_type(e, &ty);
             }
             if count.is(e) {
                 let mut list = grow.example(e);
-                list.ty = ty.clone();
+                rows::set_type(&mut list, &ty);
                 *e = Self::op("array.len", vec![list], Type::I32, e.line);
             }
             // `n > 0` and its like.
