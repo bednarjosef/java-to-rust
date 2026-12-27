@@ -2,8 +2,9 @@
 //! to a pool. Each names an object by the place it is in, instead of by a local that lends it.
 
 use crate::infer::{Facts, infer};
+use crate::ir::Type;
 use crate::specialize::{Closed, MethodKey};
-use crate::{elements, handed, its_own, keyed, only};
+use crate::{elements, handed, its_own, keyed, only, through};
 use hashbrown::{HashMap, HashSet};
 
 /// What was tried so far.
@@ -83,8 +84,16 @@ impl Tries {
         if let Some(next) = methods.iter().find_map(|m| its_own::read(p, m)) {
             return Some(self.way(next, "", None, true));
         }
-        let family = family.filter(|x| !self.pooled.contains(*x))?;
-        let classes = elements::relatives(p, family);
+        let family = family.filter(|x| !self.pooled.contains(*x));
+        let classes = family.map(|x| elements::relatives(p, x)).unwrap_or_default();
+        let fits = |t: &Type| match t {
+            Type::Class(c, _) => classes.contains(c),
+            _ => family.is_none() && !t.parts().is_empty() && !matches!(t, Type::Fn(..) | Type::Boxed(_)),
+        };
+        if let Some(next) = methods.iter().find_map(|m| through::owners(p, f, m, &fits)) {
+            return Some(self.way(next, family.unwrap_or_default(), None, true));
+        }
+        let family = family?;
         // There is no need to find what there is only one of, nor for what holds that.
         let lone = only::and_holders(p, &classes);
         if let Some(next) = only::flat(p, |_, class| lone.contains(class)) {

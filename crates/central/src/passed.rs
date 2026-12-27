@@ -1,11 +1,13 @@
-//! Parameters that say nothing new. Where each call hands over `battle` and `battle.random`, the
-//! method can ask the battle: one parameter less, and the battle can own what is only its own.
+//! Parameters that say nothing new. Where each call hands over `order` and `order.customer`, the
+//! method can ask the order: one parameter less, and the order can own what is only its own. A method
+//! that has a name for the part first, `let customer = order.customer;`, hands over the same.
 
 use crate::dissolve::Made;
 use crate::generate::{same_value, unwrapped};
 use crate::infer::{Facts, pure};
 use crate::ir::*;
 use crate::specialize::{Closed, MethodKey};
+use crate::through::{places, say, ways};
 use hashbrown::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -192,6 +194,32 @@ struct Needless {
     source: Source,
     /// Whether the field keeps its value while the methods run.
     stays: bool,
+    /// The names that calls have for the part, and the methods that these are in.
+    names: Vec<(MethodKey, String)>,
+}
+
+/// The names that a method has for a part of something else, as in `let customer = order.customer;`,
+/// and what each is one of: nothing ever gives the order another customer.
+type Names<'a> = HashMap<&'a MethodKey, HashMap<&'a str, &'a Expr>>;
+
+fn names<'a>(p: &'a Closed, writes: &Writes) -> Names<'a> {
+    let changed: HashSet<(String, String)> = writes.fields.values().flatten().cloned().collect();
+    let mut out = Names::new();
+    for (k, m) in &p.methods {
+        // The parts of an object that is still being made can be missing yet.
+        let Some(body) = m.body.as_deref().filter(|_| m.kind != MethodKind::Ctor) else { continue };
+        let ways = ways(m, body, &|t| matches!(t, Type::Class(..)));
+        out.insert(k, ways.into_iter().filter(|w| places(w.1).all(|p| !changed.contains(&p))).collect());
+    }
+    out
+}
+
+/// What an argument says, where a name for a part is the part.
+fn meant<'a>(s: &Site<'a>, e: &'a Expr, names: &Names<'a>) -> &'a Expr {
+    match &e.kind {
+        ExprKind::Local(n) => names.get(s.from).and_then(|of| of.get(n.as_str())).copied().unwrap_or(e),
+        _ => e,
+    }
 }
 
 /// The first parameter that each call takes from a field of another argument.
@@ -237,6 +265,7 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             },
         );
     }
+    let names = names(p, &writes);
     let mut outside = |e: &Expr| {
         walk_expr(e, &mut |e| open.extend(called(e).and_then(group)), &mut |_| {});
     };
@@ -255,7 +284,7 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             continue;
         }
         // Most methods get nothing at all that a field of another argument has.
-        if !args.clone().any(|i| sites.iter().any(|s| !sources(f, s, i, &change).is_empty())) {
+        if !args.clone().any(|i| sites.iter().any(|s| !sources(f, s, i, &names, &change).is_empty())) {
             continue;
         }
         let members = bodies(g);
@@ -269,8 +298,8 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             let plain =
                 |k: &MethodKey| p.methods[k].params[i].ty.is_prim() || p.methods[k].params[i].ty == Type::Str;
             let plain = members.iter().any(plain);
-            let source = sources(f, first, i, &change).into_iter().find(|source| {
-                given.iter().all(|s| sources(f, s, i, &change).contains(source))
+            let source = sources(f, first, i, &names, &change).into_iter().find(|source| {
+                given.iter().all(|s| sources(f, s, i, &names, &change).contains(source))
                     && (given.len() == sites.len() && !plain
                         || !written.contains(&(source.1.clone(), source.2.clone())))
                     && sites.iter().all(|s| {
@@ -285,7 +314,11 @@ fn needless(p: &Closed, f: &Facts) -> Vec<Needless> {
             if let Some(source) = source {
                 let all = of_group[g].iter().map(|k| (*k).clone()).collect();
                 let stays = !written.contains(&(source.1.clone(), source.2.clone()));
-                out.push(Needless { group: all, at: i, source, stays });
+                let named = given.iter().filter_map(|s| match &s.args[i].kind {
+                    ExprKind::Local(n) => Some((s.from.clone(), n.clone())),
+                    _ => None,
+                });
+                out.push(Needless { group: all, at: i, source, stays, names: named.collect() });
                 break;
             }
         }
@@ -301,8 +334,9 @@ fn own(p: &Closed, s: &Site, i: usize) -> bool {
 
 /// The other arguments of a call that have the argument `i` in a field, one that is there and still has
 /// it when the call is made.
-fn sources(f: &Facts, s: &Site, i: usize, change: &Change) -> Vec<Source> {
-    let ExprKind::Field { obj, class, name } = &unwrapped(&s.args[i]).kind else { return Vec::new() };
+fn sources<'a>(f: &Facts, s: &Site<'a>, i: usize, names: &Names<'a>, change: &Change) -> Vec<Source> {
+    let given = meant(s, unwrapped(&s.args[i]), names);
+    let ExprKind::Field { obj, class, name } = &given.kind else { return Vec::new() };
     let key = (class.clone(), name.clone());
     if !pure(obj) || f.fields.get(&key).is_none_or(|t| f.null(*t)) {
         return Vec::new();
@@ -312,7 +346,7 @@ fn sources(f: &Facts, s: &Site, i: usize, change: &Change) -> Vec<Source> {
     let args = s.args.iter().enumerate().filter(|(j, a)| *j != i && same(a)).map(|(j, _)| Some(j));
     let found: Vec<Source> =
         recv.into_iter().chain(args).map(|j| (j, key.0.clone(), key.1.clone())).collect();
-    if found.is_empty() || stays(unwrapped(&s.args[i]), &s.args[i + 1..], change) {
+    if found.is_empty() || stays(given, &s.args[i + 1..], change) {
         found
     } else {
         Vec::new()
@@ -397,8 +431,11 @@ fn can_ask(p: &Closed, k: &MethodKey, i: usize, (j, class, name): &Source) -> bo
 
 /// Takes the parameter from the methods and from every call that names one of them. Where the field
 /// can get another value, a local has the one that it had at first.
-fn remove(p: &mut Closed, Needless { group, at, source: (j, class, name), stays }: &Needless) {
+fn remove(p: &mut Closed, Needless { group, at, source: (j, class, name), stays, names }: &Needless) {
     let at = *at;
+    for (k, n) in names {
+        say(p.methods.get_mut(k).and_then(|m| m.body.as_mut()).expect("the method of a call"), n);
+    }
     for (k, m) in &mut p.methods {
         let Some(body) = &mut m.body else { continue };
         if group.contains(k) {
