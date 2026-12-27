@@ -475,6 +475,9 @@ struct Program<'a> {
     ends: HashSet<String>,
     /// The constants that are whole numbers.
     numbers: HashMap<String, i128>,
+    /// The fields that hold all objects of a class, each at the number it was given, `rows: Vec<Row>`
+    /// where there is a `RowId`.
+    pools: HashSet<String>,
 }
 
 /// The number that is written there.
@@ -486,7 +489,25 @@ fn whole_number(e: &Expr) -> Option<i128> {
     }
 }
 
-/// `self.units[i]`: whoever is called there has been found before.
+/// The names of fields that are pools wherever a struct has such a field.
+fn pools(file: &syn::File, own: &HashSet<String>) -> HashSet<String> {
+    let structs = file.items.iter().filter_map(|i| match i {
+        syn::Item::Struct(s) => Some(s),
+        _ => None,
+    });
+    let (mut pools, mut others) = (HashSet::new(), HashSet::new());
+    for f in structs.flat_map(|s| &s.fields) {
+        let Some(name) = &f.ident else { continue };
+        let ty = f.ty.to_token_stream().to_string().replace(' ', "");
+        let of = ty.strip_prefix("Vec<").and_then(|t| t.strip_suffix('>'));
+        let to = if of.is_some_and(|of| own.contains(&format!("{of}Id"))) { &mut pools } else { &mut others };
+        to.insert(name.to_string());
+    }
+    pools.retain(|name| !others.contains(name));
+    pools
+}
+
+/// `self.rows[i]`: whoever is called there has been found before.
 fn is_place(e: &Expr) -> bool {
     match e {
         Expr::Path(_) | Expr::Lit(_) => true,
@@ -549,6 +570,7 @@ impl<'a> Program<'a> {
             by_name.entry(f.sig.ident.to_string()).or_default().push(i);
         }
         let types = Types::new(file);
+        let pools = pools(file, &own);
         let mut program = Program {
             types,
             functions,
@@ -559,6 +581,7 @@ impl<'a> Program<'a> {
             helpers,
             ends,
             numbers,
+            pools,
         };
         // Where something can change behind a loan, no function tells by its signature that it changes
         // nothing.
@@ -663,7 +686,10 @@ impl<'a> Program<'a> {
             Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) => true,
             Expr::Field(f) => quiet(&f.base),
             // A place that is not there ends the program, and so does a division by 0.
-            Expr::Index(i) => quiet(&i.expr) && matches!(&*i.index, Expr::Lit(_)),
+            Expr::Index(i) => {
+                quiet(&i.expr)
+                    && (matches!(&*i.index, Expr::Lit(_)) || self.is_pool(&i.expr) && quiet(&i.index))
+            }
             Expr::Reference(r) => quiet(&r.expr),
             Expr::Unary(u) => quiet(&u.expr),
             Expr::Cast(c) => quiet(&c.expr),
@@ -689,7 +715,8 @@ impl<'a> Program<'a> {
                 quiet(&m.expr) && arms.iter().all(|a| a.guard.iter().all(|(_, e)| quiet(e)) && quiet(&a.body))
             }
             Expr::Macro(m) => {
-                ["format", "vec", "matches"].iter().any(|n| m.mac.path.is_ident(n))
+                // What the program says never happens is no reason to look.
+                ["format", "vec", "matches", "unreachable"].iter().any(|n| m.mac.path.is_ident(n))
                     && arguments(&m.mac).is_some_and(|args| args.into_iter().all(quiet))
             }
             Expr::Call(c) => {
@@ -725,6 +752,12 @@ impl<'a> Program<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the place is a pool: whoever has the number of an object finds it there.
+    fn is_pool(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Field(syn::ExprField { member: syn::Member::Named(name), .. })
+            if self.pools.contains(&name.to_string()))
     }
 
     /// `if ready { self.start(); }` for the value of `ready && self.start()`.
@@ -1071,6 +1104,24 @@ mod tests {
         let plain = |text: &str| text.split_whitespace().collect::<String>();
         let found = unused(text, None, &HashSet::new()).map_or(text.to_string(), |(new, _)| new);
         assert_eq!(plain(&found), plain(new), "{found}");
+    }
+
+    #[test]
+    fn a_look_into_a_pool() {
+        let types = "struct RowId(usize); struct Row { run: Kind } enum Kind { Idle, Run(i32) }
+             struct World { rows: Vec<Row>, sizes: Vec<i32> }
+             impl Row { fn run(&self) -> i32 { match self.run { Kind::Run(n) => n, _ => unreachable!() } } }";
+        let more = "fn main() { let world = World::new(); world.step(RowId(0)); println!(\"{}\", world.rows[1].run()); }";
+        check(
+            &format!(
+                "{types} impl World {{ fn step(&self, id: RowId) {{
+                     self.rows[id].run(); self.sizes[id.0]; println!(\"{{}}\", id.0); }} }} {more}"
+            ),
+            &format!(
+                "{types} impl World {{ fn step(&self, id: RowId) {{
+                     self.sizes[id.0]; println!(\"{{}}\", id.0); }} }} {more}"
+            ),
+        );
     }
 
     #[test]

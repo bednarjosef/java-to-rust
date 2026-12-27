@@ -169,7 +169,7 @@ fn lent_whole(before: &str) -> bool {
 }
 
 /// `T` of `Option<T>`.
-fn inside<'a>(t: &'a Type, of: &str) -> Option<&'a Type> {
+pub fn inside<'a>(t: &'a Type, of: &str) -> Option<&'a Type> {
     let Type::Path(p) = t else { return None };
     let last = p.path.segments.last().filter(|s| s.ident == of)?;
     let syn::PathArguments::AngleBracketed(args) = &last.arguments else { return None };

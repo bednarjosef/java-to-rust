@@ -120,7 +120,8 @@ as an `ArrayStoreException`, goes ([`failures.rs`](../crates/central/src/failure
 **What it does not need is dissolved** ([`dissolve.rs`](../crates/central/src/dissolve.rs),
 [`simplify.rs`](../crates/central/src/simplify.rs)), round after round until nothing changes: functions
 that only read a field or hand their arguments on, parameters that always get the same value, fields
-that nothing reads, lists that things are only put into, classes that hold one thing, and what is only done for objects that the program
+that nothing reads, lists that things are only put into, wherever they are handed on to
+([`unheard.rs`](../crates/central/src/unheard.rs)), classes that hold one thing, and what is only done for objects that the program
 has none of ([`nobody.rs`](../crates/central/src/nobody.rs)): events without a listener. An object of an
 inner class that has nothing but the object around it is that object
 ([`wrappers.rs`](../crates/central/src/wrappers.rs)): a hook has the tower that threw it for a host, and
@@ -345,7 +346,8 @@ same value the arms of a `match` ([`chained.rs`](../crates/central/src/generate/
 a known kind that a function asks
 for one part after the other is taken apart once, `let Order::Timer { rounds, then, .. } = &*order else
 { unreachable!() };` ([`unpacked.rs`](../crates/central/src/generate/arms/unpacked.rs)), a function that takes everything and uses one
-field takes that field ([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
+field takes that field, `fn is_adult(&self, people: &[Person])`
+([`narrowed.rs`](../crates/central/src/generate/narrowed.rs)), what nothing uses
 goes: the parameters that a function never reads, at every place that calls it, those that get the same
 constant in every call ([`spared.rs`](../crates/central/src/generate/spared.rs)), functions that do nothing
 or only hand on what they are given ([`aliases.rs`](../crates/central/src/generate/unused/aliases.rs),
@@ -442,8 +444,10 @@ steps come once more at the end, for what the suggestions have made simpler, and
 be in the way of others earlier: a function owns what it makes, `let mut game = Game::new();`, and lends it,
 `play(&mut game)` ([`owned.rs`](../crates/central/src/dressed/owned.rs)); a loop takes a list that nobody needs
 after it, `for word in words` ([`loops.rs`](../crates/central/src/dressed/loops.rs)); a place is used before it
-is counted on ([`counted.rs`](../crates/central/src/dressed/counted.rs)); and a number is in base 16 where
-the source has it so ([`numbers.rs`](../crates/central/src/dressed/numbers.rs)). Of a large program, clippy
+is counted on ([`counted.rs`](../crates/central/src/dressed/counted.rs)); what a program
+says again and again where a field has nothing is a method of that name
+([`defaulted.rs`](../crates/central/src/generate/defaulted.rs)): `account.name()`; and a number is in base 16
+where the source has it so ([`numbers.rs`](../crates/central/src/dressed/numbers.rs)). Of a large program, clippy
 sees all at first and at the end, and in between what it does not know yet. If all of the text does not
 build in the end though the parts did, what made it so is done again with rustc looking at everything
 each time.
@@ -452,7 +456,9 @@ The last touches need no word of rustc's ([`dressed.rs`](../crates/central/src/d
 things look the same everywhere, so that the steps can go by them: what a closure gets is `it`, and what a
 constructor makes is `this`. Now each has a name for what it is, `units.iter().any(|unit| unit.near)`
 ([`closures.rs`](../crates/central/src/dressed/closures.rs),
-[`plain.rs`](../crates/central/src/dressed/plain.rs)). A variant with one part has a name for it only if that
+[`plain.rs`](../crates/central/src/dressed/plain.rs)). What is looked up and then left without is asked for in
+one statement, `let Some(address) = order.address.as_ref() else { return };`
+([`found.rs`](../crates/central/src/dressed/found.rs)). A variant with one part has a name for it only if that
 says something, `Num(i32)` but `Expired { minutes: i32 }`
 ([`variants.rs`](../crates/central/src/dressed/variants.rs)); a type stands next to what is implemented for it,
 in one `impl` that starts with the functions that make one

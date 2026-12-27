@@ -1,4 +1,4 @@
-//! No brackets around what holds together by itself, `self.words[i].is_some().then_some(1)`, and
+//! No brackets around what holds together by itself, `self.words[i].is_some().then_some(1)`, no `!!`, and
 //! names that say what a thing is for what is only `this`.
 
 use crate::generate::edits::{Edits, at};
@@ -52,6 +52,16 @@ impl<'a> Visit<'a> for Brackets<'_> {
                 self.beside(&b.right);
             }
             Expr::Cast(c) => self.beside(&c.expr),
+            Expr::Unary(u) => {
+                // `!!ready`
+                if let (syn::UnOp::Not(first), Expr::Unary(inner)) = (u.op, &*u.expr)
+                    && let syn::UnOp::Not(second) = inner.op
+                {
+                    self.edits.put(at(&first), "");
+                    self.edits.put(at(&second), "");
+                    self.found = true;
+                }
+            }
             _ => {}
         }
         visit::visit_expr(self, e);
@@ -268,8 +278,8 @@ mod tests {
 
     #[test]
     fn what_holds_together_has_no_brackets() {
-        let text = "fn f() {\n    (self.a[1].is_some()).then_some((x) + 1);\n    (self.act)((3) as i64);\n    (a + b).max((-1));\n    if (A { x: 1 }.x()) {}\n    let n = (*m) as i64 - (*m);\n}\n";
-        let new = "fn f() {\n    self.a[1].is_some().then_some(x + 1);\n    (self.act)((3) as i64);\n    (a + b).max((-1));\n    if (A { x: 1 }.x()) {}\n    let n = *m as i64 - *m;\n}\n";
+        let text = "fn f() {\n    (self.a[1].is_some()).then_some((x) + 1);\n    (self.act)((3) as i64);\n    g(!!a.b());\n    (a + b).max((-1));\n    if (A { x: 1 }.x()) {}\n    let n = (*m) as i64 - (*m);\n}\n";
+        let new = "fn f() {\n    self.a[1].is_some().then_some(x + 1);\n    (self.act)((3) as i64);\n    g(a.b());\n    (a + b).max((-1));\n    if (A { x: 1 }.x()) {}\n    let n = *m as i64 - *m;\n}\n";
         assert_eq!(unwrapped(text).as_deref(), Some(new));
     }
 
