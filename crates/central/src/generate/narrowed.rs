@@ -3,8 +3,10 @@
 //! taken out of its place, so that the function could have the rest, stays where it is.
 
 use super::edits::{At, Edits, at};
-use super::syntax::{all_functions, arguments, bare, is_assignment, is_name, names_in, parsed, type_name};
-use super::typed::{Locals, Types};
+use super::syntax::{
+    all_fields, all_functions, arguments, bare, is_assignment, is_name, names_in, parsed, type_name,
+};
+use super::typed::{Locals, Types, element};
 use crate::visit::{self, Visit};
 use hashbrown::{HashMap, HashSet};
 use quote::ToTokens;
@@ -158,6 +160,16 @@ pub fn narrowed(
     Some((edits.rendered(&(0..text.len())), changed))
 }
 
+/// The types that hold everything, for work on the porter: those with a list of things that have ids.
+pub fn worlds(text: &str) -> HashSet<String> {
+    let Some(file) = parsed(text) else { return HashSet::new() };
+    let is_pool = |f: &syn::Field| {
+        let of = element(&f.ty).and_then(|ty| type_name(&ty)).unwrap_or_default();
+        [format!("struct {of}Id(usize)"), format!("type {of}Id = ")].iter().any(|id| text.contains(id))
+    };
+    all_fields(&file).filter(|(_, f)| f.iter().any(is_pool)).map(|(of, _)| of).collect()
+}
+
 /// The type of a field of the type that holds everything.
 fn types_of(types: &Types, of: &str, field: &str) -> Option<syn::Type> {
     types.field(of, field).cloned()
@@ -196,6 +208,9 @@ struct Program<'a> {
     types: Types,
     /// The functions that are used as values, too.
     values: HashSet<String>,
+    /// The lists that something else than a number finds an element of: `impl Index<RowId> for
+    /// Vec<Row>`, which a slice of them does not have.
+    by_id: HashMap<String, String>,
 }
 
 impl<'a> Program<'a> {
@@ -209,12 +224,14 @@ impl<'a> Program<'a> {
         let mut values = Values(HashSet::new());
         values.visit_file(file);
         let values = values.0;
-        let values = functions
-            .iter()
-            .filter(|(_, f)| values.contains(&f.2.ident.to_string()))
-            .map(|(name, _)| name.clone())
-            .collect();
-        Program { functions, types, values }
+        let is_value = |name: &str| {
+            let (of, name) = name.split_once("::").unwrap_or(("", name));
+            values.contains(name) && of.is_empty()
+                || ["Self", of].iter().any(|of| values.contains(&format!("{of}::{name}")))
+        };
+        let values = functions.keys().filter(|name| is_value(name)).cloned().collect();
+        let by_id = file.items.iter().filter_map(id_of).collect();
+        Program { functions, types, values, by_id }
     }
 
     /// The functions that take everything.
@@ -284,7 +301,17 @@ impl<'a> Program<'a> {
     }
 }
 
-/// The names of functions that stand somewhere without being called.
+/// The type of the elements, and that of their ids, for `impl Index<RowId> for Vec<Row>`.
+fn id_of(item: &syn::Item) -> Option<(String, String)> {
+    let syn::Item::Impl(i) = item else { return None };
+    let index = i.trait_.as_ref()?.1.segments.last().filter(|s| s.ident == "Index")?;
+    let syn::PathArguments::AngleBracketed(id) = &index.arguments else { return None };
+    let Some(syn::GenericArgument::Type(id)) = id.args.first() else { return None };
+    Some((type_name(&element(&i.self_ty)?)?, type_name(id)?))
+}
+
+/// The names of functions that stand somewhere without being called, with the type that a method is
+/// of. What is only a name can be that of a local, which a method never is.
 struct Values(HashSet<String>);
 
 impl<'a> Visit<'a> for Values {
@@ -294,7 +321,14 @@ impl<'a> Visit<'a> for Values {
                 c.args.iter().for_each(|a| self.visit_expr(a))
             }
             Expr::Path(p) => {
-                self.0.extend(p.path.segments.last().map(|s| s.ident.to_string()));
+                let names: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                match &names[..] {
+                    [.., of, name] if !matches!(&of[..], "self" | "crate" | "super") => {
+                        self.0.insert(format!("{of}::{name}"))
+                    }
+                    [.., name] => self.0.insert(name.clone()),
+                    [] => false,
+                };
             }
             Expr::Macro(m) => {
                 arguments(&m.mac).unwrap_or_default().into_iter().for_each(|e| self.visit_expr(e))
@@ -421,6 +455,20 @@ impl Writer<'_, '_, '_, '_> {
         Some((part_of(e, &t.name)?, t.changes, form))
     }
 
+    /// `rows[id.0]`: a slice does not find its elements by their ids.
+    fn number_of(&mut self, index: &Expr) {
+        let Some((t, Form::Slice)) = self.mine else { return };
+        let of = t.fields.first().and_then(|f| self.program.types.field(&t.of, f));
+        let id = of.and_then(element).and_then(|ty| type_name(&ty));
+        let id = id.and_then(|of| self.program.by_id.get(&of));
+        let ty = self.program.types.of(index, &self.locals).and_then(|ty| type_name(&ty));
+        let place = matches!(index, Expr::Path(_) | Expr::Field(_) | Expr::MethodCall(_) | Expr::Index(_));
+        if id.is_some() && place && (ty.is_none() || ty.as_ref() == id) {
+            let end = at(index).end;
+            self.edits.put(end..end, ".0");
+        }
+    }
+
     fn argument(&mut self, a: &Expr, key: &Key) {
         let (Some(to), Some(form)) = (self.takers.get(key), self.forms.get(key)) else { return };
         let field = to.fields.first().expect("it has one");
@@ -492,7 +540,10 @@ impl<'a> Visit<'a> for Writer<'_, 'a, '_, '_> {
                 let (field, ..) = self.given(base).expect("just asked");
                 self.edits.instead(at(&**base), field);
                 match e {
-                    Expr::Index(i) => self.visit_expr(&i.index),
+                    Expr::Index(i) => {
+                        self.visit_expr(&i.index);
+                        self.number_of(&i.index);
+                    }
                     Expr::MethodCall(m) => m.args.iter().for_each(|a| self.visit_expr(a)),
                     _ => {}
                 }
@@ -681,5 +732,29 @@ impl<'a> Visit<'a> for Named<'_> {
         let mut words = HashSet::new();
         names_in(m.tokens.clone(), &mut words);
         self.other |= words.contains(self.name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_method_with_the_name_of_a_local_takes_its_part() {
+        let types = "struct RowId(usize); struct Row { n: i32 } struct Cell { row: RowId }
+             impl Index<RowId> for Vec<Row> { type Output = Row; fn index(&self, id: RowId) -> &Row { &self[id.0] } }
+             struct All { rows: Vec<Row>, cells: Vec<Cell> }";
+        let more =
+            "impl All { fn show(&self, i: usize) { let size = self.cells[i].size(self); print(size); } }";
+        let old = format!(
+            "{types} impl Cell {{ fn size(&self, all: &All) -> i32 {{ all.rows[self.row].n }} }} {more}"
+        );
+        let (new, changed) = narrowed(&old, &worlds(&old), &HashMap::new()).expect("it needs one part");
+        assert!(new.contains("fn size(&self, rows: &[Row]) -> i32 { rows[self.row.0].n }"), "{new}");
+        assert!(new.contains("self.cells[i].size(&self.rows)"), "{new}");
+        assert_eq!(changed, HashSet::from(["Cell::size".to_string()]));
+        // One that is used as a value keeps what it takes.
+        let value = format!("{old} fn main() {{ each(Cell::size); }}");
+        assert_eq!(narrowed(&value, &worlds(&value), &HashMap::new()), None);
     }
 }

@@ -475,8 +475,8 @@ struct Program<'a> {
     ends: HashSet<String>,
     /// The constants that are whole numbers.
     numbers: HashMap<String, i128>,
-    /// The fields that hold all objects of a class, each at the number it was given, `units: Vec<Unit>`
-    /// where there is a `UnitId`.
+    /// The fields that hold all objects of a class, each at the number it was given, `rows: Vec<Row>`
+    /// where there is a `RowId`.
     pools: HashSet<String>,
 }
 
@@ -507,7 +507,7 @@ fn pools(file: &syn::File, own: &HashSet<String>) -> HashSet<String> {
     pools
 }
 
-/// `self.units[i]`: whoever is called there has been found before.
+/// `self.rows[i]`: whoever is called there has been found before.
 fn is_place(e: &Expr) -> bool {
     match e {
         Expr::Path(_) | Expr::Lit(_) => true,
@@ -1108,17 +1108,17 @@ mod tests {
 
     #[test]
     fn a_look_into_a_pool() {
-        let types = "struct UnitId(usize); struct Unit { run: Kind } enum Kind { Idle, Run(i32) }
-             struct World { units: Vec<Unit>, sizes: Vec<i32> }
-             impl Unit { fn run(&self) -> i32 { match self.run { Kind::Run(n) => n, _ => unreachable!() } } }";
-        let more = "fn main() { let world = World::new(); world.step(UnitId(0)); println!(\"{}\", world.units[1].run()); }";
+        let types = "struct RowId(usize); struct Row { run: Kind } enum Kind { Idle, Run(i32) }
+             struct World { rows: Vec<Row>, sizes: Vec<i32> }
+             impl Row { fn run(&self) -> i32 { match self.run { Kind::Run(n) => n, _ => unreachable!() } } }";
+        let more = "fn main() { let world = World::new(); world.step(RowId(0)); println!(\"{}\", world.rows[1].run()); }";
         check(
             &format!(
-                "{types} impl World {{ fn step(&self, id: UnitId) {{
-                     self.units[id].run(); self.sizes[id.0]; println!(\"{{}}\", id.0); }} }} {more}"
+                "{types} impl World {{ fn step(&self, id: RowId) {{
+                     self.rows[id].run(); self.sizes[id.0]; println!(\"{{}}\", id.0); }} }} {more}"
             ),
             &format!(
-                "{types} impl World {{ fn step(&self, id: UnitId) {{
+                "{types} impl World {{ fn step(&self, id: RowId) {{
                      self.sizes[id.0]; println!(\"{{}}\", id.0); }} }} {more}"
             ),
         );

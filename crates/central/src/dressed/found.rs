@@ -1,6 +1,6 @@
 //! What a function looks up and then leaves without, it asks for in one statement:
-//! `let Some(ability) = unit.ability.as_ref() else { return };` for `let ability = unit.ability.as_ref();`
-//! and `let Some(ability) = ability else { return };`.
+//! `let Some(address) = order.address.as_ref() else { return };` for `let address = order.address.as_ref();`
+//! and `let Some(address) = address else { return };`.
 
 use crate::generate::edits::{At, Edits, at};
 use crate::generate::expr::mentions;
@@ -60,7 +60,7 @@ impl<'a> Visit<'a> for Blocks<'_> {
     }
 }
 
-/// The name and the value of `let ability = unit.ability.as_ref();`.
+/// The name and the value of `let address = order.address.as_ref();`.
 fn looked_up(s: &Stmt) -> Option<(&syn::Ident, &Expr)> {
     let Stmt::Local(syn::Local { pat: Pat::Ident(name), init: Some(init), .. }) = s else { return None };
     let plain = name.by_ref.is_none() && name.mutability.is_none() && init.diverge.is_none();
@@ -79,11 +79,11 @@ mod tests {
     #[test]
     fn what_is_looked_up_and_left_without() {
         let new = at_once(
-            "fn run(u: &Unit) { let a = u.ability.as_ref(); let Some(a) = a else { return }; use_it(a); }",
+            "fn run(o: &Order) { let a = o.address.as_ref(); let Some(a) = a else { return }; use_it(a); }",
         );
         assert_eq!(
             new.as_deref(),
-            Some("fn run(u: &Unit) { let Some(a) = u.ability.as_ref() else { return }; use_it(a); }")
+            Some("fn run(o: &Order) { let Some(a) = o.address.as_ref() else { return }; use_it(a); }")
         );
         let new = at_once(
             "fn run() { let row = find(1); let Some(name) = row.as_deref() else { return }; say(name); }",

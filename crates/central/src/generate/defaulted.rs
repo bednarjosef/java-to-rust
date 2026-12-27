@@ -1,5 +1,5 @@
-//! What code says again and again where a field has nothing, one method says: `unit.name()` for
-//! `unit.name.as_deref().unwrap_or("null")`.
+//! What code says again and again where a field has nothing, one method says: `account.name()` for
+//! `account.name.as_deref().unwrap_or("null")`.
 
 use super::arms::Functions;
 use super::certain::{copied, inside};
@@ -13,8 +13,11 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use syn::{Expr, Fields, Item, Lit, Type};
 
+/// Where a program says something, by what it says.
+type Said = BTreeMap<String, Vec<Range<usize>>>;
+
 /// How often a program has to say it.
-const OFTEN: usize = 8;
+const OFTEN: usize = 3;
 
 /// The program with such methods, used everywhere but in the functions that are `refused`, and the
 /// functions that use them.
@@ -50,7 +53,7 @@ pub fn defaulted(text: &str, refused: &HashSet<String>) -> Option<(String, HashS
     let taken: HashSet<(String, String)> =
         functions.iter().map(|(of, _, sig, _)| (of.clone(), sig.ident.to_string())).collect();
     // Where each field is asked for, by what is said instead.
-    let mut places: BTreeMap<(String, String), BTreeMap<String, Vec<Range<usize>>>> = BTreeMap::new();
+    let mut places: BTreeMap<(String, String), Said> = BTreeMap::new();
     for (of, _, sig, block) in &functions {
         let locals = Locals::new(of, sig, block);
         let mut look = Look(Vec::new());
@@ -119,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_field_with_the_same_words_for_nothing_has_a_method() {
-        let types = "struct Unit { name: Option<String>, age: Option<i32> } impl Unit { fn new() -> Unit { todo!() } } \
+        let types = "struct Account { name: Option<String>, age: Option<i32> } impl Account { fn new() -> Account { todo!() } } \
                      struct Row { name: Option<String> } impl Row { fn name(&self) -> i32 { 1 } } ";
         let uses = |of: &str, place: &str, n: usize| -> String {
             (0..n)
@@ -129,7 +132,8 @@ mod tests {
                 .collect()
         };
         let name = "name.as_deref().unwrap_or(\"null\")";
-        let text = format!("{types}{}{}", uses("Unit", name, OFTEN), uses("Unit", "age.unwrap_or(0)", 2));
+        let text =
+            format!("{types}{}{}", uses("Account", name, OFTEN), uses("Account", "age.unwrap_or(0)", 2));
         let (new, _) = defaulted(&text, &HashSet::new()).expect("it is said often");
         assert!(
             new.contains("fn name(&self) -> &str {\nself.name.as_deref().unwrap_or(\"null\")\n}"),
@@ -140,7 +144,7 @@ mod tests {
         // One that has such a method already keeps it.
         assert_eq!(defaulted(&format!("{types}{}", uses("Row", name, OFTEN)), &HashSet::new()), None);
         let one = HashSet::from(["::at_0_33".to_string()]);
-        let text = format!("{types}{}", uses("Unit", name, OFTEN + 1));
+        let text = format!("{types}{}", uses("Account", name, OFTEN + 1));
         let (new, _) = defaulted(&text, &one).expect("there are enough others");
         assert_eq!(new.matches("it.name()").count(), OFTEN, "{new}");
     }

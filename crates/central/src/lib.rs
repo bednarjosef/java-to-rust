@@ -417,9 +417,10 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
     use generate::{
         added, adders, alike, apart, asides, assured, attempted, branches, cases, caught, certain, chained,
         changed, defaulted, direct, displayed, fields, flat, function_names, gathered, goes_last, guarded,
-        guards, heads, itself, locks, lone, looked, lookups, maker, matched, maybe, one_name, otherwise,
-        passes_on, peeks, pieces, placed, plainly, repeated, selected, shorter, spared, spelled, steady,
-        stripped, sure, tails, through, twins, unbraced, unlocked, unused, usual, walked, which, whole,
+        guards, heads, itself, locks, lone, looked, lookups, maker, matched, maybe, narrowed, one_name,
+        otherwise, passes_on, peeks, pieces, placed, plainly, repeated, selected, shorter, spared, spelled,
+        steady, stripped, sure, tails, through, twins, unbraced, unlocked, unused, usual, walked, which,
+        whole,
     };
     let none = HashSet::new();
     let ways = |what| through::through(text, what, &none).map(|(new, _)| new);
@@ -475,6 +476,10 @@ pub fn step(name: &str, text: &str, support: Option<&str>) -> Option<String> {
         "guards" => guards::guarded(text, &none),
         "lookups" => lookups::lookups(text),
         "changed" => changed::changed(text),
+        "narrowed" => {
+            let none = hashbrown::HashMap::new();
+            narrowed::narrowed(text, &narrowed::worlds(text), &none).map(|(new, _)| new)
+        }
         "names" => function_names::function_names(text),
         "unlocked" => unlocked::unlocked(text),
         "released" => locks::released(text),
