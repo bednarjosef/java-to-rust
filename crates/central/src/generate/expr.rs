@@ -4262,7 +4262,7 @@ impl Gen<'_> {
                     (None, s, _) => s,
                 };
                 // Of those that one type has for its kinds, what they do comes first:
-                // `update_tower(..)`, but `tower_height()`.
+                // `update_page(..)`, but `page_height()`.
                 let does = params > 0 || self.p.methods[k].ret == Type::Void;
                 let base = match several {
                     true if does && short != "drop" => {
@@ -5438,7 +5438,7 @@ fn not((code, prec): (String, u8), of_class: bool) -> (String, u8) {
     match code.as_str() {
         "true" => ("false".into(), ATOM),
         "false" => ("true".into(), ATOM),
-        // `unit.kind != UnitKind::Tower`
+        // `shape.kind != ShapeKind::Circle`
         _ if of_class
             && code.matches(" == ").count() == 1
             && !code.contains(['{', '|'])

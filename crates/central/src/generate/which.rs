@@ -1,5 +1,5 @@
-//! An object knows itself which kind it is of: `self.units[id].is_tower()` for
-//! `matches!(self.units[id].kind, UnitKind::Tower(_))`, if the program asks for that again and again.
+//! An object knows itself which kind it is of: `self.shapes[id].is_circle()` for
+//! `matches!(self.shapes[id].kind, ShapeKind::Circle(_))`, if the program asks for that again and again.
 
 use super::edits::{At, Edits, at};
 use super::snake;
@@ -248,32 +248,32 @@ impl<'a> Visit<'a> for Asks<'a, '_> {
 mod tests {
     use super::*;
 
-    const UNITS: &str = "enum UnitKind { Tower(Tower), Walker { speed: i32 }, Stone }
-struct Unit { id: i32, kind: UnitKind }
-struct World { units: Vec<Unit> }
+    const SHAPES: &str = "enum ShapeKind { Circle(Circle), Line { length: i32 }, Point }
+struct Shape { id: i32, kind: ShapeKind }
+struct World { shapes: Vec<Shape> }
 ";
 
     #[test]
     fn what_kind_it_is_an_object_says_itself() {
         let text = format!(
-            "{UNITS}impl World {{
-fn a(&self, id: usize) -> bool {{ matches!(self.units[id].kind, UnitKind::Tower(_)) }}
-fn b(&self, id: usize) -> bool {{ id > 2 && !matches!(self.units[id].kind, UnitKind::Tower(..)) }}
-fn c(&self, id: usize) -> bool {{ self.a(id) || matches!(&self.units[id + 1].kind, UnitKind::Tower(_)) }}
-fn d(&self) {{ println!(\"{{}}\", matches!(self.units[0].kind, UnitKind::Tower(_))); }}
-fn e(&self) -> bool {{ matches!(self.units[0].kind, UnitKind::Walker {{ .. }}) }}
-fn f(&self) -> bool {{ matches!(self.units[0].kind, UnitKind::Walker {{ speed: 3 }}) }}
+            "{SHAPES}impl World {{
+fn a(&self, id: usize) -> bool {{ matches!(self.shapes[id].kind, ShapeKind::Circle(_)) }}
+fn b(&self, id: usize) -> bool {{ id > 2 && !matches!(self.shapes[id].kind, ShapeKind::Circle(..)) }}
+fn c(&self, id: usize) -> bool {{ self.a(id) || matches!(&self.shapes[id + 1].kind, ShapeKind::Circle(_)) }}
+fn d(&self) {{ println!(\"{{}}\", matches!(self.shapes[0].kind, ShapeKind::Circle(_))); }}
+fn e(&self) -> bool {{ matches!(self.shapes[0].kind, ShapeKind::Line {{ .. }}) }}
+fn f(&self) -> bool {{ matches!(self.shapes[0].kind, ShapeKind::Line {{ length: 3 }}) }}
 }}
 "
         );
         let new = which(&text).expect("it changes");
         for part in [
-            "impl Unit {\n\nfn is_tower(&self) -> bool {\nmatches!(self.kind, UnitKind::Tower(..))\n}\n}",
-            "fn a(&self, id: usize) -> bool { self.units[id].is_tower() }",
-            "id > 2 && !self.units[id].is_tower()",
-            "self.a(id) || self.units[id + 1].is_tower()",
-            "println!(\"{}\", self.units[0].is_tower());",
-            "matches!(self.units[0].kind, UnitKind::Walker { .. })",
+            "impl Shape {\n\nfn is_circle(&self) -> bool {\nmatches!(self.kind, ShapeKind::Circle(..))\n}\n}",
+            "fn a(&self, id: usize) -> bool { self.shapes[id].is_circle() }",
+            "id > 2 && !self.shapes[id].is_circle()",
+            "self.a(id) || self.shapes[id + 1].is_circle()",
+            "println!(\"{}\", self.shapes[0].is_circle());",
+            "matches!(self.shapes[0].kind, ShapeKind::Line { .. })",
         ] {
             assert!(new.contains(part), "{part}: {new}");
         }
@@ -283,18 +283,18 @@ fn f(&self) -> bool {{ matches!(self.units[0].kind, UnitKind::Walker {{ speed: 3
     #[test]
     fn a_method_that_answers_already_is_asked() {
         let text = format!(
-            "{UNITS}impl Unit {{\nfn is_tower(&self) -> bool {{ matches!(self.kind, UnitKind::Stone | UnitKind::Tower(_)) }}\n}}
-fn f(unit: &Unit) -> bool {{ matches!(unit.kind, UnitKind::Tower(_) | UnitKind::Stone) }}\n"
+            "{SHAPES}impl Shape {{\nfn is_circle(&self) -> bool {{ matches!(self.kind, ShapeKind::Point | ShapeKind::Circle(_)) }}\n}}
+fn f(shape: &Shape) -> bool {{ matches!(shape.kind, ShapeKind::Circle(_) | ShapeKind::Point) }}\n"
         );
         let new = which(&text).expect("it changes");
-        assert!(new.contains("fn f(unit: &Unit) -> bool { unit.is_tower() }"), "{new}");
-        // For one that is only a tower, there is the kind to ask.
-        let ask = "matches!(unit.kind, UnitKind::Tower(_)) && ".repeat(OFTEN);
-        let new = which(&format!("{text}fn g(unit: &Unit) -> bool {{ {ask}true }}\n")).expect("it changes");
-        let asked = "unit.kind.is_tower() && ".repeat(OFTEN);
-        assert!(new.contains(&format!("fn g(unit: &Unit) -> bool {{ {asked}true }}")), "{new}");
+        assert!(new.contains("fn f(shape: &Shape) -> bool { shape.is_circle() }"), "{new}");
+        // For one that is only a circle, there is the kind to ask.
+        let ask = "matches!(shape.kind, ShapeKind::Circle(_)) && ".repeat(OFTEN);
+        let new = which(&format!("{text}fn g(shape: &Shape) -> bool {{ {ask}true }}\n")).expect("it changes");
+        let asked = "shape.kind.is_circle() && ".repeat(OFTEN);
+        assert!(new.contains(&format!("fn g(shape: &Shape) -> bool {{ {asked}true }}")), "{new}");
         assert!(
-            new.contains("impl UnitKind {\n\nfn is_tower(&self) -> bool {\nmatches!(self, Self::Tower(..))"),
+            new.contains("impl ShapeKind {\n\nfn is_circle(&self) -> bool {\nmatches!(self, Self::Circle(..))"),
             "{new}"
         );
     }

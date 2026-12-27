@@ -1979,7 +1979,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// What the class of such an object is called: like the one method that it asks, `AliveTest`, or
-    /// `AlwaysTest` where it gives `true`, or like the class that it is written in, `TowerTest`.
+    /// `AlwaysTest` where it gives `true`, or like the class that it is written in, `ParserTest`.
     fn lambda_name(&self, interface: &str, code: &[Stmt], class: &str) -> String {
         let start = interface.char_indices().rev().find(|(_, c)| c.is_uppercase()).map_or(0, |(i, _)| i);
         let kind = &interface[start..];

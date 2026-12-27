@@ -654,7 +654,7 @@ impl<'a> Program<'a> {
     }
 
     /// Puts a constant that many files name, and none much more than the others, with the main function,
-    /// so that it is `crate::TICK_MS` in all of them.
+    /// so that it is `crate::PAGE_SIZE` in all of them.
     fn share_constants(&self, homes: &mut [Vec<usize>]) {
         let mut home = vec![0; self.units.len()];
         for (i, h) in homes.iter().enumerate() {
@@ -1261,9 +1261,9 @@ mod tests {
 
     #[test]
     fn a_constant_of_many_files_is_with_the_main_function() {
-        let mut text = String::from("const TICK: i32 = 50;\nconst HELD: i32 = 9;\n");
+        let mut text = String::from("const PAGE: i32 = 50;\nconst HELD: i32 = 9;\n");
         for i in 0..6 {
-            text.push_str(&format!("fn step_{i}() -> i32 {{\n    TICK\n}}\n"));
+            text.push_str(&format!("fn step_{i}() -> i32 {{\n    PAGE\n}}\n"));
         }
         text.push_str("fn hold() -> i32 {\n    HELD\n}\nfn main() {\n    hold();\n}\n");
         let file = parsed(&text).expect("it is Rust");

@@ -1,4 +1,4 @@
-//! What has a name already gets no second one, as in `let tower = target;` or `let limit = MOST;`,
+//! What has a name already gets no second one, as in `let owner = holder;` or `let limit = MOST;`,
 //! and what both ways of a choice begin with comes before it.
 
 use super::edits::{At, Edits, at};

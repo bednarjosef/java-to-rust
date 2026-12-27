@@ -1,6 +1,6 @@
 //! The constructors of a type whose objects are of several kinds. Where they fill in the same fields,
 //! they are one, which is told the kind; what depends on nothing but the kind is in a table:
-//! `let (health, speed) = match kind { UnitKind::Knight => (1400, 0.05), .. };`.
+//! `let (weight, rate) = match kind { VehicleKind::Van => (1400, 0.05), .. };`.
 
 use super::expr::mentions;
 use super::given::{closing, split};
@@ -13,7 +13,7 @@ struct Maker {
     name: String,
     /// The parameters, with their types.
     params: Vec<(String, String)>,
-    /// What comes before the object, such as `world.units.push(`.
+    /// What comes before the object, such as `world.vehicles.push(`.
     before: String,
     /// The object's kind, and what is in the other fields.
     kind: String,
@@ -398,60 +398,60 @@ pub fn merged(program: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const START: &str = "enum UnitKind { Knight, Cart { load: i32 }, Tower }\n\nimpl Unit {\n";
+    const START: &str = "enum VehicleKind { Van, Cart { load: i32 }, Trailer }\n\nimpl Vehicle {\n";
 
     #[test]
     fn a_table() {
         let code = format!(
-            "{START}fn new_knight(id: i32) -> Unit {{\nUnit {{ kind: UnitKind::Knight, id, name: \"Knight\", \
-             health: 1400, full: 1400, target: None }}\n}}\n\
-             fn new_cart(id: i32, load: i32) -> Unit {{\nUnit {{ kind: UnitKind::Cart {{ load }}, id, \
-             name: \"Cart\", health: 80, full: 80, target: None }}\n}}\n\
-             fn new_tower(id: i32, name: &'static str) -> Unit {{\nUnit {{ kind: UnitKind::Tower, id, name, \
-             health: 80, full: 80, target: None }}\n}}\n}}\n\
-             fn main() {{\nadd(Unit::new_knight(1), Unit::new_cart(f(2), 3), Unit::new_tower(4, \"a\"));\n}}\n"
+            "{START}fn new_van(id: i32) -> Vehicle {{\nVehicle {{ kind: VehicleKind::Van, id, name: \"Van\", \
+             weight: 1400, limit: 1400, driver: None }}\n}}\n\
+             fn new_cart(id: i32, load: i32) -> Vehicle {{\nVehicle {{ kind: VehicleKind::Cart {{ load }}, id, \
+             name: \"Cart\", weight: 80, limit: 80, driver: None }}\n}}\n\
+             fn new_trailer(id: i32, name: &'static str) -> Vehicle {{\nVehicle {{ kind: VehicleKind::Trailer, id, name, \
+             weight: 80, limit: 80, driver: None }}\n}}\n}}\n\
+             fn main() {{\nadd(Vehicle::new_van(1), Vehicle::new_cart(f(2), 3), Vehicle::new_trailer(4, \"a\"));\n}}\n"
         );
         let expected = format!(
-            "{START}fn new(kind: UnitKind, id: i32, name: &'static str) -> Unit {{\n\
-             let health = match kind {{\nUnitKind::Knight => 1400,\n\
-             UnitKind::Cart {{ .. }} | UnitKind::Tower => 80,\n}};\n\
-             Unit {{ kind, id, name, health, full: health, target: None }}\n}}\n\n}}\n\
-             fn main() {{\nadd(Unit::new(UnitKind::Knight, 1, \"Knight\"), \
-             Unit::new(UnitKind::Cart {{ load: 3 }}, f(2), \"Cart\"), \
-             Unit::new(UnitKind::Tower, 4, \"a\"));\n}}\n"
+            "{START}fn new(kind: VehicleKind, id: i32, name: &'static str) -> Vehicle {{\n\
+             let weight = match kind {{\nVehicleKind::Van => 1400,\n\
+             VehicleKind::Cart {{ .. }} | VehicleKind::Trailer => 80,\n}};\n\
+             Vehicle {{ kind, id, name, weight, limit: weight, driver: None }}\n}}\n\n}}\n\
+             fn main() {{\nadd(Vehicle::new(VehicleKind::Van, 1, \"Van\"), \
+             Vehicle::new(VehicleKind::Cart {{ load: 3 }}, f(2), \"Cart\"), \
+             Vehicle::new(VehicleKind::Trailer, 4, \"a\"));\n}}\n"
         );
         assert_eq!(merged(&code), Some(expected));
     }
 
     #[test]
     fn one_that_does_more() {
-        let make = |name: &str, health: i32, end: &str| {
+        let make = |name: &str, weight: i32, end: &str| {
             format!(
-                "fn new_{}(x: f64, world: &mut World) -> UnitId {{\nworld.units.push(Unit {{ kind: \
-                 UnitKind::{name}, x, health: {health}, target: None, name: \"{name}\" }});\n{end}\n}}\n",
+                "fn new_{}(x: f64, world: &mut World) -> VehicleId {{\nworld.vehicles.push(Vehicle {{ kind: \
+                 VehicleKind::{name}, x, weight: {weight}, driver: None, name: \"{name}\" }});\n{end}\n}}\n",
                 name.to_lowercase()
             )
         };
-        let id = "UnitId(world.units.len() - 1)";
+        let id = "VehicleId(world.vehicles.len() - 1)";
         let code = format!(
-            "enum UnitKind {{ Knight, Tower, Wall }}\n\n{}{}{}",
-            make("Knight", 9, &format!("let this = {id};\nthis.arm(world);\nthis")),
-            make("Tower", 8, id),
-            make("Wall", 7, id)
+            "enum VehicleKind {{ Van, Trailer, Barge }}\n\n{}{}{}",
+            make("Van", 9, &format!("let this = {id};\nthis.start(world);\nthis")),
+            make("Trailer", 8, id),
+            make("Barge", 7, id)
         );
         let merged = merged(&code).unwrap();
         assert!(merged.contains(
-            "fn new_knight(x: f64, world: &mut World) -> UnitId {\nlet this = Unit::new(UnitKind::Knight, x, \
-             world);\nthis.arm(world);\nthis\n}\n"
+            "fn new_van(x: f64, world: &mut World) -> VehicleId {\nlet this = Vehicle::new(VehicleKind::Van, x, \
+             world);\nthis.start(world);\nthis\n}\n"
         ));
-        assert!(merged.contains("UnitKind::Wall => (7, \"Wall\"),\n"));
+        assert!(merged.contains("VehicleKind::Barge => (7, \"Barge\"),\n"));
     }
 
     #[test]
     fn other_fields() {
         let code = format!(
-            "{START}fn new_knight(id: i32) -> Unit {{\nUnit {{ kind: UnitKind::Knight, id: id * 2 }}\n}}\n\
-             fn new_tower(id: i32) -> Unit {{\nUnit {{ kind: UnitKind::Tower, id }}\n}}\n}}\n"
+            "{START}fn new_van(id: i32) -> Vehicle {{\nVehicle {{ kind: VehicleKind::Van, id: id * 2 }}\n}}\n\
+             fn new_trailer(id: i32) -> Vehicle {{\nVehicle {{ kind: VehicleKind::Trailer, id }}\n}}\n}}\n"
         );
         assert_eq!(merged(&code), None);
     }

@@ -1,8 +1,8 @@
 //! Names for what stays as it is for a while.
 //!
-//! `battle.entities[battle.actions[id].owner].view` is the same each time until something gives the
-//! action another owner or the entity another view. A function that needs it more than once in between
-//! reads it once: `let view = battle.entities[owner].view;`. What a function that is called there
+//! `library.books[library.loans[id].book].shelf` is the same each time until something gives the
+//! loan another book or the book another shelf. A function that needs it more than once in between
+//! reads it once: `let shelf = library.books[book].shelf;`. What a function that is called there
 //! changes counts too, and what those that it calls change.
 
 mod elements;
@@ -659,7 +659,7 @@ enum Node<'a> {
 }
 
 impl Part<'_> {
-    /// `let owner = battle.actions[id].owner;`: the name, and where what it stands for is.
+    /// `let book = library.loans[id].book;`: the name, and where what it stands for is.
     fn itself(&self) -> Option<(String, At)> {
         let Node::Stmt(Stmt::Local(l)) = self.node else { return None };
         let (Pat::Ident(p), Some(init)) = (&l.pat, &l.init) else { return None };

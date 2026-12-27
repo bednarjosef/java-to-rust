@@ -142,8 +142,8 @@ pub fn called(text: &str) -> Option<String> {
     found.then(|| edits.rendered(&(0..text.len())))
 }
 
-/// The program with shorter names for the parts of things of several kinds: `Projectile(projectile)` for
-/// `Projectile(battle_entity_projectile)`.
+/// The program with shorter names for the parts of things of several kinds: `Invoice(invoice)` for
+/// `Invoice(document_invoice)`.
 pub fn short(text: &str) -> Option<String> {
     let file = parsed(text)?;
     let mut edits = Edits::new(text);
