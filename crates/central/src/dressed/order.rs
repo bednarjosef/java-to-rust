@@ -126,7 +126,7 @@ fn moved(parts: &mut Vec<Part>, name: &str) -> bool {
 fn gathered(parts: &mut Vec<Part>, first: usize, is_of: &dyn Fn(&Part) -> bool) -> bool {
     let mut to = first + 1;
     let mut found = false;
-    for i in to..parts.len() {
+    for i in first + 1..parts.len() {
         if is_of(&parts[i]) {
             found |= i > to;
             let part = parts.remove(i);

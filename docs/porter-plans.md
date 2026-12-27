@@ -1,7 +1,7 @@
 # The porter: where it stands and what is open
 
 How the porter works is in [central-layer.md](central-layer.md). This page is for whoever goes on with
-it: what it is to become, how good it is on real programs, which work lies on which branch, and what
+it: what it is to become, how good it is on real programs, and what
 comes next. Everything under "Plans" is not done yet.
 
 ## What it is to become
@@ -23,7 +23,7 @@ in memory, ready to be polished. This decides what to do where there is a choice
 ## Where it stands
 
 `leaner-code` is ahead of `main` and is what to go on from. On it the unit tests pass, clippy is clean,
-the full check over all sets has 1,383 of 1,907 programs right, and every program of `passing.txt` and
+the full check over all sets has 1,384 of 1,908 programs right, and every program of `passing.txt` and
 of the sets that have to pass whole is among them, but for those in `not-yet.txt`. The other 524 are for
 the most part of sets that test the exact translator's reach. Some of the programs need JDK 25.
 
@@ -48,16 +48,6 @@ program that uses each, and compares it with Java. Known results:
 javac is not in the script's list: `tools/ports/javac/rename.py` gives its packages other names, so that
 they are an ordinary program for `demo/PrintTree.java`, and the front end needs `--add-exports` of the
 JDK's internal packages that it uses.
-
-## Branches with work that is not merged
-
-Each is one area. What is marked "not built" was pushed as it stood: it has never been compiled as a
-whole, so it begins with `cargo check -p central`. All of them need the unit tests, clippy and
-`scripts/central-check.py targets programs porter` before they are merged, and the base has moved since.
-
-| Branch | What it has | State |
-|---|---|---|
-| `reads-like-rust` | empty lines between parts, `Debug`, names of closures, an `impl` beside its type, order of fields, hexadecimal numbers (`dressed.rs`) | not built since its merge; the text steps were tried on 1,167 ports, of which rustc takes 1,166 |
 
 ## Wrong results that are known
 

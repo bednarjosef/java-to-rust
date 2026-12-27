@@ -85,8 +85,8 @@ target/release/central src/ --main com.example.Main --crate out/
 - Programs of several thousand lines port whole, such as a chess library or an interpreter. In one of
   tens of thousands, expect a few `todo!`s.
 
-How it works, and how to add a language: [docs/central-layer.md](docs/central-layer.md). How far it is,
-what lies on which branch and what comes next: [docs/porter-plans.md](docs/porter-plans.md); read it
+How it works, and how to add a language: [docs/central-layer.md](docs/central-layer.md). How far it is
+and what comes next: [docs/porter-plans.md](docs/porter-plans.md); read it
 before you work on the porter, and keep it true when you do.
 
 ## What it does not do
